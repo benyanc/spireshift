@@ -1,0 +1,426 @@
+{
+  "schema_version": "decision-interface-audit-v1",
+  "chunks": "artifacts/native-hidden-normalization/study-v2/chunks",
+  "all_sealed_games": {
+    "games": 879,
+    "scanned_paths_digest": "def6c0cba8a0f4b6245cf7efda5d63988856ab73663c844c49997255fc87a64d",
+    "decisions": 149959,
+    "deliveries": {
+      "delivered": 149959
+    },
+    "decisions_per_game": {
+      "p50": 150,
+      "p99": 490,
+      "max": 2048
+    },
+    "single_option_decisions": {
+      "all": 36655,
+      "fraction": 0.244433478484119,
+      "by_family": {
+        "event_option": [
+          6279,
+          2201
+        ],
+        "map_navigation": [
+          10365,
+          4041
+        ],
+        "combat_turn": [
+          88340,
+          19465
+        ],
+        "reward_claim": [
+          16296,
+          2622
+        ],
+        "card_reward_selection": [
+          4507,
+          0
+        ],
+        "shop_room": [
+          8315,
+          0
+        ],
+        "shop_inventory": [
+          8537,
+          6554
+        ],
+        "card_selection": [
+          2151,
+          1
+        ],
+        "treasure_room": [
+          2078,
+          928
+        ],
+        "rest_site": [
+          2707,
+          843
+        ],
+        "native_generated_card_choice": [
+          328,
+          0
+        ],
+        "card_bundle_selection": [
+          56,
+          0
+        ]
+      }
+    },
+    "exporter_declared_missing_fields": {},
+    "menu_state_consistency": {
+      "combat_frames": 88340,
+      "hand_playable_differs_from_play_menu": 0,
+      "intent_label_differs_from_damage": 0
+    },
+    "sentinel_numeric_paths": {
+      "cand/*/arguments/*/entity/properties/hp": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "cand/*/arguments/*/entity/properties/max_hp": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "ctx/interaction/content/context/enemies/*/hp": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "ctx/interaction/content/context/enemies/*/max_hp": {
+        "min": 6,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "ctx/interaction/content/surface/max_select": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0003-p2-reference"
+      },
+      "ctx/referents/*/properties/hp": {
+        "min": 0,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "ctx/referents/*/properties/max_hp": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      }
+    },
+    "displayed_intent_vs_hp_lost": {
+      "turns": 19058,
+      "exact": 17414,
+      "more_by_10_or_more": 9,
+      "less": 945,
+      "more": 699,
+      "worst_encounters": [
+        {
+          "encounter": "WRIGGLER",
+          "turns": 417,
+          "exact": 159,
+          "more": 256,
+          "less": 2
+        },
+        {
+          "encounter": "PHROG_PARASITE",
+          "turns": 388,
+          "exact": 309,
+          "more": 69,
+          "less": 10
+        },
+        {
+          "encounter": "SOUL_FYSH",
+          "turns": 559,
+          "exact": 413,
+          "less": 73,
+          "more": 73
+        },
+        {
+          "encounter": "KIN_FOLLOWER+KIN_PRIEST",
+          "turns": 175,
+          "exact": 136,
+          "less": 26,
+          "more": 13
+        },
+        {
+          "encounter": "CEREMONIAL_BEAST",
+          "turns": 250,
+          "exact": 220,
+          "more": 18,
+          "less": 12
+        },
+        {
+          "encounter": "BYGONE_EFFIGY",
+          "turns": 476,
+          "exact": 435,
+          "less": 21,
+          "more": 20
+        },
+        {
+          "encounter": "CALCIFIED_CULTIST+DAMP_CULTIST",
+          "turns": 160,
+          "exact": 136,
+          "less": 18,
+          "more": 6
+        },
+        {
+          "encounter": "DAMP_CULTIST",
+          "turns": 175,
+          "exact": 150,
+          "less": 19,
+          "more": 6
+        }
+      ]
+    },
+    "final_act": {
+      "1": 845,
+      "2": 34
+    },
+    "last_combat_type": {
+      "boss": 251,
+      "elite": 356,
+      "normal": 272
+    },
+    "last_combat_encounters": {
+      "elite:PHANTASMAL_GARDENER": 84,
+      "elite:WRIGGLER": 73,
+      "elite:TERROR_EEL": 72,
+      "elite:BYGONE_EFFIGY": 53,
+      "boss:LAGAVULIN_MATRIARCH": 50,
+      "boss:SOUL_FYSH": 45,
+      "boss:WATERFALL_GIANT": 44,
+      "boss:CEREMONIAL_BEAST": 41,
+      "elite:SKULKING_COLONY": 40,
+      "boss:VANTOM": 34,
+      "boss:KIN_FOLLOWER+KIN_PRIEST": 31,
+      "elite:BYRDONIS": 26,
+      "normal:TWO_TAILED_RAT": 19,
+      "normal:FUZZY_WURM_CRAWLER+SHRINKER_BEETLE": 16,
+      "normal:NIBBIT": 15
+    }
+  },
+  "development_games": {
+    "games": 768,
+    "scanned_paths_digest": "3cfa852aa2d009cd20d336315e5c548488c4ca6b7e0de20acb862a1591138aa0",
+    "decisions": 130559,
+    "deliveries": {
+      "delivered": 130559
+    },
+    "decisions_per_game": {
+      "p50": 148,
+      "p99": 524,
+      "max": 2048
+    },
+    "single_option_decisions": {
+      "all": 32254,
+      "fraction": 0.2470453971001616,
+      "by_family": {
+        "event_option": [
+          5491,
+          1901
+        ],
+        "map_navigation": [
+          8979,
+          3508
+        ],
+        "combat_turn": [
+          76106,
+          16820
+        ],
+        "reward_claim": [
+          13986,
+          2253
+        ],
+        "card_reward_selection": [
+          3872,
+          0
+        ],
+        "shop_room": [
+          7813,
+          0
+        ],
+        "shop_inventory": [
+          8016,
+          6239
+        ],
+        "card_selection": [
+          1838,
+          1
+        ],
+        "treasure_room": [
+          1795,
+          804
+        ],
+        "rest_site": [
+          2331,
+          728
+        ],
+        "native_generated_card_choice": [
+          280,
+          0
+        ],
+        "card_bundle_selection": [
+          52,
+          0
+        ]
+      }
+    },
+    "exporter_declared_missing_fields": {},
+    "menu_state_consistency": {
+      "combat_frames": 76106,
+      "hand_playable_differs_from_play_menu": 0,
+      "intent_label_differs_from_damage": 0
+    },
+    "sentinel_numeric_paths": {
+      "cand/*/arguments/*/entity/properties/hp": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "cand/*/arguments/*/entity/properties/max_hp": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "ctx/interaction/content/context/enemies/*/hp": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "ctx/interaction/content/context/enemies/*/max_hp": {
+        "min": 6,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "ctx/interaction/content/surface/max_select": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0003-p2-reference"
+      },
+      "ctx/referents/*/properties/hp": {
+        "min": 0,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      },
+      "ctx/referents/*/properties/max_hp": {
+        "min": 1,
+        "max": 999999999,
+        "example": "development-0001-p2-normalized"
+      }
+    },
+    "displayed_intent_vs_hp_lost": {
+      "turns": 16448,
+      "exact": 14991,
+      "more_by_10_or_more": 9,
+      "less": 822,
+      "more": 635,
+      "worst_encounters": [
+        {
+          "encounter": "WRIGGLER",
+          "turns": 357,
+          "exact": 127,
+          "more": 228,
+          "less": 2
+        },
+        {
+          "encounter": "PHROG_PARASITE",
+          "turns": 359,
+          "exact": 284,
+          "more": 65,
+          "less": 10
+        },
+        {
+          "encounter": "SOUL_FYSH",
+          "turns": 542,
+          "exact": 401,
+          "less": 71,
+          "more": 70
+        },
+        {
+          "encounter": "CEREMONIAL_BEAST",
+          "turns": 213,
+          "exact": 190,
+          "more": 18,
+          "less": 5
+        },
+        {
+          "encounter": "KIN_FOLLOWER+KIN_PRIEST",
+          "turns": 159,
+          "exact": 121,
+          "less": 26,
+          "more": 12
+        },
+        {
+          "encounter": "BYGONE_EFFIGY",
+          "turns": 395,
+          "exact": 356,
+          "less": 20,
+          "more": 19
+        },
+        {
+          "encounter": "CALCIFIED_CULTIST+DAMP_CULTIST",
+          "turns": 120,
+          "exact": 102,
+          "less": 13,
+          "more": 5
+        },
+        {
+          "encounter": "FUZZY_WURM_CRAWLER+SHRINKER_BEETLE",
+          "turns": 170,
+          "exact": 153,
+          "more": 6,
+          "less": 11
+        }
+      ]
+    },
+    "final_act": {
+      "1": 737,
+      "2": 31
+    },
+    "last_combat_type": {
+      "boss": 213,
+      "elite": 312,
+      "normal": 243
+    },
+    "last_combat_encounters": {
+      "elite:PHANTASMAL_GARDENER": 76,
+      "elite:WRIGGLER": 66,
+      "elite:TERROR_EEL": 64,
+      "elite:BYGONE_EFFIGY": 43,
+      "boss:SOUL_FYSH": 43,
+      "boss:WATERFALL_GIANT": 39,
+      "boss:LAGAVULIN_MATRIARCH": 35,
+      "boss:CEREMONIAL_BEAST": 35,
+      "elite:SKULKING_COLONY": 32,
+      "boss:KIN_FOLLOWER+KIN_PRIEST": 29,
+      "boss:VANTOM": 27,
+      "elite:BYRDONIS": 24,
+      "normal:TWO_TAILED_RAT": 14,
+      "normal:PUNCH_CONSTRUCT": 13,
+      "normal:NIBBIT": 12
+    }
+  },
+  "encoding": {
+    "state_id": "sha256:aa44eb43c22860e4009c5a45ab4781ad44eecee95d5e2aa9d7911011f6e809f7",
+    "row": "end_turn_candidate_actor_input",
+    "frames": 12041,
+    "games": 128,
+    "held_out": "every_fifth_game",
+    "heldout_r2": {
+      "player_hp": 0.936,
+      "energy": 0.915,
+      "player_block": 0.837,
+      "incoming_attack": 0.625,
+      "enemy_hp": 0.65,
+      "round": 0.647
+    }
+  },
+  "games_launched": 0,
+  "optimizer_updates": 0,
+  "wall_seconds": 372.8,
+  "cpu_seconds": 349.7,
+  "source_report": "artifacts/decision-interface-audit/scan-v1/report.json"
+}
