@@ -1,0 +1,3664 @@
+{
+ "counts_against_whole_run_objective": false,
+ "decisions": [
+  {
+   "best_option": "Choose a card to remove for 100 gold",
+   "default": "Buy Jack of All Trades for 83 gold",
+   "family": "shop_removal",
+   "floor": 5,
+   "hp": 50,
+   "index": 28,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Jack of All Trades for 83 gold"
+   ],
+   "options_table": {
+    "Buy Jack of All Trades for 83 gold": {
+     "act1_clears": 3,
+     "mean_floor": 16.0,
+     "mean_outcome": 53.510625
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 6,
+     "mean_floor": 16.25,
+     "mean_outcome": 91.26150000000001
+    },
+    "Close shop inventory": {
+     "act1_clears": 3,
+     "mean_floor": 14.0,
+     "mean_outcome": 51.50775
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 4,
+     "mean_difference": 37.75087500000001,
+     "worse_streams": 4
+    },
+    "Close shop inventory": {
+     "better_streams": 4,
+     "mean_difference": -2.0028750000000013,
+     "worse_streams": 4
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:f0a7637155a116ffffc92ae1364dd0a9efdc3c3f24243dcc732b98fa2d6806bb",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Close shop inventory",
+   "default": "Buy Fortifier for 76 gold",
+   "family": "shop_removal",
+   "floor": 5,
+   "hp": 50,
+   "index": 29,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Fortifier for 76 gold"
+   ],
+   "options_table": {
+    "Buy Fortifier for 76 gold": {
+     "act1_clears": 3,
+     "mean_floor": 16.0,
+     "mean_outcome": 53.510625
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 4,
+     "mean_floor": 15.5,
+     "mean_outcome": 65.5135
+    },
+    "Close shop inventory": {
+     "act1_clears": 5,
+     "mean_floor": 17.0,
+     "mean_outcome": 79.51525000000001
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 4,
+     "mean_difference": 12.002875000000001,
+     "worse_streams": 2
+    },
+    "Close shop inventory": {
+     "better_streams": 2,
+     "mean_difference": 26.004624999999997,
+     "worse_streams": 2
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:93483eff06a546a1310ac941cdb7d0dea196adae8dd327646228f86bfbc927e4",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Close shop inventory",
+   "default": "Close shop inventory",
+   "family": "shop_removal",
+   "floor": 5,
+   "hp": 50,
+   "index": 30,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory"
+   ],
+   "options_table": {
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 3,
+     "mean_floor": 15.5,
+     "mean_outcome": 53.007
+    },
+    "Close shop inventory": {
+     "act1_clears": 5,
+     "mean_floor": 16.25,
+     "mean_outcome": 78.762625
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 2,
+     "mean_difference": -25.755625,
+     "worse_streams": 5
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:7bea2ed803c3892b8cac5d071cd3e137c9e2d553f41ddae38a63cd8088e79513",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 7,
+   "hp": 45,
+   "index": 49,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 7,
+     "mean_floor": 16.25,
+     "mean_outcome": 103.76875
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 11.75,
+     "mean_outcome": 11.75
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": -92.01875,
+     "worse_streams": 7
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:95cb87cbfb620ab11a155344c7ecda5ba59f939955b132eee1804bbe1a71f555",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 12,
+   "hp": 30,
+   "index": 96,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 7,
+     "mean_floor": 17.0,
+     "mean_outcome": 104.51762500000001
+    },
+    "Smith": {
+     "act1_clears": 6,
+     "mean_floor": 17.0,
+     "mean_outcome": 92.0175
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 2,
+     "mean_difference": -12.500124999999999,
+     "worse_streams": 4
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:c83d679eeae4b8f9036222758266b02adc4a0fb9841aa7c741145e68888d43ac",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 16,
+   "hp": 72,
+   "index": 154,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 8,
+     "mean_floor": 17.0,
+     "mean_outcome": 117.02875000000002
+    },
+    "Smith": {
+     "act1_clears": 8,
+     "mean_floor": 17.0,
+     "mean_outcome": 117.02487500000001
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 2,
+     "mean_difference": -0.0038749999999989626,
+     "worse_streams": 6
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:47d46616571106a9c9008c11f3dd11554415d0b5ff00ac6cd4a0d9562b54948f",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Expertise",
+   "default": "Take BEGONE!",
+   "family": "card_reward",
+   "floor": 1,
+   "hp": 64,
+   "index": 2,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take BEGONE!",
+    "Take Expertise",
+    "Take Flatten"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 9.75,
+     "mean_outcome": 9.75
+    },
+    "Take BEGONE!": {
+     "act1_clears": 0,
+     "mean_floor": 11.875,
+     "mean_outcome": 11.875
+    },
+    "Take Expertise": {
+     "act1_clears": 0,
+     "mean_floor": 12.25,
+     "mean_outcome": 12.25
+    },
+    "Take Flatten": {
+     "act1_clears": 0,
+     "mean_floor": 10.0,
+     "mean_outcome": 10.0
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 0,
+     "mean_difference": -2.125,
+     "worse_streams": 3
+    },
+    "Take Expertise": {
+     "better_streams": 2,
+     "mean_difference": 0.375,
+     "worse_streams": 2
+    },
+    "Take Flatten": {
+     "better_streams": 1,
+     "mean_difference": -1.875,
+     "worse_streams": 3
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:4c206597a1b007050c25c1add6fbfd0bd39890fa6f1557198a48844e0433f5c2",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Fetch",
+   "default": "Take Astral Pulse",
+   "family": "card_reward",
+   "floor": 1,
+   "hp": 64,
+   "index": 4,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Astral Pulse",
+    "Take Fetch",
+    "Take Leap"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 13.625,
+     "mean_outcome": 13.625
+    },
+    "Take Astral Pulse": {
+     "act1_clears": 0,
+     "mean_floor": 11.875,
+     "mean_outcome": 11.875
+    },
+    "Take Fetch": {
+     "act1_clears": 0,
+     "mean_floor": 14.875,
+     "mean_outcome": 14.875
+    },
+    "Take Leap": {
+     "act1_clears": 0,
+     "mean_floor": 12.625,
+     "mean_outcome": 12.625
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 4,
+     "mean_difference": 1.75,
+     "worse_streams": 1
+    },
+    "Take Fetch": {
+     "better_streams": 5,
+     "mean_difference": 3.0,
+     "worse_streams": 0
+    },
+    "Take Leap": {
+     "better_streams": 4,
+     "mean_difference": 0.75,
+     "worse_streams": 1
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:51ba37bbc16566d196649554c6220130752a80e8760dff604c3a784e6bf75297",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Molten Fist",
+   "default": "Skip",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 66,
+   "index": 20,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Blood Wall",
+    "Take Forgotten Ritual",
+    "Take Molten Fist"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 11.25,
+     "mean_outcome": 11.25
+    },
+    "Take Blood Wall": {
+     "act1_clears": 0,
+     "mean_floor": 9.875,
+     "mean_outcome": 9.875
+    },
+    "Take Forgotten Ritual": {
+     "act1_clears": 0,
+     "mean_floor": 11.5,
+     "mean_outcome": 11.5
+    },
+    "Take Molten Fist": {
+     "act1_clears": 0,
+     "mean_floor": 11.875,
+     "mean_outcome": 11.875
+    }
+   },
+   "paired_vs_default": {
+    "Take Blood Wall": {
+     "better_streams": 1,
+     "mean_difference": -1.375,
+     "worse_streams": 3
+    },
+    "Take Forgotten Ritual": {
+     "better_streams": 3,
+     "mean_difference": 0.25,
+     "worse_streams": 2
+    },
+    "Take Molten Fist": {
+     "better_streams": 1,
+     "mean_difference": 0.625,
+     "worse_streams": 0
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:82ec82d3dc8dfce857c6d2e8fa57ffadd24e034d1aae0c7316fd85b6e6650f13",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Molten Fist",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 66,
+   "index": 22,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Blood Wall",
+    "Take Forgotten Ritual",
+    "Take Molten Fist"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 11.875,
+     "mean_outcome": 11.875
+    },
+    "Take Blood Wall": {
+     "act1_clears": 0,
+     "mean_floor": 9.875,
+     "mean_outcome": 9.875
+    },
+    "Take Forgotten Ritual": {
+     "act1_clears": 0,
+     "mean_floor": 11.5,
+     "mean_outcome": 11.5
+    },
+    "Take Molten Fist": {
+     "act1_clears": 0,
+     "mean_floor": 11.875,
+     "mean_outcome": 11.875
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 0,
+     "mean_difference": 0.0,
+     "worse_streams": 0
+    },
+    "Take Blood Wall": {
+     "better_streams": 1,
+     "mean_difference": -2.0,
+     "worse_streams": 4
+    },
+    "Take Forgotten Ritual": {
+     "better_streams": 2,
+     "mean_difference": -0.375,
+     "worse_streams": 2
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:82ec82d3dc8dfce857c6d2e8fa57ffadd24e034d1aae0c7316fd85b6e6650f13",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Close shop inventory",
+   "default": "Buy Colorless Potion for 49 gold",
+   "family": "shop_removal",
+   "floor": 6,
+   "hp": 49,
+   "index": 61,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Colorless Potion for 49 gold"
+   ],
+   "options_table": {
+    "Buy Colorless Potion for 49 gold": {
+     "act1_clears": 0,
+     "mean_floor": 10.875,
+     "mean_outcome": 10.875
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 12.25,
+     "mean_outcome": 12.25
+    },
+    "Close shop inventory": {
+     "act1_clears": 0,
+     "mean_floor": 14.125,
+     "mean_outcome": 14.125
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 4,
+     "mean_difference": 1.375,
+     "worse_streams": 2
+    },
+    "Close shop inventory": {
+     "better_streams": 5,
+     "mean_difference": 3.25,
+     "worse_streams": 2
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:989dcfe5b1a39fa3e58341788ca2e5e28e003ab96124740f2a1f67fb06a2a598",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Buy Fortifier for 75 gold",
+   "default": "Buy Fortifier for 75 gold",
+   "family": "shop_removal",
+   "floor": 13,
+   "hp": 18,
+   "index": 136,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Fortifier for 75 gold"
+   ],
+   "options_table": {
+    "Buy Fortifier for 75 gold": {
+     "act1_clears": 0,
+     "mean_floor": 15.25,
+     "mean_outcome": 15.25
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 15.0,
+     "mean_outcome": 15.0
+    },
+    "Close shop inventory": {
+     "act1_clears": 0,
+     "mean_floor": 15.0,
+     "mean_outcome": 15.0
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 1,
+     "mean_difference": -0.25,
+     "worse_streams": 3
+    },
+    "Close shop inventory": {
+     "better_streams": 0,
+     "mean_difference": -0.25,
+     "worse_streams": 1
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:da6b0a9f7a63f7d569c290825695063a8db290198c771a51402ac184ef6a236b",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Tremble",
+   "default": "Take Tremble",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 56,
+   "index": 15,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Rupture",
+    "Take Tremble",
+    "Take Vicious"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 8.25,
+     "mean_outcome": 8.25
+    },
+    "Take Rupture": {
+     "act1_clears": 0,
+     "mean_floor": 8.375,
+     "mean_outcome": 8.375
+    },
+    "Take Tremble": {
+     "act1_clears": 0,
+     "mean_floor": 8.75,
+     "mean_outcome": 8.75
+    },
+    "Take Vicious": {
+     "act1_clears": 0,
+     "mean_floor": 8.0,
+     "mean_outcome": 8.0
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 2,
+     "mean_difference": -0.5,
+     "worse_streams": 4
+    },
+    "Take Rupture": {
+     "better_streams": 3,
+     "mean_difference": -0.375,
+     "worse_streams": 5
+    },
+    "Take Vicious": {
+     "better_streams": 1,
+     "mean_difference": -0.75,
+     "worse_streams": 4
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:172e26676a3bbc10fe99e5a2b36320339f06b4c89747eb1804d520d566150a33",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Choose a card to remove for 100 gold",
+   "default": "Buy Block Potion for 48 gold",
+   "family": "shop_removal",
+   "floor": 3,
+   "hp": 56,
+   "index": 19,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Block Potion for 48 gold"
+   ],
+   "options_table": {
+    "Buy Block Potion for 48 gold": {
+     "act1_clears": 0,
+     "mean_floor": 10.375,
+     "mean_outcome": 10.375
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 12.0,
+     "mean_outcome": 12.0
+    },
+    "Close shop inventory": {
+     "act1_clears": 0,
+     "mean_floor": 9.75,
+     "mean_outcome": 9.75
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 5,
+     "mean_difference": 1.625,
+     "worse_streams": 3
+    },
+    "Close shop inventory": {
+     "better_streams": 2,
+     "mean_difference": -0.625,
+     "worse_streams": 3
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:59fc28953f845bab211fed2c9e9b8668f4b158f4c60e696f37f055b34d66fc92",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Rampage",
+   "family": "card_reward",
+   "floor": 4,
+   "hp": 57,
+   "index": 42,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Anger",
+    "Take Rampage",
+    "Take Stampede"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 1,
+     "mean_floor": 11.875,
+     "mean_outcome": 24.37875
+    },
+    "Take Anger": {
+     "act1_clears": 1,
+     "mean_floor": 11.875,
+     "mean_outcome": 24.37875
+    },
+    "Take Rampage": {
+     "act1_clears": 0,
+     "mean_floor": 11.125,
+     "mean_outcome": 11.125
+    },
+    "Take Stampede": {
+     "act1_clears": 0,
+     "mean_floor": 8.875,
+     "mean_outcome": 8.875
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 3,
+     "mean_difference": 13.25375,
+     "worse_streams": 2
+    },
+    "Take Anger": {
+     "better_streams": 3,
+     "mean_difference": 13.25375,
+     "worse_streams": 2
+    },
+    "Take Stampede": {
+     "better_streams": 0,
+     "mean_difference": -2.25,
+     "worse_streams": 5
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:5011af59e426d2b417b29885615b2227150c21688c834cc116fcdcb753d72d7b",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Ashen Strike",
+   "default": "Take Feel No Pain",
+   "family": "card_reward",
+   "floor": 5,
+   "hp": 52,
+   "index": 60,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Ashen Strike",
+    "Take Feel No Pain",
+    "Take Inferno"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 13.125,
+     "mean_outcome": 13.125
+    },
+    "Take Ashen Strike": {
+     "act1_clears": 1,
+     "mean_floor": 13.0,
+     "mean_outcome": 25.5075
+    },
+    "Take Feel No Pain": {
+     "act1_clears": 0,
+     "mean_floor": 10.625,
+     "mean_outcome": 10.625
+    },
+    "Take Inferno": {
+     "act1_clears": 0,
+     "mean_floor": 13.125,
+     "mean_outcome": 13.125
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 4,
+     "mean_difference": 2.5,
+     "worse_streams": 0
+    },
+    "Take Ashen Strike": {
+     "better_streams": 6,
+     "mean_difference": 14.8825,
+     "worse_streams": 0
+    },
+    "Take Inferno": {
+     "better_streams": 4,
+     "mean_difference": 2.5,
+     "worse_streams": 0
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:a13954095d35e50d833f23407a177d6acbb3ddc2ab5d0b6354cd7dc5980c84cb",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Bludgeon",
+   "family": "card_reward",
+   "floor": 6,
+   "hp": 37,
+   "index": 82,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Armaments",
+    "Take Bludgeon",
+    "Take Second Wind"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 11.0,
+     "mean_outcome": 11.0
+    },
+    "Take Armaments": {
+     "act1_clears": 0,
+     "mean_floor": 11.0,
+     "mean_outcome": 11.0
+    },
+    "Take Bludgeon": {
+     "act1_clears": 0,
+     "mean_floor": 10.625,
+     "mean_outcome": 10.625
+    },
+    "Take Second Wind": {
+     "act1_clears": 0,
+     "mean_floor": 10.25,
+     "mean_outcome": 10.25
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 1,
+     "mean_difference": 0.375,
+     "worse_streams": 1
+    },
+    "Take Armaments": {
+     "better_streams": 2,
+     "mean_difference": 0.375,
+     "worse_streams": 1
+    },
+    "Take Second Wind": {
+     "better_streams": 0,
+     "mean_difference": -0.375,
+     "worse_streams": 1
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:506dc2cffc291f16bff817137e4e33e46d31cac94698f7740113ae903052c1aa",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 7,
+   "hp": 37,
+   "index": 85,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 0,
+     "mean_floor": 10.625,
+     "mean_outcome": 10.625
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 9.125,
+     "mean_outcome": 9.125
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": -1.5,
+     "worse_streams": 4
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:906f0a856ec1e34a067317c747dc8564f9ebe0553ba14d7051942e4d0d25bb49",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Unrelenting",
+   "default": "Take Unrelenting",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 62,
+   "index": 18,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Headbutt",
+    "Take Perfected Strike",
+    "Take Unrelenting"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 13.875,
+     "mean_outcome": 13.875
+    },
+    "Take Headbutt": {
+     "act1_clears": 0,
+     "mean_floor": 13.875,
+     "mean_outcome": 13.875
+    },
+    "Take Perfected Strike": {
+     "act1_clears": 0,
+     "mean_floor": 14.5,
+     "mean_outcome": 14.5
+    },
+    "Take Unrelenting": {
+     "act1_clears": 0,
+     "mean_floor": 14.75,
+     "mean_outcome": 14.75
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 0,
+     "mean_difference": -0.875,
+     "worse_streams": 6
+    },
+    "Take Headbutt": {
+     "better_streams": 0,
+     "mean_difference": -0.875,
+     "worse_streams": 6
+    },
+    "Take Perfected Strike": {
+     "better_streams": 0,
+     "mean_difference": -0.25,
+     "worse_streams": 2
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:9ea4753b898ea73442a1cd5a77decd1e8eb0fbe7dcba131f13789a925b53079a",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Buy Shockwave for 88 gold",
+   "default": "Buy Shockwave for 88 gold",
+   "family": "shop_removal",
+   "floor": 3,
+   "hp": 62,
+   "index": 22,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Shockwave for 88 gold"
+   ],
+   "options_table": {
+    "Buy Shockwave for 88 gold": {
+     "act1_clears": 2,
+     "mean_floor": 16.625,
+     "mean_outcome": 41.629625000000004
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 14.25,
+     "mean_outcome": 14.25
+    },
+    "Close shop inventory": {
+     "act1_clears": 1,
+     "mean_floor": 15.75,
+     "mean_outcome": 28.253
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 0,
+     "mean_difference": -27.379625,
+     "worse_streams": 7
+    },
+    "Close shop inventory": {
+     "better_streams": 1,
+     "mean_difference": -13.376625,
+     "worse_streams": 4
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:3bba8dbc379b0d5605d416b48191d154cf685022b3e1f2a4f296f49bd74fc46a",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Bludgeon",
+   "family": "card_reward",
+   "floor": 4,
+   "hp": 57,
+   "index": 42,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Bludgeon",
+    "Take Forgotten Ritual",
+    "Take Unrelenting"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 5,
+     "mean_floor": 17.0,
+     "mean_outcome": 79.513625
+    },
+    "Take Bludgeon": {
+     "act1_clears": 1,
+     "mean_floor": 16.0,
+     "mean_outcome": 28.50125
+    },
+    "Take Forgotten Ritual": {
+     "act1_clears": 0,
+     "mean_floor": 15.875,
+     "mean_outcome": 15.875
+    },
+    "Take Unrelenting": {
+     "act1_clears": 5,
+     "mean_floor": 17.0,
+     "mean_outcome": 79.513625
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 6,
+     "mean_difference": 51.012375,
+     "worse_streams": 0
+    },
+    "Take Forgotten Ritual": {
+     "better_streams": 1,
+     "mean_difference": -12.62625,
+     "worse_streams": 3
+    },
+    "Take Unrelenting": {
+     "better_streams": 6,
+     "mean_difference": 51.012375,
+     "worse_streams": 0
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:aea2fa95d7151c978462762bc72b636c636b5acd0aaf8a886b2c9ae0ea4d39cb",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Breakthrough",
+   "default": "Take Breakthrough",
+   "family": "card_reward",
+   "floor": 6,
+   "hp": 51,
+   "index": 63,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Breakthrough",
+    "Take Taunt",
+    "Take Thunderclap"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 13.875,
+     "mean_outcome": 13.875
+    },
+    "Take Breakthrough": {
+     "act1_clears": 0,
+     "mean_floor": 15.0,
+     "mean_outcome": 15.0
+    },
+    "Take Taunt": {
+     "act1_clears": 0,
+     "mean_floor": 14.25,
+     "mean_outcome": 14.25
+    },
+    "Take Thunderclap": {
+     "act1_clears": 0,
+     "mean_floor": 13.875,
+     "mean_outcome": 13.875
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 1,
+     "mean_difference": -1.125,
+     "worse_streams": 5
+    },
+    "Take Taunt": {
+     "better_streams": 1,
+     "mean_difference": -0.75,
+     "worse_streams": 4
+    },
+    "Take Thunderclap": {
+     "better_streams": 1,
+     "mean_difference": -1.125,
+     "worse_streams": 5
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:ba8cc840d21a9c7dbc1b09123512e8a437908962995ed5ece362cbd25608780e",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 7,
+   "hp": 51,
+   "index": 66,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 0,
+     "mean_floor": 15.0,
+     "mean_outcome": 15.0
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 11.875,
+     "mean_outcome": 11.875
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": -3.125,
+     "worse_streams": 8
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:adeca7b7f3e9c9f7e96c80c18d3d0863cbed32b74aab3a9da78f2fbd3b604d9f",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Thunderclap",
+   "default": "Take Thunderclap",
+   "family": "card_reward",
+   "floor": 11,
+   "hp": 30,
+   "index": 94,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Body Slam",
+    "Take Headbutt",
+    "Take Thunderclap"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 14.0,
+     "mean_outcome": 14.0
+    },
+    "Take Body Slam": {
+     "act1_clears": 0,
+     "mean_floor": 14.0,
+     "mean_outcome": 14.0
+    },
+    "Take Headbutt": {
+     "act1_clears": 0,
+     "mean_floor": 14.0,
+     "mean_outcome": 14.0
+    },
+    "Take Thunderclap": {
+     "act1_clears": 0,
+     "mean_floor": 14.125,
+     "mean_outcome": 14.125
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 0,
+     "mean_difference": -0.125,
+     "worse_streams": 1
+    },
+    "Take Body Slam": {
+     "better_streams": 0,
+     "mean_difference": -0.125,
+     "worse_streams": 1
+    },
+    "Take Headbutt": {
+     "better_streams": 0,
+     "mean_difference": -0.125,
+     "worse_streams": 1
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:5f9370d617bc706d9848af9285814d0f729d6e5ff559ad8d9ec5fe80f4432519",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Spite",
+   "default": "Take Spite",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 63,
+   "index": 14,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Body Slam",
+    "Take Spite",
+    "Take Stomp"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 14.375,
+     "mean_outcome": 14.375
+    },
+    "Take Body Slam": {
+     "act1_clears": 0,
+     "mean_floor": 14.125,
+     "mean_outcome": 14.125
+    },
+    "Take Spite": {
+     "act1_clears": 2,
+     "mean_floor": 16.25,
+     "mean_outcome": 41.25275
+    },
+    "Take Stomp": {
+     "act1_clears": 0,
+     "mean_floor": 14.375,
+     "mean_outcome": 14.375
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 1,
+     "mean_difference": -26.87775,
+     "worse_streams": 3
+    },
+    "Take Body Slam": {
+     "better_streams": 1,
+     "mean_difference": -27.12775,
+     "worse_streams": 4
+    },
+    "Take Stomp": {
+     "better_streams": 1,
+     "mean_difference": -26.87775,
+     "worse_streams": 3
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:be554dff815b96459b30bb46bc7e86c2277e193dd82912684de50c8b8a77606b",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Buy Blood Potion for 52 gold",
+   "default": "Buy Blood Potion for 52 gold",
+   "family": "shop_removal",
+   "floor": 3,
+   "hp": 63,
+   "index": 18,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Blood Potion for 52 gold"
+   ],
+   "options_table": {
+    "Buy Blood Potion for 52 gold": {
+     "act1_clears": 3,
+     "mean_floor": 17.0,
+     "mean_outcome": 54.50425
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 15.5,
+     "mean_outcome": 15.5
+    },
+    "Close shop inventory": {
+     "act1_clears": 0,
+     "mean_floor": 14.75,
+     "mean_outcome": 14.75
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 0,
+     "mean_difference": -39.00425,
+     "worse_streams": 5
+    },
+    "Close shop inventory": {
+     "better_streams": 0,
+     "mean_difference": -39.75425,
+     "worse_streams": 5
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:0cc1d5d3cf97dce773a618053ceab68386aaf4c450a41900bb8e7808f2631210",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Feel No Pain",
+   "family": "card_reward",
+   "floor": 5,
+   "hp": 73,
+   "index": 45,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Armaments",
+    "Take Feel No Pain",
+    "Take Inflame"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 4,
+     "mean_floor": 17.0,
+     "mean_outcome": 67.00775
+    },
+    "Take Armaments": {
+     "act1_clears": 2,
+     "mean_floor": 17.0,
+     "mean_outcome": 42.0025
+    },
+    "Take Feel No Pain": {
+     "act1_clears": 3,
+     "mean_floor": 17.0,
+     "mean_outcome": 54.506
+    },
+    "Take Inflame": {
+     "act1_clears": 3,
+     "mean_floor": 17.0,
+     "mean_outcome": 54.505625
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 1,
+     "mean_difference": 12.50175,
+     "worse_streams": 0
+    },
+    "Take Armaments": {
+     "better_streams": 2,
+     "mean_difference": -12.5035,
+     "worse_streams": 2
+    },
+    "Take Inflame": {
+     "better_streams": 3,
+     "mean_difference": -0.00037499999999823785,
+     "worse_streams": 3
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:15e422741af6b8d320494f7bfdf753cb8c21ae3331b85ecb4fa078bc48691fb4",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Dismantle",
+   "default": "Take Dismantle",
+   "family": "card_reward",
+   "floor": 6,
+   "hp": 67,
+   "index": 66,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Armaments",
+    "Take Dismantle",
+    "Take Perfected Strike"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 1,
+     "mean_floor": 17.0,
+     "mean_outcome": 29.500999999999998
+    },
+    "Take Armaments": {
+     "act1_clears": 0,
+     "mean_floor": 16.625,
+     "mean_outcome": 16.625
+    },
+    "Take Dismantle": {
+     "act1_clears": 2,
+     "mean_floor": 17.0,
+     "mean_outcome": 42.0025
+    },
+    "Take Perfected Strike": {
+     "act1_clears": 1,
+     "mean_floor": 17.0,
+     "mean_outcome": 29.500999999999998
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 1,
+     "mean_difference": -12.501499999999998,
+     "worse_streams": 2
+    },
+    "Take Armaments": {
+     "better_streams": 0,
+     "mean_difference": -25.377499999999998,
+     "worse_streams": 3
+    },
+    "Take Perfected Strike": {
+     "better_streams": 1,
+     "mean_difference": -12.501499999999998,
+     "worse_streams": 2
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:158055b4df599cc82dccb63f987b85ee07690f842c0475bf93fc353b5a9799bb",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 12,
+   "hp": 55,
+   "index": 115,
+   "max_hp": 87,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 3,
+     "mean_floor": 17.0,
+     "mean_outcome": 54.507625
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 17.0,
+     "mean_outcome": 17.0
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": -37.507625,
+     "worse_streams": 3
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:897420c1a60f49446cd760a44f405068226d7c5664136fe492e38830a3aa425b",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 16,
+   "hp": 68,
+   "index": 163,
+   "max_hp": 87,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 5,
+     "mean_floor": 17.0,
+     "mean_outcome": 79.5095
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 17.0,
+     "mean_outcome": 17.0
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": -62.509499999999996,
+     "worse_streams": 5
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:58f745effe6cf5294ffd6a88b4a060f49c15b0a67a57816e7983834b50316909",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Take Twin Strike",
+   "default": "Take Twin Strike",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 57,
+   "index": 14,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Havoc",
+    "Take True Grit",
+    "Take Twin Strike"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 16.25,
+     "mean_outcome": 16.25
+    },
+    "Take Havoc": {
+     "act1_clears": 0,
+     "mean_floor": 16.25,
+     "mean_outcome": 16.25
+    },
+    "Take True Grit": {
+     "act1_clears": 0,
+     "mean_floor": 14.5,
+     "mean_outcome": 14.5
+    },
+    "Take Twin Strike": {
+     "act1_clears": 0,
+     "mean_floor": 16.625,
+     "mean_outcome": 16.625
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 0,
+     "mean_difference": -0.375,
+     "worse_streams": 1
+    },
+    "Take Havoc": {
+     "better_streams": 0,
+     "mean_difference": -0.375,
+     "worse_streams": 1
+    },
+    "Take True Grit": {
+     "better_streams": 0,
+     "mean_difference": -2.125,
+     "worse_streams": 5
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:261ec1badd6968c7ed9c6adcfd2df31b761342b363d35d84451177d559324ee4",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Close shop inventory",
+   "default": "Buy Swift Potion for 51 gold",
+   "family": "shop_removal",
+   "floor": 6,
+   "hp": 72,
+   "index": 40,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Swift Potion for 51 gold"
+   ],
+   "options_table": {
+    "Buy Swift Potion for 51 gold": {
+     "act1_clears": 0,
+     "mean_floor": 15.625,
+     "mean_outcome": 15.625
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 14.5,
+     "mean_outcome": 14.5
+    },
+    "Close shop inventory": {
+     "act1_clears": 0,
+     "mean_floor": 16.0,
+     "mean_outcome": 16.0
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 0,
+     "mean_difference": -1.125,
+     "worse_streams": 3
+    },
+    "Close shop inventory": {
+     "better_streams": 3,
+     "mean_difference": 0.375,
+     "worse_streams": 2
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:1a2e39a2068ecbf60f70c73714636746f7179d4249e495401e8a71943b48f591",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 7,
+   "hp": 72,
+   "index": 45,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 0,
+     "mean_floor": 15.0,
+     "mean_outcome": 15.0
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 14.625,
+     "mean_outcome": 14.625
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": -0.375,
+     "worse_streams": 1
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:03066c48a8a016739bbbc4de776b1c9304e71d1de6706b3c2ae05dcb7420a593",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 8,
+   "hp": 80,
+   "index": 48,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 0,
+     "mean_floor": 15.0,
+     "mean_outcome": 15.0
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 14.625,
+     "mean_outcome": 14.625
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 1,
+     "mean_difference": -0.375,
+     "worse_streams": 2
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:ad2df3ff79e51ba2d0e0bc59fc869eb31d7da56684c544a9b2753afe3596e91d",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 11,
+   "hp": 80,
+   "index": 58,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 0,
+     "mean_floor": 16.25,
+     "mean_outcome": 16.25
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 16.25,
+     "mean_outcome": 16.25
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": 0.0,
+     "worse_streams": 0
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:a5efec9e19103f43b7bd73a8728abf8ec5693b5e68d0fa5924110bb59c70666d",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 16,
+   "hp": 19,
+   "index": 130,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 0,
+     "mean_floor": 17.0,
+     "mean_outcome": 17.0
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 17.0,
+     "mean_outcome": 17.0
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": 0.0,
+     "worse_streams": 0
+    }
+   },
+   "player": 2,
+   "public_input_id": "sha256:6cd5a38a164638ca3bd4089fd3745c68755d58714e1a8c6dfe2f268fa87afc3e",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b"
+  },
+  {
+   "best_option": "Buy Armaments for 50 gold",
+   "default": "Buy Armaments for 50 gold",
+   "family": "shop_removal",
+   "floor": 5,
+   "hp": 42,
+   "index": 28,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Armaments for 50 gold"
+   ],
+   "options_table": {
+    "Buy Armaments for 50 gold": {
+     "act1_clears": 6,
+     "mean_floor": 16.0,
+     "mean_outcome": 91.022875
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 2,
+     "mean_floor": 14.75,
+     "mean_outcome": 39.75725
+    },
+    "Close shop inventory": {
+     "act1_clears": 3,
+     "mean_floor": 14.25,
+     "mean_outcome": 51.761874999999996
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 2,
+     "mean_difference": -51.26562499999999,
+     "worse_streams": 4
+    },
+    "Close shop inventory": {
+     "better_streams": 3,
+     "mean_difference": -39.260999999999996,
+     "worse_streams": 4
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:20c2d1c75c64d94925137af9039e1cb076654804baa312580fddfc0b847132e4",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Buy Headbutt for 48 gold",
+   "default": "Buy Headbutt for 48 gold",
+   "family": "shop_removal",
+   "floor": 5,
+   "hp": 42,
+   "index": 29,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Headbutt for 48 gold"
+   ],
+   "options_table": {
+    "Buy Headbutt for 48 gold": {
+     "act1_clears": 5,
+     "mean_floor": 14.0,
+     "mean_outcome": 76.51587500000001
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 3,
+     "mean_floor": 16.0,
+     "mean_outcome": 53.506875
+    },
+    "Close shop inventory": {
+     "act1_clears": 4,
+     "mean_floor": 15.0,
+     "mean_outcome": 65.009875
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 2,
+     "mean_difference": -23.009,
+     "worse_streams": 5
+    },
+    "Close shop inventory": {
+     "better_streams": 4,
+     "mean_difference": -11.506,
+     "worse_streams": 4
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:cbb4a0a1bc74877cf7c32dd3eafac22ec82f0884cae94104688d1dfcdd334f5c",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 8,
+   "hp": 25,
+   "index": 73,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 4,
+     "mean_floor": 17.0,
+     "mean_outcome": 67.0085
+    },
+    "Smith": {
+     "act1_clears": 1,
+     "mean_floor": 10.0,
+     "mean_outcome": 22.501125000000002
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 1,
+     "mean_difference": -44.507374999999996,
+     "worse_streams": 7
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:e341b2c1f4fc44aa5eeafb0e7f87adec2e608e1697e12ab6d78185ce701fdd2e",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 11,
+   "hp": 29,
+   "index": 109,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 7,
+     "mean_floor": 17.0,
+     "mean_outcome": 104.51724999999999
+    },
+    "Smith": {
+     "act1_clears": 2,
+     "mean_floor": 15.125,
+     "mean_outcome": 40.130125
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": -64.387125,
+     "worse_streams": 6
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:66f98f7656fb6f8b0522d575483ce18b9291b778019e30a4ba5869824a347886",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 13,
+   "hp": 32,
+   "index": 140,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 4,
+     "mean_floor": 17.0,
+     "mean_outcome": 67.014375
+    },
+    "Smith": {
+     "act1_clears": 3,
+     "mean_floor": 17.0,
+     "mean_outcome": 54.509
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 1,
+     "mean_difference": -12.505375,
+     "worse_streams": 4
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:c1c2c240a9fbb39808bb7c5b07e99b7ea79baa26d5245b66fbf4af444aa79b17",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Close shop inventory",
+   "default": "Buy Salvo for 90 gold",
+   "family": "shop_removal",
+   "floor": 14,
+   "hp": 56,
+   "index": 144,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Salvo for 90 gold"
+   ],
+   "options_table": {
+    "Buy Salvo for 90 gold": {
+     "act1_clears": 5,
+     "mean_floor": 17.0,
+     "mean_outcome": 79.51512500000001
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 5,
+     "mean_floor": 17.0,
+     "mean_outcome": 79.512625
+    },
+    "Close shop inventory": {
+     "act1_clears": 6,
+     "mean_floor": 17.0,
+     "mean_outcome": 92.014
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 4,
+     "mean_difference": -0.002500000000001279,
+     "worse_streams": 4
+    },
+    "Close shop inventory": {
+     "better_streams": 3,
+     "mean_difference": 12.498874999999998,
+     "worse_streams": 5
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:c608eebfc561e1849756f08c80060bb9318c2264beeb0971c5717e247bae5775",
+   "seed": "SP1RESH1FTA8PBR101",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take BEGONE!",
+   "default": "Take BEGONE!",
+   "family": "card_reward",
+   "floor": 1,
+   "hp": 64,
+   "index": 2,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take BEGONE!",
+    "Take Expertise",
+    "Take Flatten"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 10.625,
+     "mean_outcome": 10.625
+    },
+    "Take BEGONE!": {
+     "act1_clears": 0,
+     "mean_floor": 11.875,
+     "mean_outcome": 11.875
+    },
+    "Take Expertise": {
+     "act1_clears": 0,
+     "mean_floor": 10.75,
+     "mean_outcome": 10.75
+    },
+    "Take Flatten": {
+     "act1_clears": 0,
+     "mean_floor": 10.25,
+     "mean_outcome": 10.25
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 1,
+     "mean_difference": -1.25,
+     "worse_streams": 3
+    },
+    "Take Expertise": {
+     "better_streams": 1,
+     "mean_difference": -1.125,
+     "worse_streams": 3
+    },
+    "Take Flatten": {
+     "better_streams": 0,
+     "mean_difference": -1.625,
+     "worse_streams": 4
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:4c206597a1b007050c25c1add6fbfd0bd39890fa6f1557198a48844e0433f5c2",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Fetch",
+   "family": "card_reward",
+   "floor": 1,
+   "hp": 64,
+   "index": 4,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Astral Pulse",
+    "Take Fetch",
+    "Take Leap"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 12.625,
+     "mean_outcome": 12.625
+    },
+    "Take Astral Pulse": {
+     "act1_clears": 0,
+     "mean_floor": 11.75,
+     "mean_outcome": 11.75
+    },
+    "Take Fetch": {
+     "act1_clears": 0,
+     "mean_floor": 11.625,
+     "mean_outcome": 11.625
+    },
+    "Take Leap": {
+     "act1_clears": 0,
+     "mean_floor": 12.125,
+     "mean_outcome": 12.125
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 4,
+     "mean_difference": 1.0,
+     "worse_streams": 0
+    },
+    "Take Astral Pulse": {
+     "better_streams": 3,
+     "mean_difference": 0.125,
+     "worse_streams": 1
+    },
+    "Take Leap": {
+     "better_streams": 2,
+     "mean_difference": 0.5,
+     "worse_streams": 0
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:51ba37bbc16566d196649554c6220130752a80e8760dff604c3a784e6bf75297",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Skip",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 66,
+   "index": 21,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Blood Wall",
+    "Take Forgotten Ritual",
+    "Take Molten Fist"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 8.25,
+     "mean_outcome": 8.25
+    },
+    "Take Blood Wall": {
+     "act1_clears": 0,
+     "mean_floor": 7.625,
+     "mean_outcome": 7.625
+    },
+    "Take Forgotten Ritual": {
+     "act1_clears": 0,
+     "mean_floor": 7.0,
+     "mean_outcome": 7.0
+    },
+    "Take Molten Fist": {
+     "act1_clears": 0,
+     "mean_floor": 8.25,
+     "mean_outcome": 8.25
+    }
+   },
+   "paired_vs_default": {
+    "Take Blood Wall": {
+     "better_streams": 0,
+     "mean_difference": -0.625,
+     "worse_streams": 1
+    },
+    "Take Forgotten Ritual": {
+     "better_streams": 0,
+     "mean_difference": -1.25,
+     "worse_streams": 2
+    },
+    "Take Molten Fist": {
+     "better_streams": 0,
+     "mean_difference": 0.0,
+     "worse_streams": 0
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:9f7ba41c90d00c497afff1945300d1362ac09750b2e5cab1beabe14e82be59f9",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Molten Fist",
+   "default": "Take Molten Fist",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 66,
+   "index": 23,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Blood Wall",
+    "Take Forgotten Ritual",
+    "Take Molten Fist"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 7.0,
+     "mean_outcome": 7.0
+    },
+    "Take Blood Wall": {
+     "act1_clears": 0,
+     "mean_floor": 7.625,
+     "mean_outcome": 7.625
+    },
+    "Take Forgotten Ritual": {
+     "act1_clears": 0,
+     "mean_floor": 7.0,
+     "mean_outcome": 7.0
+    },
+    "Take Molten Fist": {
+     "act1_clears": 0,
+     "mean_floor": 8.25,
+     "mean_outcome": 8.25
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 0,
+     "mean_difference": -1.25,
+     "worse_streams": 2
+    },
+    "Take Blood Wall": {
+     "better_streams": 0,
+     "mean_difference": -0.625,
+     "worse_streams": 1
+    },
+    "Take Forgotten Ritual": {
+     "better_streams": 0,
+     "mean_difference": -1.25,
+     "worse_streams": 2
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:9f7ba41c90d00c497afff1945300d1362ac09750b2e5cab1beabe14e82be59f9",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Headbutt",
+   "family": "card_reward",
+   "floor": 3,
+   "hp": 59,
+   "index": 47,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Headbutt",
+    "Take True Grit",
+    "Take Unrelenting"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 9.25,
+     "mean_outcome": 9.25
+    },
+    "Take Headbutt": {
+     "act1_clears": 0,
+     "mean_floor": 7.625,
+     "mean_outcome": 7.625
+    },
+    "Take True Grit": {
+     "act1_clears": 0,
+     "mean_floor": 7.0,
+     "mean_outcome": 7.0
+    },
+    "Take Unrelenting": {
+     "act1_clears": 0,
+     "mean_floor": 9.25,
+     "mean_outcome": 9.25
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 3,
+     "mean_difference": 1.625,
+     "worse_streams": 1
+    },
+    "Take True Grit": {
+     "better_streams": 0,
+     "mean_difference": -0.625,
+     "worse_streams": 1
+    },
+    "Take Unrelenting": {
+     "better_streams": 3,
+     "mean_difference": 1.625,
+     "worse_streams": 1
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:a3f921cf8a6fc8d72a5d7a5d5da45902a9af4a489236ef5a701369cc80a04313",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Buy Blood Wall for 48 gold",
+   "default": "Buy Blood Wall for 48 gold",
+   "family": "shop_removal",
+   "floor": 6,
+   "hp": 54,
+   "index": 72,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Blood Wall for 48 gold"
+   ],
+   "options_table": {
+    "Buy Blood Wall for 48 gold": {
+     "act1_clears": 0,
+     "mean_floor": 10.5,
+     "mean_outcome": 10.5
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 8.25,
+     "mean_outcome": 8.25
+    },
+    "Close shop inventory": {
+     "act1_clears": 0,
+     "mean_floor": 8.25,
+     "mean_outcome": 8.25
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 1,
+     "mean_difference": -2.25,
+     "worse_streams": 4
+    },
+    "Close shop inventory": {
+     "better_streams": 0,
+     "mean_difference": -2.25,
+     "worse_streams": 4
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:27e358b6433f609a1d7c5db3ef0ad0eec1fa997c8b28f6f74fe70194fbfab09d",
+   "seed": "SP1RESH1FTA8PBR102",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Tremble",
+   "default": "Take Rupture",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 52,
+   "index": 24,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Rupture",
+    "Take Tremble",
+    "Take Vicious"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 2,
+     "mean_floor": 11.625,
+     "mean_outcome": 36.63225
+    },
+    "Take Rupture": {
+     "act1_clears": 1,
+     "mean_floor": 12.875,
+     "mean_outcome": 25.381999999999998
+    },
+    "Take Tremble": {
+     "act1_clears": 2,
+     "mean_floor": 12.75,
+     "mean_outcome": 37.75725
+    },
+    "Take Vicious": {
+     "act1_clears": 0,
+     "mean_floor": 10.625,
+     "mean_outcome": 10.625
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 2,
+     "mean_difference": 11.25025,
+     "worse_streams": 4
+    },
+    "Take Tremble": {
+     "better_streams": 3,
+     "mean_difference": 12.37525,
+     "worse_streams": 4
+    },
+    "Take Vicious": {
+     "better_streams": 2,
+     "mean_difference": -14.757,
+     "worse_streams": 5
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:3ae4b56238487db7dffcc5813b5ba007be5e4d1d8ad4b6fe7cf5a8044a96a05f",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Close shop inventory",
+   "default": "Buy Prep Time for 87 gold",
+   "family": "shop_removal",
+   "floor": 3,
+   "hp": 52,
+   "index": 28,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Prep Time for 87 gold"
+   ],
+   "options_table": {
+    "Buy Prep Time for 87 gold": {
+     "act1_clears": 1,
+     "mean_floor": 14.5,
+     "mean_outcome": 27.0015
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 10.75,
+     "mean_outcome": 10.75
+    },
+    "Close shop inventory": {
+     "act1_clears": 2,
+     "mean_floor": 13.875,
+     "mean_outcome": 38.8835
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 0,
+     "mean_difference": -16.2515,
+     "worse_streams": 5
+    },
+    "Close shop inventory": {
+     "better_streams": 3,
+     "mean_difference": 11.881999999999998,
+     "worse_streams": 2
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:e2ea4e4f2747c58c4f8a323c3ca52964a1df15f1cdbc9c0074031699a5778dc4",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Stampede",
+   "family": "card_reward",
+   "floor": 4,
+   "hp": 44,
+   "index": 49,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Anger",
+    "Take Rampage",
+    "Take Stampede"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 1,
+     "mean_floor": 14.125,
+     "mean_outcome": 26.632875
+    },
+    "Take Anger": {
+     "act1_clears": 1,
+     "mean_floor": 14.125,
+     "mean_outcome": 26.632875
+    },
+    "Take Rampage": {
+     "act1_clears": 1,
+     "mean_floor": 12.625,
+     "mean_outcome": 25.127125
+    },
+    "Take Stampede": {
+     "act1_clears": 1,
+     "mean_floor": 13.0,
+     "mean_outcome": 25.501875
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 3,
+     "mean_difference": 1.1310000000000002,
+     "worse_streams": 3
+    },
+    "Take Anger": {
+     "better_streams": 3,
+     "mean_difference": 1.1310000000000002,
+     "worse_streams": 3
+    },
+    "Take Rampage": {
+     "better_streams": 3,
+     "mean_difference": -0.3747500000000006,
+     "worse_streams": 3
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:33dd905fabb799957cb076fc0c87a1d36ca2310abdd8729b43380eed1cec937d",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 7,
+   "hp": 30,
+   "index": 86,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 3,
+     "mean_floor": 15.875,
+     "mean_outcome": 53.38225
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 10.75,
+     "mean_outcome": 10.75
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": -42.63225,
+     "worse_streams": 7
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:9dcc1b7ebeca490eb0b3dd8b10e6e17ed167a5b9a42b8c22d8c7138047dfeed8",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 9,
+   "hp": 38,
+   "index": 109,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 3,
+     "mean_floor": 16.375,
+     "mean_outcome": 53.882374999999996
+    },
+    "Smith": {
+     "act1_clears": 1,
+     "mean_floor": 14.375,
+     "mean_outcome": 26.875875
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 1,
+     "mean_difference": -27.006500000000003,
+     "worse_streams": 6
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:891e528e29e47ab7fd6e0716d4a72c2e23a951a4c9216968ae1fba0500c0960d",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 16,
+   "hp": 23,
+   "index": 202,
+   "max_hp": 87,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 0,
+     "mean_floor": 17.0,
+     "mean_outcome": 17.0
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 17.0,
+     "mean_outcome": 17.0
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": 0.0,
+     "worse_streams": 0
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:00e26cba034998ca14094e894486e08286e871a585f4e65f0365ea2457785e8a",
+   "seed": "SP1RESH1FTA8PBR103",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Unrelenting",
+   "default": "Take Headbutt",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 62,
+   "index": 20,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Headbutt",
+    "Take Perfected Strike",
+    "Take Unrelenting"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 12.75,
+     "mean_outcome": 12.75
+    },
+    "Take Headbutt": {
+     "act1_clears": 0,
+     "mean_floor": 11.25,
+     "mean_outcome": 11.25
+    },
+    "Take Perfected Strike": {
+     "act1_clears": 0,
+     "mean_floor": 12.25,
+     "mean_outcome": 12.25
+    },
+    "Take Unrelenting": {
+     "act1_clears": 0,
+     "mean_floor": 13.0,
+     "mean_outcome": 13.0
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 3,
+     "mean_difference": 1.5,
+     "worse_streams": 1
+    },
+    "Take Perfected Strike": {
+     "better_streams": 4,
+     "mean_difference": 1.0,
+     "worse_streams": 1
+    },
+    "Take Unrelenting": {
+     "better_streams": 4,
+     "mean_difference": 1.75,
+     "worse_streams": 0
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:9ea4753b898ea73442a1cd5a77decd1e8eb0fbe7dcba131f13789a925b53079a",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Choose a card to remove for 100 gold",
+   "default": "Buy Cinder for 50 gold",
+   "family": "shop_removal",
+   "floor": 3,
+   "hp": 62,
+   "index": 24,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Cinder for 50 gold"
+   ],
+   "options_table": {
+    "Buy Cinder for 50 gold": {
+     "act1_clears": 0,
+     "mean_floor": 11.625,
+     "mean_outcome": 11.625
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 13.125,
+     "mean_outcome": 13.125
+    },
+    "Close shop inventory": {
+     "act1_clears": 0,
+     "mean_floor": 10.125,
+     "mean_outcome": 10.125
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 5,
+     "mean_difference": 1.5,
+     "worse_streams": 1
+    },
+    "Close shop inventory": {
+     "better_streams": 1,
+     "mean_difference": -1.5,
+     "worse_streams": 4
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:c73e36968b0a4df4dd36136ab04a308e293e0cf3c65ee0a979422ce5cbb86ee8",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Forgotten Ritual",
+   "default": "Take Bludgeon",
+   "family": "card_reward",
+   "floor": 4,
+   "hp": 59,
+   "index": 53,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Bludgeon",
+    "Take Forgotten Ritual",
+    "Take Unrelenting"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 10.75,
+     "mean_outcome": 10.75
+    },
+    "Take Bludgeon": {
+     "act1_clears": 0,
+     "mean_floor": 11.0,
+     "mean_outcome": 11.0
+    },
+    "Take Forgotten Ritual": {
+     "act1_clears": 0,
+     "mean_floor": 11.75,
+     "mean_outcome": 11.75
+    },
+    "Take Unrelenting": {
+     "act1_clears": 0,
+     "mean_floor": 10.75,
+     "mean_outcome": 10.75
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 4,
+     "mean_difference": -0.25,
+     "worse_streams": 3
+    },
+    "Take Forgotten Ritual": {
+     "better_streams": 4,
+     "mean_difference": 0.75,
+     "worse_streams": 2
+    },
+    "Take Unrelenting": {
+     "better_streams": 4,
+     "mean_difference": -0.25,
+     "worse_streams": 3
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:bf133096fa51991cc08ed13128566b3a4b9c19320d4f8db434109bc329e56034",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Breakthrough",
+   "default": "Take Breakthrough",
+   "family": "card_reward",
+   "floor": 6,
+   "hp": 61,
+   "index": 73,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Breakthrough",
+    "Take Taunt",
+    "Take Thunderclap"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 11.75,
+     "mean_outcome": 11.75
+    },
+    "Take Breakthrough": {
+     "act1_clears": 0,
+     "mean_floor": 13.125,
+     "mean_outcome": 13.125
+    },
+    "Take Taunt": {
+     "act1_clears": 0,
+     "mean_floor": 13.0,
+     "mean_outcome": 13.0
+    },
+    "Take Thunderclap": {
+     "act1_clears": 0,
+     "mean_floor": 13.125,
+     "mean_outcome": 13.125
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 1,
+     "mean_difference": -1.375,
+     "worse_streams": 7
+    },
+    "Take Taunt": {
+     "better_streams": 3,
+     "mean_difference": -0.125,
+     "worse_streams": 3
+    },
+    "Take Thunderclap": {
+     "better_streams": 2,
+     "mean_difference": 0.0,
+     "worse_streams": 3
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:4d0a2ef9620bb1d07f9653b94bb9269c56e75d3d9db39722f1551ee51c8ab84e",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Breakthrough",
+   "default": "Take Breakthrough",
+   "family": "card_reward",
+   "floor": 11,
+   "hp": 24,
+   "index": 121,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Breakthrough",
+    "Take Molten Fist",
+    "Take Rupture"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 13.0,
+     "mean_outcome": 13.0
+    },
+    "Take Breakthrough": {
+     "act1_clears": 0,
+     "mean_floor": 13.25,
+     "mean_outcome": 13.25
+    },
+    "Take Molten Fist": {
+     "act1_clears": 0,
+     "mean_floor": 13.125,
+     "mean_outcome": 13.125
+    },
+    "Take Rupture": {
+     "act1_clears": 0,
+     "mean_floor": 13.125,
+     "mean_outcome": 13.125
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 0,
+     "mean_difference": -0.25,
+     "worse_streams": 2
+    },
+    "Take Molten Fist": {
+     "better_streams": 1,
+     "mean_difference": -0.125,
+     "worse_streams": 2
+    },
+    "Take Rupture": {
+     "better_streams": 0,
+     "mean_difference": -0.125,
+     "worse_streams": 1
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:dbe1736c07c37afa64a9d17c9fe5a54ba2d3b08fdb74032787e9e545c8d3c1a3",
+   "seed": "SP1RESH1FTA8PBR104",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Setup Strike",
+   "family": "card_reward",
+   "floor": 1,
+   "hp": 64,
+   "index": 3,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Molten Fist",
+    "Take Setup Strike",
+    "Take Taunt"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 12.25,
+     "mean_outcome": 12.25
+    },
+    "Take Molten Fist": {
+     "act1_clears": 0,
+     "mean_floor": 12.25,
+     "mean_outcome": 12.25
+    },
+    "Take Setup Strike": {
+     "act1_clears": 0,
+     "mean_floor": 10.0,
+     "mean_outcome": 10.0
+    },
+    "Take Taunt": {
+     "act1_clears": 0,
+     "mean_floor": 9.5,
+     "mean_outcome": 9.5
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 4,
+     "mean_difference": 2.25,
+     "worse_streams": 1
+    },
+    "Take Molten Fist": {
+     "better_streams": 4,
+     "mean_difference": 2.25,
+     "worse_streams": 1
+    },
+    "Take Taunt": {
+     "better_streams": 0,
+     "mean_difference": -0.5,
+     "worse_streams": 1
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:de8ce46609c526f45b28d851981c2ba57f5147f13c8be500ab95d561a950feca",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Blood Wall",
+   "default": "Take Burning Pact",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 63,
+   "index": 18,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Blood Wall",
+    "Take Burning Pact",
+    "Take Taunt"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 13.625,
+     "mean_outcome": 13.625
+    },
+    "Take Blood Wall": {
+     "act1_clears": 0,
+     "mean_floor": 14.375,
+     "mean_outcome": 14.375
+    },
+    "Take Burning Pact": {
+     "act1_clears": 0,
+     "mean_floor": 10.0,
+     "mean_outcome": 10.0
+    },
+    "Take Taunt": {
+     "act1_clears": 0,
+     "mean_floor": 14.0,
+     "mean_outcome": 14.0
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 4,
+     "mean_difference": 3.625,
+     "worse_streams": 0
+    },
+    "Take Blood Wall": {
+     "better_streams": 5,
+     "mean_difference": 4.375,
+     "worse_streams": 0
+    },
+    "Take Taunt": {
+     "better_streams": 4,
+     "mean_difference": 4.0,
+     "worse_streams": 0
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:9ba43f5331429cd4e8b3fbe3a13140693defab85c91242b98d46f422dc963cdc",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Perfected Strike",
+   "default": "Take Armaments",
+   "family": "card_reward",
+   "floor": 5,
+   "hp": 58,
+   "index": 41,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Armaments",
+    "Take Dismantle",
+    "Take Perfected Strike"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 10.875,
+     "mean_outcome": 10.875
+    },
+    "Take Armaments": {
+     "act1_clears": 0,
+     "mean_floor": 10.5,
+     "mean_outcome": 10.5
+    },
+    "Take Dismantle": {
+     "act1_clears": 0,
+     "mean_floor": 10.875,
+     "mean_outcome": 10.875
+    },
+    "Take Perfected Strike": {
+     "act1_clears": 0,
+     "mean_floor": 12.125,
+     "mean_outcome": 12.125
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 1,
+     "mean_difference": 0.375,
+     "worse_streams": 1
+    },
+    "Take Dismantle": {
+     "better_streams": 1,
+     "mean_difference": 0.375,
+     "worse_streams": 1
+    },
+    "Take Perfected Strike": {
+     "better_streams": 2,
+     "mean_difference": 1.625,
+     "worse_streams": 0
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:143a0ad73e3872b6839f6405e1d77d3a9c554f27380e13a1259fea4b03b6876a",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Dismantle",
+   "family": "card_reward",
+   "floor": 6,
+   "hp": 53,
+   "index": 67,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Cinder",
+    "Take Dismantle",
+    "Take Shrug It Off"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 12.5,
+     "mean_outcome": 12.5
+    },
+    "Take Cinder": {
+     "act1_clears": 0,
+     "mean_floor": 12.5,
+     "mean_outcome": 12.5
+    },
+    "Take Dismantle": {
+     "act1_clears": 0,
+     "mean_floor": 11.0,
+     "mean_outcome": 11.0
+    },
+    "Take Shrug It Off": {
+     "act1_clears": 0,
+     "mean_floor": 10.875,
+     "mean_outcome": 10.875
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 2,
+     "mean_difference": 1.5,
+     "worse_streams": 0
+    },
+    "Take Cinder": {
+     "better_streams": 2,
+     "mean_difference": 1.5,
+     "worse_streams": 0
+    },
+    "Take Shrug It Off": {
+     "better_streams": 1,
+     "mean_difference": -0.125,
+     "worse_streams": 1
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:16d3b224caa324634deacd3b3b4d011b47f0a4c90a2af2c2c672cdf805ac8fb1",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Pillage",
+   "family": "card_reward",
+   "floor": 7,
+   "hp": 23,
+   "index": 100,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Havoc",
+    "Take Pillage",
+    "Take Setup Strike"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 11.0,
+     "mean_outcome": 11.0
+    },
+    "Take Havoc": {
+     "act1_clears": 0,
+     "mean_floor": 11.0,
+     "mean_outcome": 11.0
+    },
+    "Take Pillage": {
+     "act1_clears": 0,
+     "mean_floor": 11.0,
+     "mean_outcome": 11.0
+    },
+    "Take Setup Strike": {
+     "act1_clears": 0,
+     "mean_floor": 11.0,
+     "mean_outcome": 11.0
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 0,
+     "mean_difference": 0.0,
+     "worse_streams": 0
+    },
+    "Take Havoc": {
+     "better_streams": 0,
+     "mean_difference": 0.0,
+     "worse_streams": 0
+    },
+    "Take Setup Strike": {
+     "better_streams": 0,
+     "mean_difference": 0.0,
+     "worse_streams": 0
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:774d79de05acf255cbecb62081c8eb91fa9296f588152c779ebc6a1b323b781a",
+   "seed": "SP1RESH1FTA8PBR105",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Twin Strike",
+   "default": "Take Twin Strike",
+   "family": "card_reward",
+   "floor": 2,
+   "hp": 57,
+   "index": 17,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Havoc",
+    "Take True Grit",
+    "Take Twin Strike"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 12.125,
+     "mean_outcome": 12.125
+    },
+    "Take Havoc": {
+     "act1_clears": 0,
+     "mean_floor": 14.0,
+     "mean_outcome": 14.0
+    },
+    "Take True Grit": {
+     "act1_clears": 0,
+     "mean_floor": 15.25,
+     "mean_outcome": 15.25
+    },
+    "Take Twin Strike": {
+     "act1_clears": 0,
+     "mean_floor": 15.625,
+     "mean_outcome": 15.625
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 0,
+     "mean_difference": -3.5,
+     "worse_streams": 7
+    },
+    "Take Havoc": {
+     "better_streams": 1,
+     "mean_difference": -1.625,
+     "worse_streams": 4
+    },
+    "Take True Grit": {
+     "better_streams": 1,
+     "mean_difference": -0.375,
+     "worse_streams": 3
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:261ec1badd6968c7ed9c6adcfd2df31b761342b363d35d84451177d559324ee4",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Infernal Blade",
+   "default": "Take Infernal Blade",
+   "family": "card_reward",
+   "floor": 4,
+   "hp": 69,
+   "index": 40,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Havoc",
+    "Take Infernal Blade",
+    "Take Vicious"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 14.375,
+     "mean_outcome": 14.375
+    },
+    "Take Havoc": {
+     "act1_clears": 0,
+     "mean_floor": 14.375,
+     "mean_outcome": 14.375
+    },
+    "Take Infernal Blade": {
+     "act1_clears": 0,
+     "mean_floor": 15.625,
+     "mean_outcome": 15.625
+    },
+    "Take Vicious": {
+     "act1_clears": 0,
+     "mean_floor": 14.625,
+     "mean_outcome": 14.625
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 2,
+     "mean_difference": -1.25,
+     "worse_streams": 3
+    },
+    "Take Havoc": {
+     "better_streams": 1,
+     "mean_difference": -1.25,
+     "worse_streams": 4
+    },
+    "Take Vicious": {
+     "better_streams": 2,
+     "mean_difference": -1.0,
+     "worse_streams": 4
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:d4895875a765e6399128a6ffbb89766b4aedb2ac94d2463877a96d3e97cb3cd0",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Take Unrelenting",
+   "default": "Skip",
+   "family": "card_reward",
+   "floor": 5,
+   "hp": 75,
+   "index": 60,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Evil Eye",
+    "Take Rupture",
+    "Take Unrelenting"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 14.625,
+     "mean_outcome": 14.625
+    },
+    "Take Evil Eye": {
+     "act1_clears": 0,
+     "mean_floor": 15.375,
+     "mean_outcome": 15.375
+    },
+    "Take Rupture": {
+     "act1_clears": 0,
+     "mean_floor": 13.625,
+     "mean_outcome": 13.625
+    },
+    "Take Unrelenting": {
+     "act1_clears": 0,
+     "mean_floor": 15.625,
+     "mean_outcome": 15.625
+    }
+   },
+   "paired_vs_default": {
+    "Take Evil Eye": {
+     "better_streams": 3,
+     "mean_difference": 0.75,
+     "worse_streams": 2
+    },
+    "Take Rupture": {
+     "better_streams": 2,
+     "mean_difference": -1.0,
+     "worse_streams": 5
+    },
+    "Take Unrelenting": {
+     "better_streams": 2,
+     "mean_difference": 1.0,
+     "worse_streams": 0
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:8aa8b30cede4102501fd29b065cadda30036152a45d29671098871f8980da935",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Choose a card to remove for 100 gold",
+   "default": "Buy Dismantle for 74 gold",
+   "family": "shop_removal",
+   "floor": 6,
+   "hp": 75,
+   "index": 64,
+   "max_hp": 80,
+   "options": [
+    "Choose a card to remove for 100 gold",
+    "Close shop inventory",
+    "Buy Dismantle for 74 gold"
+   ],
+   "options_table": {
+    "Buy Dismantle for 74 gold": {
+     "act1_clears": 0,
+     "mean_floor": 13.625,
+     "mean_outcome": 13.625
+    },
+    "Choose a card to remove for 100 gold": {
+     "act1_clears": 0,
+     "mean_floor": 14.75,
+     "mean_outcome": 14.75
+    },
+    "Close shop inventory": {
+     "act1_clears": 0,
+     "mean_floor": 14.75,
+     "mean_outcome": 14.75
+    }
+   },
+   "paired_vs_default": {
+    "Choose a card to remove for 100 gold": {
+     "better_streams": 5,
+     "mean_difference": 1.125,
+     "worse_streams": 3
+    },
+    "Close shop inventory": {
+     "better_streams": 4,
+     "mean_difference": 1.125,
+     "worse_streams": 2
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:9268821253c453f21088c25b198bf31b8e9342a25b880a4d320143cfd7c44baf",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Skip",
+   "default": "Take Bludgeon",
+   "family": "card_reward",
+   "floor": 9,
+   "hp": 15,
+   "index": 99,
+   "max_hp": 80,
+   "options": [
+    "Skip",
+    "Take Bludgeon",
+    "Take Body Slam",
+    "Take Flame Barrier"
+   ],
+   "options_table": {
+    "Skip": {
+     "act1_clears": 0,
+     "mean_floor": 15.0,
+     "mean_outcome": 15.0
+    },
+    "Take Bludgeon": {
+     "act1_clears": 0,
+     "mean_floor": 14.25,
+     "mean_outcome": 14.25
+    },
+    "Take Body Slam": {
+     "act1_clears": 0,
+     "mean_floor": 13.25,
+     "mean_outcome": 13.25
+    },
+    "Take Flame Barrier": {
+     "act1_clears": 0,
+     "mean_floor": 14.25,
+     "mean_outcome": 14.25
+    }
+   },
+   "paired_vs_default": {
+    "Skip": {
+     "better_streams": 3,
+     "mean_difference": 0.75,
+     "worse_streams": 2
+    },
+    "Take Body Slam": {
+     "better_streams": 0,
+     "mean_difference": -1.0,
+     "worse_streams": 3
+    },
+    "Take Flame Barrier": {
+     "better_streams": 0,
+     "mean_difference": 0.0,
+     "worse_streams": 0
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:962466ad0bcc7eb374949a2c2b098513d97d3d60962e4641c435cd27aa339183",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  },
+  {
+   "best_option": "Rest",
+   "default": "Rest",
+   "family": "rest_site",
+   "floor": 11,
+   "hp": 15,
+   "index": 105,
+   "max_hp": 80,
+   "options": [
+    "Rest",
+    "Smith"
+   ],
+   "options_table": {
+    "Rest": {
+     "act1_clears": 0,
+     "mean_floor": 14.0,
+     "mean_outcome": 14.0
+    },
+    "Smith": {
+     "act1_clears": 0,
+     "mean_floor": 13.125,
+     "mean_outcome": 13.125
+    }
+   },
+   "paired_vs_default": {
+    "Smith": {
+     "better_streams": 0,
+     "mean_difference": -0.875,
+     "worse_streams": 7
+    }
+   },
+   "player": 3,
+   "public_input_id": "sha256:7b5fbbe942487414bb110726b02f5aacc1d6f8b30c6f2625faff75c7fd039f16",
+   "seed": "SP1RESH1FTA8PBR106",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03"
+  }
+ ],
+ "frozen_checks": {
+  "all_four_full_states_and_Adam_exact": true,
+  "candidate_unchanged": true,
+  "frozen_archive_unchanged": true,
+  "localization_exact": true,
+  "runtime_unchanged": true,
+  "sdk_unchanged": true
+ },
+ "optimizer_updates": 0,
+ "plan": "panel",
+ "privileged": true,
+ "report_id": "sha256:6860fd58a96ff3e437a5fd62c8e98859c49c47460194ba96decad0ad2f0a390d",
+ "schema_version": "native-paired-branch-signal-v1",
+ "settings": {
+  "deadline_seconds": 10800,
+  "max_points_per_game": 6,
+  "parallel": 6,
+  "players": [
+   2,
+   3
+  ],
+  "streams": 8,
+  "worlds": [
+   "SP1RESH1FTA8PBR101",
+   "SP1RESH1FTA8PBR102",
+   "SP1RESH1FTA8PBR103",
+   "SP1RESH1FTA8PBR104",
+   "SP1RESH1FTA8PBR105",
+   "SP1RESH1FTA8PBR106"
+  ]
+ },
+ "source_games": [
+  {
+   "maximum_floor": 19,
+   "outcome": "loss",
+   "player": 2,
+   "points": 6,
+   "seed": "SP1RESH1FTA8PBR101"
+  },
+  {
+   "maximum_floor": 15,
+   "outcome": "loss",
+   "player": 2,
+   "points": 6,
+   "seed": "SP1RESH1FTA8PBR102"
+  },
+  {
+   "maximum_floor": 8,
+   "outcome": "loss",
+   "player": 2,
+   "points": 6,
+   "seed": "SP1RESH1FTA8PBR103"
+  },
+  {
+   "maximum_floor": 14,
+   "outcome": "loss",
+   "player": 2,
+   "points": 6,
+   "seed": "SP1RESH1FTA8PBR104"
+  },
+  {
+   "maximum_floor": 24,
+   "outcome": "loss",
+   "player": 2,
+   "points": 6,
+   "seed": "SP1RESH1FTA8PBR105"
+  },
+  {
+   "maximum_floor": 17,
+   "outcome": "loss",
+   "player": 2,
+   "points": 6,
+   "probe_seconds_player_total": 10423.7,
+   "seed": "SP1RESH1FTA8PBR106"
+  },
+  {
+   "maximum_floor": 21,
+   "outcome": "loss",
+   "player": 3,
+   "points": 6,
+   "seed": "SP1RESH1FTA8PBR101"
+  },
+  {
+   "maximum_floor": 12,
+   "outcome": "loss",
+   "player": 3,
+   "points": 6,
+   "seed": "SP1RESH1FTA8PBR102"
+  },
+  {
+   "maximum_floor": 17,
+   "outcome": "loss",
+   "player": 3,
+   "points": 6,
+   "seed": "SP1RESH1FTA8PBR103"
+  },
+  {
+   "maximum_floor": 13,
+   "outcome": "loss",
+   "player": 3,
+   "points": 5,
+   "seed": "SP1RESH1FTA8PBR104"
+  },
+  {
+   "maximum_floor": 11,
+   "outcome": "loss",
+   "player": 3,
+   "points": 5,
+   "seed": "SP1RESH1FTA8PBR105"
+  },
+  {
+   "maximum_floor": 14,
+   "outcome": "loss",
+   "player": 3,
+   "points": 6,
+   "probe_seconds_player_total": 10474.3,
+   "seed": "SP1RESH1FTA8PBR106"
+  }
+ ],
+ "sources": {
+  "src/spireshift/native_branch_signal_v1.py": "0650125648e6ddb57d0a95f6f9e13d4f7b0d1caddd470f9303ec41937c8f5f43",
+  "src/spireshift/native_cycle_guard_v2.py": "e3e85a3e842c8af396a7dd38f74669e70d3e8673cdb8cefb7f3f26d1238cc135",
+  "src/spireshift/native_lookahead_diagnostic_v1.py": "1e50201d4b3ee2845b7a911fb7f96faa158a6a71e195c4bc00d12aca717eb817"
+ },
+ "training_labels": 0,
+ "source_report": "artifacts/native-branch-signal/panel-v1/report.json",
+ "wall_minutes": 61,
+ "analysis": {
+  "smith_vs_rest": {
+   "rest_sites": 18,
+   "act1_clears_rest": 51,
+   "act1_clears_smith": 21,
+   "of_each": 144,
+   "streams_smith_better": 8,
+   "streams_smith_worse": 77,
+   "mean_outcome_difference": -22.3,
+   "decision_bootstrap_95": [
+    -36.4,
+    -9.9
+   ],
+   "by_hp_fraction": {
+    "<0.5": {
+     "sites": 10,
+     "rest": 28,
+     "smith": 13
+    },
+    "0.5-0.9": {
+     "sites": 4,
+     "rest": 15,
+     "smith": 0
+    },
+    ">=0.9": {
+     "sites": 4,
+     "rest": 8,
+     "smith": 8
+    }
+   }
+  },
+  "removal_vs_model_pick": {
+   "comparisons": 16,
+   "act1_clears_default": 33,
+   "act1_clears_removal": 23,
+   "of_each": 128,
+   "mean_outcome_difference": -8.2,
+   "decision_bootstrap_95": [
+    -18.4,
+    2.0
+   ]
+  },
+  "skip_vs_model_card_pick": {
+   "comparisons": 33,
+   "act1_clears_default": 10,
+   "act1_clears_skip": 14,
+   "of_each": 264,
+   "mean_outcome_difference": 1.6,
+   "decision_bootstrap_95": [
+    -1.8,
+    5.6
+   ]
+  },
+  "outcome_score": "100 x act1_clear + floor reached + hp/1000; horizon end of Act 1 or death"
+ }
+}
