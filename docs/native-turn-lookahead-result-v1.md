@@ -45,10 +45,11 @@ where most searches found no surviving sample at all.
 At the nine turn-arm Act 1 boss entries:
 - Decks still hold 8–10 starter Strikes/Defends/Bash plus Ascender's Bane.
 - Seven of the nine have zero upgraded cards.
-- None removed a card.
+- Only two dropped any starter card (to 8 and 9).
 
-The saved development games show why. In the 128 raw-correction development
-games the model chose Rest at 410 of the 414 rest sites that offered Smith (Smith once, Dig three times).
+The saved development games show why. In the 256 raw-correction development
+games (128 worlds, both players) the model chose Rest at 410 of the 414 rest
+sites that offered Smith (Smith once, Dig three times).
 That includes 60 rests at 90% HP or more, with a mean probability of 0.993
 on Rest. The only Smith chosen was at below 90% HP, and shop removal was never
 bought.
