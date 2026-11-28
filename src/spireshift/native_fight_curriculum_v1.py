@@ -1,0 +1,628 @@
+"""Full-fight elite/boss curriculum: PPO on copies from many complete fights.
+
+Starts. The frozen round-64 raw-correction final plays ordinary, verified
+normal-start games on declared fresh training worlds. Every elite and boss it
+enters becomes a start, reached later by exact replay of that clean game with
+the same frozen model and stream (each replay checks the identical public input
+at the start). Failed, capped or uncertain games supply no starts.
+
+Fights. From each sampled start a trainable copy plays the complete fight to
+a win or death, many times with different declared sampling streams: 64
+attempts per boss start and 16 per elite start by default. The copy owns
+every choice over the full legal menu, with the effect-free cycle guard.
+
+Credit. Each fight earns a declared fight training score: a win is worth 1
+plus half the HP fraction kept. A loss is worth half the fraction of the
+enemies' starting HP removed. A decision's advantage is its fight's score minus
+the mean score of all attempts from the same start. PPO then updates the
+copy's trainable actor correction (the frozen reference actor never learns).
+The critic and its Adam weights stay fixed: value learning rate and value
+coefficient are zero, so whole-run value estimates are not refit on fight
+scores.
+
+This is a privileged, training-only curriculum (it starts mid-run). Its
+outcomes stay separate from normal-start evaluation. Held-out starts from
+separate worlds and fresh normal-start full runs compare the final copy
+with the frozen original. Final-test worlds, development panels and earlier
+failed cells are never used. The original, source and final states with full
+Adam stay immutable; only the copies learn.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import math
+import random
+import shutil
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, cast
+
+from spireshift.core.manifest import manifest_identifier
+from spireshift.engine_learning import identified
+from spireshift.engine_native import _running_games, _shared_snapshot
+from spireshift.engine_qualification import _sha_file
+from spireshift.native_a8_boss_checks import SHARED_PROFILE
+from spireshift.native_a8_head_policy import OwnedDecision
+from spireshift.native_a8_head_policy import save as save_state
+from spireshift.native_a8_head_training import gradient, step
+from spireshift.native_a8_own_ppo import Decision, Factor
+from spireshift.native_a8_tactical_session import frozen
+from spireshift.native_combat_intent_model import CombatIntentState, using_intent_encoder
+from spireshift.native_compact_training import PackedRow
+from spireshift.native_cycle_guard_v2 import using_cycle_guard
+from spireshift.native_lookahead_diagnostic_v1 import HEAD_POLICY, STARTUP, fight_step
+from spireshift.native_normalization_inputs_v2 import context, load
+from spireshift.native_normalized_actor_v1 import load as load_state
+from spireshift.native_normalized_actor_v1 import using_correction_scoring
+from spireshift.native_policy_updates import SETTINGS as BASE_SETTINGS
+from spireshift.native_qualified_learning_worker_v1 import LearningWorker
+from spireshift.native_qualified_learning_worker_v3 import play as plain_play
+from spireshift.native_systematic_selectors_v2 import SelectorBridge
+from spireshift.native_win4_game import write
+from spireshift.native_win4_plan import AnswerPolicy
+
+SCHEMA = "native-full-fight-curriculum-v1"
+METHOD = "raw"
+TYPES = ("elite", "boss")
+SENTINEL = 100_000
+SETTINGS: dict[str, Any] = {**BASE_SETTINGS, "value_learning_rate": 0.0, "value_coefficient": 0.0}
+PROBE_WALL_SECONDS = 180
+PLANS: dict[str, dict[str, Any]] = {
+    "control": {
+        "area": "artifacts/native-fight-curriculum/control-v1",
+        "players": [2],
+        "train_worlds": ["SP1RESH1FTA8FCT001", "SP1RESH1FTA8FCT002"],
+        "heldout_worlds": ["SP1RESH1FTA8FCH001"],
+        "full_run_worlds": ["SP1RESH1FTA8FCE001"],
+        "rounds": 1,
+        "boss_starts_per_round": 1,
+        "elite_starts_per_round": 1,
+        "attempts": {"boss": 4, "elite": 4},
+        "heldout_attempts": 2,
+        "parallel": 4,
+        "deadline_seconds": None,
+    },
+    "panel": {
+        "area": "artifacts/native-fight-curriculum/panel-v1",
+        "players": [2, 3],
+        # About 1 in 3 source games reaches its Act 1 boss, so 900 training worlds
+        # give a few hundred distinct boss starts and many more elite starts.
+        "train_worlds": [f"SP1RESH1FTA8FCT{i:04d}" for i in range(1001, 1901)],
+        "heldout_worlds": [f"SP1RESH1FTA8FCH{i:03d}" for i in range(101, 197)],
+        "full_run_worlds": [f"SP1RESH1FTA8FCE{i:03d}" for i in range(101, 229)],
+        "rounds": 40,
+        "boss_starts_per_round": 8,
+        "elite_starts_per_round": 16,
+        "attempts": {"boss": 64, "elite": 16},
+        "heldout_attempts": 16,
+        "parallel": 6,
+        "deadline_seconds": None,
+    },
+}
+
+
+def records(path: Path) -> Any:
+    with gzip.open(path, "rt") as stream:
+        for line in stream:
+            yield json.loads(line)
+
+
+def enemy_hp(public: dict[str, Any]) -> int:
+    enemies = public["context"]["interaction"]["content"]["context"].get("enemies", [])
+    return sum(e["hp"] for e in enemies if 0 < e["hp"] < SENTINEL)
+
+
+def fight_score(result: dict[str, Any]) -> float:
+    """Declared fight training score; never a victory probability."""
+    if result["won"]:
+        return float(1.0 + 0.5 * result["hp_end"] / max(1, result["max_hp"]))
+    start = max(1, result["enemy_hp_start"])
+    return float(0.5 * max(0.0, 1.0 - result["enemy_hp_left"] / start))
+
+
+def fight_starts(directory: Path, seed: str) -> list[dict[str, Any]]:
+    """Every elite and boss entry in a verified source game, by journal row."""
+    found: list[dict[str, Any]] = []
+    frame, index, inside, here = None, 0, False, None
+    for row in records(directory / "shared-public.jsonl.gz"):
+        if row["kind"] == "policy_input":
+            frame = row["frame"]
+        elif row["kind"] == "policy_choice" and frame is not None:
+            public = frame["public_input"]
+            now, here = fight_step(public, inside, here)
+            if now and not inside:
+                combat = public["context"]["interaction"]["content"]["context"]
+                kind = combat.get("encounter_type")
+                if kind in TYPES:
+                    found.append(
+                        {
+                            "seed": seed,
+                            "index": index,
+                            "type": kind,
+                            "public_input_id": row["choice"]["public_input_id"],
+                            "act": public["context"]["persistent"]["run"]["act"],
+                            "floor": public["context"]["persistent"]["run"]["floor"],
+                            "hp": public["context"]["persistent"]["player"]["hp"],
+                            "enemies": sorted({e["definition_id"] for e in combat["enemies"]}),
+                        }
+                    )
+            inside = now
+            index += 1
+            frame = None
+    return found
+
+
+class FightPolicy(AnswerPolicy):
+    """Replay with the frozen source model, then fight with the trainable copy."""
+
+    def __init__(self, core: Any, start: dict[str, Any], copy: Any, stream: str) -> None:
+        super().__init__(core)
+        self.start, self.copy, self.stream = start, copy, stream
+        self.rows = 0
+        self.fighting = False
+        self.factors: list[Factor] = []
+        self.state: tuple[float, ...] | None = None
+        self.logp = 0.0
+        self.decisions_out: list[Decision] = []
+        self.last: tuple[Factor, tuple[float, ...], float] | None = None
+
+    def choose(self, frame: dict[str, Any]) -> dict[str, Any]:
+        if self.rows == self.start["index"]:
+            if self.planning or self.core.pending is not None:
+                raise ValueError("A fight start cannot fall inside an unfinished answer")
+            if manifest_identifier(frame["public_input"]) != self.start["public_input_id"]:
+                raise ValueError("The replayed prefix differs from the source game")
+            # Same navigation memory; the copy owns every later choice.
+            self.core.model = self.core.chooser.model = self.model = self.copy
+            self.core.chooser.seed = self.stream
+            self.fighting = True
+        choice = super().choose(frame)
+        self.rows += 1
+        if self.fighting:
+            if choice["model_id"] != self.copy.model_id:
+                raise ValueError("A fight decision was not made by the trainable copy")
+            trial = self.pending[2]
+            rows, state, effective, forced = trial.last
+            if (
+                forced
+                or effective["candidates"][choice["effective_action_index"]]
+                != frame["public_input"]["candidates"][choice["action_index"]]
+            ):
+                raise ValueError("Fight experience requires the copy's exact sampled menu")
+            packed = tuple(cast(dict[int, float], PackedRow(row)) for row in rows)
+            self.last = (
+                Factor(packed, choice["effective_action_index"]),
+                tuple(state),
+                float(choice["log_probability"]),
+            )
+        return choice
+
+    def acknowledge(self, receipt: dict[str, Any]) -> None:
+        super().acknowledge(receipt)
+        if not self.fighting or self.last is None:
+            return
+        factor, state, logp = self.last
+        self.last = None
+        if not self.factors:
+            self.state = state
+        self.factors.append(factor)
+        self.logp += logp
+        if receipt["delivery_domain"] == "native":
+            assert self.state is not None
+            self.decisions_out.append(
+                Decision(tuple(self.factors), self.state, self.logp, 0.0, 0.0)
+            )
+            self.factors, self.state, self.logp = [], None, 0.0
+
+
+@dataclass
+class Runner:
+    ctx: dict[str, Any]
+    source: Any
+    out: Path
+    seconds: float = 0.0
+    native_cpu: float = 0.0
+    lock: threading.Lock = threading.Lock()
+
+    def fight(self, start: dict[str, Any], copy: Any, stream: str, tag: str) -> dict[str, Any]:
+        began = time.monotonic()
+        seed = start["seed"]
+        game = {"kind": "natural_training", "save_path": None, "seed": seed}
+        core = HEAD_POLICY(self.ctx, game, "own_policy", self.source).core
+        chooser = FightPolicy(core, start, copy, stream)
+        target = self.out / "probes" / tag
+        target.mkdir(parents=True)
+        root = self.ctx["qualification"].root
+        limits = self.ctx["config"]["plan"]
+        with STARTUP:
+            native = LearningWorker(self.ctx, target / "worker")
+            converter = SelectorBridge(
+                root,
+                [self.ctx["node"], str(root / "scripts/engine-shared-input-v16.mjs")],
+                target / "converter.log",
+            )
+        boundary = time.monotonic() + PROBE_WALL_SECONDS
+        result: dict[str, Any] = {"stream": stream, "enemy_hp_start": None, "enemy_hp_left": 0}
+        inside, here = False, None
+        try:
+            current = native.request("mount", seed=seed, timeout=25)
+            while True:
+                frame = converter.project(current["snapshot"], current["reads"], None, boundary)
+                public = frame["public_input"]
+                player = public["context"]["persistent"]["player"]
+                if frame["terminal"]:
+                    result.update(won=False, status="died", hp_end=0)
+                    break
+                now, here = fight_step(public, inside, here)
+                if chooser.fighting and not now:
+                    result.update(won=True, status="won", hp_end=player["hp"])
+                    break
+                inside = now
+                if chooser.fighting or chooser.rows == start["index"]:
+                    left = enemy_hp(public)
+                    if result["enemy_hp_start"] is None:
+                        result["enemy_hp_start"] = left
+                    if public["context"]["interaction"]["kind"] == "combat_turn":
+                        result["enemy_hp_left"] = left
+                    result["max_hp"] = player["max_hp"]
+                context = public["context"]["interaction"]["content"].get("context", {})
+                if (
+                    time.monotonic() > boundary
+                    or chooser.decisions >= limits["maximum_decisions"]
+                    or context.get("round", 0) > limits["maximum_rounds_per_fight"]
+                ):
+                    result.update(won=False, status="capped", hp_end=0)
+                    break
+                choice = chooser.choose(frame)
+                binding = frame["actions"][choice["action_index"]]
+                successor = native.request(
+                    "step",
+                    snapshot_id=current["snapshot"]["snapshot_id"],
+                    action_index=binding["raw_index"],
+                    timeout=20,
+                )
+                receipt = {
+                    "binding_id": frame["binding_id"],
+                    "delivery": "delivered",
+                    "delivery_domain": successor["delivery_domain"],
+                    "bound_action_id": binding["bound_action_id"],
+                    "runtime_instance_id": frame["observation"]["runtime_instance_id"],
+                    "before_snapshot_id": frame["observation"]["snapshot_id"],
+                    "successor_snapshot_id": successor["snapshot"]["snapshot_id"],
+                }
+                chooser.acknowledge(receipt)
+                converter.commit(choice, receipt, boundary)
+                current = successor
+            result["native_cpu_seconds"] = current["usage"]["native_cpu_seconds"]
+            shutdown = native.close()
+            converter.close()
+            if shutdown.get("clean_exit") is not True or shutdown.get("runtime_errors"):
+                raise ValueError("A fight worker did not shut down cleanly; preserve it")
+        finally:
+            converter.stop()
+            native.stop()
+        if not chooser.fighting or result["enemy_hp_start"] is None:
+            raise ValueError("A fight ended before its start; preserve it")
+        if chooser.planning or chooser.factors:
+            raise ValueError("A fight ended inside an unfinished answer; preserve it")
+        shutil.rmtree(target)  # determined by its declaration; failures stay intact
+        result["score"] = fight_score(result)
+        result["decisions"] = chooser.decisions_out
+        with self.lock:
+            self.seconds += time.monotonic() - began
+            self.native_cpu += result["native_cpu_seconds"]
+        return result
+
+    def batch(
+        self, jobs: list[tuple[dict[str, Any], Any, str, str]], parallel: int
+    ) -> list[dict[str, Any]]:
+        with ThreadPoolExecutor(parallel) as pool:
+            return list(pool.map(lambda job: self.fight(*job), jobs))
+
+
+def fit(
+    state: Any, examples: list[OwnedDecision], seed: int, deadline: float
+) -> tuple[Any, dict[str, Any]]:
+    advantages = [e.decision.advantage for e in examples]
+    mean = math.fsum(advantages) / len(advantages)
+    std = math.sqrt(math.fsum((a - mean) ** 2 for a in advantages) / len(advantages))
+    work: dict[str, Any] = {"decisions": len(examples), "raw_advantage_std": std, "updates": 0}
+    if std <= 1e-8:
+        work["stop_reason"] = "no_centered_credit"
+        return state, work
+    prepared = [
+        replace(e, decision=replace(e.decision, advantage=(e.decision.advantage - mean) / std))
+        for e in examples
+    ]
+    size = int(SETTINGS["minibatch_decisions"])
+    epochs = int(SETTINGS["epochs"])
+    initial_kl = math.fsum(
+        len(b) * gradient(state, b, SETTINGS).kl / len(prepared)
+        for o in range(0, len(prepared), size)
+        if (b := prepared[o : o + size])
+    )
+    if abs(initial_kl) > 1e-6:
+        raise ValueError("Recorded behavior probabilities do not reconstruct; stop")
+    current, rng, indices = state, random.Random(seed), list(range(len(prepared)))
+    work["stop_reason"] = "epoch_limit"
+    for epoch in range(1, epochs + 1):
+        rng.shuffle(indices)
+        for offset in range(0, len(indices), size):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Preserve the unfinished fit at its deadline")
+            batch = [prepared[i] for i in indices[offset : offset + size]]
+            updated = step(current, gradient(current, batch, SETTINGS), SETTINGS)
+            current = CombatIntentState(updated.model, updated.actor_adam, None, updated.value_adam)
+            work["updates"] += 1
+        kl = math.fsum(
+            len(b) * gradient(current, b, SETTINGS).kl / len(prepared)
+            for o in range(0, len(prepared), size)
+            if (b := prepared[o : o + size])
+        )
+        work.update(epochs=epoch, behavior_kl=kl)
+        if kl > SETTINGS["target_kl"]:
+            work["stop_reason"] = "behavior_kl_limit"
+            break
+    if current.model.value_weights != state.model.value_weights:
+        raise ValueError("The critic must stay fixed under fight scores")
+    if current.model.actor.reference != state.model.actor.reference:
+        raise ValueError("The frozen reference actor changed")
+    return current, work
+
+
+def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for kind in TYPES:
+        mine = [r for r in rows if r["type"] == kind]
+        if mine:
+            out[kind] = {
+                "fights": len(mine),
+                "won": sum(r["won"] for r in mine),
+                "mean_score": round(math.fsum(r["score"] for r in mine) / len(mine), 4),
+                "capped": sum(r["status"] == "capped" for r in mine),
+            }
+    return out
+
+
+def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, Any]:
+    plan: dict[str, Any] = dict(PLANS[name])
+    if players is not None:
+        if not set(players) <= set(plan["players"]):
+            raise ValueError("Choose declared players only")
+        plan["players"] = players
+        plan["area"] = f"{plan['area']}-p{'-'.join(map(str, players))}"
+    cfg = load(root)
+    base = context(root, cfg)
+    ctx = {**base, "config": {"plan": cfg["game_limits"]}}
+    before = frozen(root, base)
+    profile = _shared_snapshot(Path.home() / SHARED_PROFILE)
+    out = root / plan["area"]
+    if (out / "report.json").exists():
+        return identified(out / "report.json")
+    if out.exists() or _running_games():
+        raise ValueError("Preserve existing curriculum evidence and close STS2/other workers")
+    out.mkdir(parents=True)
+    # No whole-run time limit (owner choice); each fight keeps its own watchdog.
+    deadline = (
+        math.inf
+        if plan["deadline_seconds"] is None
+        else time.monotonic() + plan["deadline_seconds"]
+    )
+    progress: dict[str, Any] = {"players": {}}
+
+    def log(entry: dict[str, Any]) -> None:
+        print(json.dumps(entry), flush=True)
+        (out / "progress.json").write_text(json.dumps(progress, indent=1) + "\n")
+
+    def task(key: str, seed: str, i: int, p: int) -> dict[str, Any]:
+        return {
+            "key": key,
+            "seed": seed,
+            "seed_id": i,
+            "player": p,
+            "round": 1,
+            "partition": "control",
+            "arm": "shared",
+        }
+
+    def sources(
+        state: Any, worlds: list[str], label: str, p: int
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        starts, games = [], []
+        for i, seed in enumerate(worlds, 1):
+            target = out / f"p{p}-{label}-source-{i:04d}"
+            target.mkdir()
+            result = plain_play(ctx, task(target.name, seed, i, p), target, state, deadline)
+            games.append(
+                {"seed": seed, "outcome": result["outcome"], "floor": result["maximum_floor"]}
+            )
+            if result["outcome"] in {"win", "loss"}:
+                starts.extend(fight_starts(target, seed))
+            # Compact: keep the verified report, start and verification receipts.
+            # Each start is reproduced by exact replay and checked by its public input id.
+            for bulky in ("shared-public.jsonl.gz", "worker"):
+                item = target / bulky
+                if item.is_dir():
+                    shutil.rmtree(item)
+                elif item.exists():
+                    item.unlink()
+        (out / f"p{p}-{label}-starts.json").write_text(json.dumps(starts) + "\n")
+        return starts, games
+
+    with using_correction_scoring(), using_cycle_guard():
+        for p in plan["players"]:
+            path = root / cfg["workspace"] / "chunks" / f"fit-p{p}-{METHOD}-r064/shared.json"
+            source_sha = _sha_file(path)
+            original, original_id = load_state(path)
+            mine: dict[str, Any] = {"source_state_id": original_id, "rounds": []}
+            progress["players"][str(p)] = mine
+            train, train_games = sources(original, plan["train_worlds"], "train", p)
+            heldout, heldout_games = sources(original, plan["heldout_worlds"], "heldout", p)
+            mine["train_starts"] = {k: sum(s["type"] == k for s in train) for k in TYPES}
+            mine["heldout_starts"] = {k: sum(s["type"] == k for s in heldout) for k in TYPES}
+            mine["source_games"] = {"train": train_games, "heldout": heldout_games}
+            log(
+                {
+                    "player": p,
+                    "train_starts": mine["train_starts"],
+                    "heldout_starts": mine["heldout_starts"],
+                }
+            )
+            runner = Runner(ctx, original.model, out)
+            pools = {k: [s for s in train if s["type"] == k] for k in TYPES}
+            per_round = {
+                "boss": plan["boss_starts_per_round"],
+                "elite": plan["elite_starts_per_round"],
+            }
+            rng = random.Random(f"fight-curriculum-{p}")
+            current = original
+            with using_intent_encoder():
+                for r in range(1, plan["rounds"] + 1):
+                    chosen = []
+                    for kind in TYPES:
+                        pool = pools[kind]
+                        if pool:
+                            chosen += rng.sample(pool, min(per_round[kind], len(pool)))
+                    jobs = [
+                        (
+                            s,
+                            current.model,
+                            f"{s['seed']}|fight-r{r:02d}-a{a:03d}",
+                            f"p{p}-r{r:02d}-{s['seed'][-3:]}-{s['index']:04d}-a{a:03d}",
+                        )
+                        for s in chosen
+                        for a in range(plan["attempts"][s["type"]])
+                    ]
+                    results = runner.batch(jobs, plan["parallel"])
+                    examples: list[OwnedDecision] = []
+                    rows = []
+                    for s in chosen:
+                        group = [res for res, job in zip(results, jobs, strict=True) if job[0] is s]
+                        mean = math.fsum(g["score"] for g in group) / len(group)
+                        for g in group:
+                            rows.append(
+                                {"type": s["type"], **{k: g[k] for k in ("won", "score", "status")}}
+                            )
+                            examples.extend(
+                                OwnedDecision(True, replace(d, advantage=g["score"] - mean))
+                                for d in g["decisions"]
+                            )
+                    current, work = fit(current, examples, 1000 * p + r, deadline)
+                    sid = save_state(out / f"p{p}-round{r:02d}.json", current)
+                    entry = {
+                        "player": p,
+                        "round": r,
+                        "state_id": sid,
+                        "training": summary(rows),
+                        "fit": work,
+                    }
+                    mine["rounds"].append(entry)
+                    log(entry)
+                # Held-out starts: paired streams, frozen original vs final copy.
+                evaluation = {}
+                for arm, model in (("original", original.model), ("final", current.model)):
+                    jobs = [
+                        (
+                            s,
+                            model,
+                            f"{s['seed']}|heldout-a{a:03d}",
+                            f"p{p}-{arm}-{s['seed'][-3:]}-{s['index']:04d}-a{a:03d}",
+                        )
+                        for s in heldout
+                        for a in range(plan["heldout_attempts"])
+                    ]
+                    results = runner.batch(jobs, plan["parallel"])
+                    evaluation[arm] = summary(
+                        [
+                            {"type": job[0]["type"], **res}
+                            for res, job in zip(results, jobs, strict=True)
+                        ]
+                    )
+                mine["heldout_fights"] = evaluation
+                log({"player": p, "heldout_fights": evaluation})
+            # Fresh normal-start full runs, frozen original vs final copy.
+            full: dict[str, list[dict[str, Any]]] = {"original": [], "final": []}
+            for i, seed in enumerate(plan["full_run_worlds"], 1):
+                for arm, chosen_state in (("original", original), ("final", current)):
+                    target = out / f"p{p}-fullrun-{arm}-{i:04d}"
+                    target.mkdir()
+                    result = plain_play(
+                        ctx, task(target.name, seed, i, p), target, chosen_state, deadline
+                    )
+                    full[arm].append(
+                        {
+                            k: result.get(k)
+                            for k in (
+                                "outcome",
+                                "maximum_floor",
+                                "completed_acts",
+                                "bosses_reached",
+                                "bosses_cleared",
+                            )
+                        }
+                    )
+            mine["full_runs"] = {
+                arm: {
+                    "games": len(g),
+                    "wins": sum(x["outcome"] == "win" for x in g),
+                    "act1_clears": sum((x["completed_acts"] or 0) >= 1 for x in g),
+                    "act2_clears": sum((x["completed_acts"] or 0) >= 2 for x in g),
+                    "mean_floor": round(sum(x["maximum_floor"] for x in g) / len(g), 3),
+                    "capped": sum(x["outcome"] == "capped" for x in g),
+                    "games_detail": g,
+                }
+                for arm, g in full.items()
+            }
+            mine["probe_seconds_summed"] = round(runner.seconds, 1)
+            log(
+                {
+                    "player": p,
+                    "full_runs": {
+                        a: {k: v for k, v in s.items() if k != "games_detail"}
+                        for a, s in mine["full_runs"].items()
+                    },
+                }
+            )
+            if _sha_file(path) != source_sha or load_state(path) != (original, original_id):
+                raise ValueError("A frozen source state or its full Adam changed")
+    if frozen(root, base) != before or _shared_snapshot(Path.home() / SHARED_PROFILE) != profile:
+        raise ValueError("Frozen inputs or personal profile changed")
+    return write(
+        out / "report.json",
+        {
+            "schema_version": SCHEMA,
+            "plan": name,
+            "settings": {k: v for k, v in plan.items() if k != "area"},
+            "ppo_settings": SETTINGS,
+            "fight_score": "win: 1 + 0.5*hp_kept_fraction; loss: 0.5*enemy_hp_removed_fraction",
+            "advantage": "fight score minus the mean score of attempts from the same start",
+            "players": progress["players"],
+            "privileged_training_curriculum": True,
+            "normal_start_evaluation_separate": True,
+            "promotion_allowed": False,
+            "frozen_checks": before,
+            "sources": {
+                p: _sha_file(root / p)
+                for p in (
+                    "src/spireshift/native_fight_curriculum_v1.py",
+                    "src/spireshift/native_lookahead_diagnostic_v1.py",
+                    "src/spireshift/native_cycle_guard_v2.py",
+                )
+            },
+        },
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("plan", choices=sorted(PLANS))
+    parser.add_argument("--players", type=int, nargs="+")
+    args = parser.parse_args()
+    report = run(Path.cwd(), args.plan, args.players)
+    print(json.dumps({k: v for k, v in report.items() if k not in {"players", "sources"}}))
