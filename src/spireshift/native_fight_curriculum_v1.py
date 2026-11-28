@@ -34,11 +34,12 @@ import argparse
 import gzip
 import json
 import math
+import multiprocessing
 import random
 import shutil
-import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
@@ -75,7 +76,7 @@ SETTINGS: dict[str, Any] = {**BASE_SETTINGS, "value_learning_rate": 0.0, "value_
 PROBE_WALL_SECONDS = 180
 PLANS: dict[str, dict[str, Any]] = {
     "control": {
-        "area": "artifacts/native-fight-curriculum/control-v1",
+        "area": "artifacts/native-fight-curriculum/control-v2",
         "players": [2],
         "train_worlds": ["SP1RESH1FTA8FCT001", "SP1RESH1FTA8FCT002"],
         "heldout_worlds": ["SP1RESH1FTA8FCH001"],
@@ -85,11 +86,11 @@ PLANS: dict[str, dict[str, Any]] = {
         "elite_starts_per_round": 1,
         "attempts": {"boss": 4, "elite": 4},
         "heldout_attempts": 2,
-        "parallel": 4,
+        "processes": 4,
         "deadline_seconds": None,
     },
     "panel": {
-        "area": "artifacts/native-fight-curriculum/panel-v1",
+        "area": "artifacts/native-fight-curriculum/panel-v2",
         "players": [2, 3],
         # About 1 in 3 source games reaches its Act 1 boss, so 900 training worlds
         # give a few hundred distinct boss starts and many more elite starts.
@@ -101,7 +102,9 @@ PLANS: dict[str, dict[str, Any]] = {
         "elite_starts_per_round": 16,
         "attempts": {"boss": 64, "elite": 16},
         "heldout_attempts": 16,
-        "parallel": 6,
+        # Separate processes: threads in one process plateau at ~2.5 cores; 12
+        # processes measured 1.2 s per fight vs 3.5 s with threads on 14 cores.
+        "processes": 12,
         "deadline_seconds": None,
     },
 }
@@ -226,9 +229,6 @@ class Runner:
     ctx: dict[str, Any]
     source: Any
     out: Path
-    seconds: float = 0.0
-    native_cpu: float = 0.0
-    lock: threading.Lock = threading.Lock()
 
     def fight(self, start: dict[str, Any], copy: Any, stream: str, tag: str) -> dict[str, Any]:
         began = time.monotonic()
@@ -314,16 +314,108 @@ class Runner:
         shutil.rmtree(target)  # determined by its declaration; failures stay intact
         result["score"] = fight_score(result)
         result["decisions"] = chooser.decisions_out
-        with self.lock:
-            self.seconds += time.monotonic() - began
-            self.native_cpu += result["native_cpu_seconds"]
+        result["seconds"] = time.monotonic() - began
         return result
 
-    def batch(
-        self, jobs: list[tuple[dict[str, Any], Any, str, str]], parallel: int
-    ) -> list[dict[str, Any]]:
-        with ThreadPoolExecutor(parallel) as pool:
-            return list(pool.map(lambda job: self.fight(*job), jobs))
+
+# Worker processes. Each loads the frozen inputs once, binds the same
+# correction-scoring, cycle-guard and intent-encoder contracts as the parent,
+# and returns plain picklable results.
+WORKER: dict[str, Any] = {}
+
+
+def init_worker(root: str) -> None:
+    path = Path(root)
+    cfg = load(path)
+    base = context(path, cfg)
+    stack = ExitStack()
+    for manager in (using_correction_scoring(), using_cycle_guard(), using_intent_encoder()):
+        stack.enter_context(manager)
+    WORKER.update(
+        stack=stack,
+        cfg=cfg,
+        ctx={**base, "config": {"plan": cfg["game_limits"]}},
+        states={},
+    )
+
+
+def worker_state(path: str) -> Any:
+    states = WORKER["states"]
+    if path not in states:
+        states[path] = load_state(Path(path))[0]
+    return states[path]
+
+
+def pack(decision: Decision) -> tuple[Any, ...]:
+    factors = tuple(
+        (
+            tuple(
+                (bytes(cast(PackedRow, r).positions), bytes(cast(PackedRow, r).amounts))
+                for r in f.rows
+            ),
+            f.action,
+        )
+        for f in decision.factors
+    )
+    return (factors, decision.state, decision.old_log_probability)
+
+
+def unpack(packed: tuple[Any, ...]) -> Decision:
+    factors, state, logp = packed
+    rebuilt = []
+    for rows, action in factors:
+        restored = []
+        for positions, amounts in rows:
+            row = PackedRow.__new__(PackedRow)
+            row.positions = memoryview(positions).cast("H")
+            row.amounts = memoryview(amounts).cast("d")
+            restored.append(cast(dict[int, float], row))
+        rebuilt.append(Factor(tuple(restored), action))
+    return Decision(tuple(rebuilt), tuple(state), logp, 0.0, 0.0)
+
+
+def fight_job(job: tuple[str, str, dict[str, Any], str, str, str]) -> dict[str, Any]:
+    out, source, start, copy, stream, tag = job
+    runner = Runner(WORKER["ctx"], worker_state(source).model, Path(out))
+    result = runner.fight(start, worker_state(copy).model, stream, tag)
+    result["decisions"] = [pack(d) for d in result["decisions"]]
+    return result
+
+
+def task(key: str, seed: str, i: int, p: int) -> dict[str, Any]:
+    return {
+        "key": key,
+        "seed": seed,
+        "seed_id": i,
+        "player": p,
+        "round": 1,
+        "partition": "control",
+        "arm": "shared",
+    }
+
+
+def game_job(job: tuple[str, str, str, int, int, bool]) -> dict[str, Any]:
+    """One verified normal-start game; source games are compacted after start extraction."""
+    target_name, state_path, seed, i, p, source = job
+    target = Path(target_name)
+    target.mkdir()
+    result = plain_play(
+        WORKER["ctx"], task(target.name, seed, i, p), target, worker_state(state_path), math.inf
+    )
+    keys = ("outcome", "maximum_floor", "completed_acts", "bosses_reached", "bosses_cleared")
+    summary = {"seed": seed, **{k: result.get(k) for k in keys}}
+    if not source:
+        return {"game": summary}
+    starts = fight_starts(target, seed) if result["outcome"] in {"win", "loss"} else []
+    # Keep the verified report, start and verification receipts. Each start is
+    # reproduced later by exact replay and checked by its public input id.
+    for bulky in ("shared-public.jsonl.gz", "worker"):
+        item = target / bulky
+        if item.is_dir():
+            shutil.rmtree(item)
+        elif item.exists():
+            item.unlink()
+    return {"game": summary, "starts": starts}
 
 
 def fit(
@@ -399,7 +491,6 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
         plan["area"] = f"{plan['area']}-p{'-'.join(map(str, players))}"
     cfg = load(root)
     base = context(root, cfg)
-    ctx = {**base, "config": {"plan": cfg["game_limits"]}}
     before = frozen(root, base)
     profile = _shared_snapshot(Path.home() / SHARED_PROFILE)
     out = root / plan["area"]
@@ -409,188 +500,164 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
         raise ValueError("Preserve existing curriculum evidence and close STS2/other workers")
     out.mkdir(parents=True)
     # No whole-run time limit (owner choice); each fight keeps its own watchdog.
-    deadline = (
-        math.inf
-        if plan["deadline_seconds"] is None
-        else time.monotonic() + plan["deadline_seconds"]
-    )
+    deadline = math.inf
     progress: dict[str, Any] = {"players": {}}
 
     def log(entry: dict[str, Any]) -> None:
         print(json.dumps(entry), flush=True)
         (out / "progress.json").write_text(json.dumps(progress, indent=1) + "\n")
 
-    def task(key: str, seed: str, i: int, p: int) -> dict[str, Any]:
-        return {
-            "key": key,
-            "seed": seed,
-            "seed_id": i,
-            "player": p,
-            "round": 1,
-            "partition": "control",
-            "arm": "shared",
-        }
-
-    def sources(
-        state: Any, worlds: list[str], label: str, p: int
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        starts, games = [], []
-        for i, seed in enumerate(worlds, 1):
-            target = out / f"p{p}-{label}-source-{i:04d}"
-            target.mkdir()
-            result = plain_play(ctx, task(target.name, seed, i, p), target, state, deadline)
-            games.append(
-                {"seed": seed, "outcome": result["outcome"], "floor": result["maximum_floor"]}
-            )
-            if result["outcome"] in {"win", "loss"}:
-                starts.extend(fight_starts(target, seed))
-            # Compact: keep the verified report, start and verification receipts.
-            # Each start is reproduced by exact replay and checked by its public input id.
-            for bulky in ("shared-public.jsonl.gz", "worker"):
-                item = target / bulky
-                if item.is_dir():
-                    shutil.rmtree(item)
-                elif item.exists():
-                    item.unlink()
-        (out / f"p{p}-{label}-starts.json").write_text(json.dumps(starts) + "\n")
-        return starts, games
-
-    with using_correction_scoring(), using_cycle_guard():
-        for p in plan["players"]:
-            path = root / cfg["workspace"] / "chunks" / f"fit-p{p}-{METHOD}-r064/shared.json"
-            source_sha = _sha_file(path)
-            original, original_id = load_state(path)
-            mine: dict[str, Any] = {"source_state_id": original_id, "rounds": []}
-            progress["players"][str(p)] = mine
-            train, train_games = sources(original, plan["train_worlds"], "train", p)
-            heldout, heldout_games = sources(original, plan["heldout_worlds"], "heldout", p)
-            mine["train_starts"] = {k: sum(s["type"] == k for s in train) for k in TYPES}
-            mine["heldout_starts"] = {k: sum(s["type"] == k for s in heldout) for k in TYPES}
-            mine["source_games"] = {"train": train_games, "heldout": heldout_games}
-            log(
-                {
-                    "player": p,
-                    "train_starts": mine["train_starts"],
-                    "heldout_starts": mine["heldout_starts"],
+    pool = ProcessPoolExecutor(
+        plan["processes"],
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=init_worker,
+        initargs=(str(root),),
+    )
+    try:
+        with using_correction_scoring(), using_cycle_guard():
+            for p in plan["players"]:
+                path = root / cfg["workspace"] / "chunks" / f"fit-p{p}-{METHOD}-r064/shared.json"
+                source = str(path)
+                source_sha = _sha_file(path)
+                original, original_id = load_state(path)
+                mine: dict[str, Any] = {"source_state_id": original_id, "rounds": []}
+                progress["players"][str(p)] = mine
+                starts: dict[str, list[dict[str, Any]]] = {}
+                for label in ("train", "heldout"):
+                    jobs = [
+                        (str(out / f"p{p}-{label}-source-{i:04d}"), source, seed, i, p, True)
+                        for i, seed in enumerate(plan[f"{label}_worlds"], 1)
+                    ]
+                    found = list(pool.map(game_job, jobs))
+                    starts[label] = [s for f in found for s in f["starts"]]
+                    mine[f"{label}_source_games"] = [f["game"] for f in found]
+                    mine[f"{label}_starts"] = {
+                        k: sum(s["type"] == k for s in starts[label]) for k in TYPES
+                    }
+                    (out / f"p{p}-{label}-starts.json").write_text(json.dumps(starts[label]) + "\n")
+                log({"player": p, **{f"{x}_starts": mine[f"{x}_starts"] for x in starts}})
+                pools = {k: [s for s in starts["train"] if s["type"] == k] for k in TYPES}
+                per_round = {
+                    "boss": plan["boss_starts_per_round"],
+                    "elite": plan["elite_starts_per_round"],
                 }
-            )
-            runner = Runner(ctx, original.model, out)
-            pools = {k: [s for s in train if s["type"] == k] for k in TYPES}
-            per_round = {
-                "boss": plan["boss_starts_per_round"],
-                "elite": plan["elite_starts_per_round"],
-            }
-            rng = random.Random(f"fight-curriculum-{p}")
-            current = original
-            with using_intent_encoder():
+                rng = random.Random(f"fight-curriculum-{p}")
+                current, current_path = original, source
+                seconds = 0.0
                 for r in range(1, plan["rounds"] + 1):
+                    began = time.monotonic()
                     chosen = []
                     for kind in TYPES:
-                        pool = pools[kind]
-                        if pool:
-                            chosen += rng.sample(pool, min(per_round[kind], len(pool)))
-                    jobs = [
+                        if pools[kind]:
+                            chosen += rng.sample(
+                                pools[kind], min(per_round[kind], len(pools[kind]))
+                            )
+                    jobs6 = [
                         (
+                            str(out),
+                            source,
                             s,
-                            current.model,
+                            current_path,
                             f"{s['seed']}|fight-r{r:02d}-a{a:03d}",
-                            f"p{p}-r{r:02d}-{s['seed'][-3:]}-{s['index']:04d}-a{a:03d}",
+                            f"p{p}-r{r:02d}-{s['seed'][-4:]}-{s['index']:04d}-a{a:03d}",
                         )
                         for s in chosen
                         for a in range(plan["attempts"][s["type"]])
                     ]
-                    results = runner.batch(jobs, plan["parallel"])
                     examples: list[OwnedDecision] = []
                     rows = []
+                    results = list(pool.map(fight_job, jobs6))
                     for s in chosen:
-                        group = [res for res, job in zip(results, jobs, strict=True) if job[0] is s]
+                        group = [
+                            res for res, job in zip(results, jobs6, strict=True) if job[2] is s
+                        ]
                         mean = math.fsum(g["score"] for g in group) / len(group)
                         for g in group:
+                            seconds += g["seconds"]
                             rows.append(
                                 {"type": s["type"], **{k: g[k] for k in ("won", "score", "status")}}
                             )
                             examples.extend(
-                                OwnedDecision(True, replace(d, advantage=g["score"] - mean))
+                                OwnedDecision(True, replace(unpack(d), advantage=g["score"] - mean))
                                 for d in g["decisions"]
                             )
+                    del results
                     current, work = fit(current, examples, 1000 * p + r, deadline)
-                    sid = save_state(out / f"p{p}-round{r:02d}.json", current)
+                    del examples
+                    current_path = str(out / f"p{p}-round{r:02d}.json")
+                    sid = save_state(Path(current_path), current)
                     entry = {
                         "player": p,
                         "round": r,
                         "state_id": sid,
                         "training": summary(rows),
                         "fit": work,
+                        "round_wall_seconds": round(time.monotonic() - began, 1),
                     }
                     mine["rounds"].append(entry)
                     log(entry)
                 # Held-out starts: paired streams, frozen original vs final copy.
                 evaluation = {}
-                for arm, model in (("original", original.model), ("final", current.model)):
-                    jobs = [
+                for arm, model_path in (("original", source), ("final", current_path)):
+                    jobs6 = [
                         (
+                            str(out),
+                            source,
                             s,
-                            model,
+                            model_path,
                             f"{s['seed']}|heldout-a{a:03d}",
                             f"p{p}-{arm}-{s['seed'][-3:]}-{s['index']:04d}-a{a:03d}",
                         )
-                        for s in heldout
+                        for s in starts["heldout"]
                         for a in range(plan["heldout_attempts"])
                     ]
-                    results = runner.batch(jobs, plan["parallel"])
+                    results = list(pool.map(fight_job, jobs6))
                     evaluation[arm] = summary(
                         [
-                            {"type": job[0]["type"], **res}
-                            for res, job in zip(results, jobs, strict=True)
+                            {
+                                "type": job[2]["type"],
+                                **{k: v for k, v in res.items() if k != "decisions"},
+                            }
+                            for res, job in zip(results, jobs6, strict=True)
                         ]
                     )
+                    del results
                 mine["heldout_fights"] = evaluation
                 log({"player": p, "heldout_fights": evaluation})
-            # Fresh normal-start full runs, frozen original vs final copy.
-            full: dict[str, list[dict[str, Any]]] = {"original": [], "final": []}
-            for i, seed in enumerate(plan["full_run_worlds"], 1):
-                for arm, chosen_state in (("original", original), ("final", current)):
-                    target = out / f"p{p}-fullrun-{arm}-{i:04d}"
-                    target.mkdir()
-                    result = plain_play(
-                        ctx, task(target.name, seed, i, p), target, chosen_state, deadline
-                    )
-                    full[arm].append(
-                        {
-                            k: result.get(k)
-                            for k in (
-                                "outcome",
-                                "maximum_floor",
-                                "completed_acts",
-                                "bosses_reached",
-                                "bosses_cleared",
-                            )
-                        }
-                    )
-            mine["full_runs"] = {
-                arm: {
-                    "games": len(g),
-                    "wins": sum(x["outcome"] == "win" for x in g),
-                    "act1_clears": sum((x["completed_acts"] or 0) >= 1 for x in g),
-                    "act2_clears": sum((x["completed_acts"] or 0) >= 2 for x in g),
-                    "mean_floor": round(sum(x["maximum_floor"] for x in g) / len(g), 3),
-                    "capped": sum(x["outcome"] == "capped" for x in g),
-                    "games_detail": g,
+                # Fresh normal-start full runs, frozen original vs final copy.
+                full = {}
+                for arm, model_path in (("original", source), ("final", current_path)):
+                    jobs = [
+                        (str(out / f"p{p}-fullrun-{arm}-{i:04d}"), model_path, seed, i, p, False)
+                        for i, seed in enumerate(plan["full_run_worlds"], 1)
+                    ]
+                    full[arm] = [f["game"] for f in pool.map(game_job, jobs)]
+                mine["full_runs"] = {
+                    arm: {
+                        "games": len(g),
+                        "wins": sum(x["outcome"] == "win" for x in g),
+                        "act1_clears": sum((x["completed_acts"] or 0) >= 1 for x in g),
+                        "act2_clears": sum((x["completed_acts"] or 0) >= 2 for x in g),
+                        "mean_floor": round(sum(x["maximum_floor"] for x in g) / len(g), 3),
+                        "capped": sum(x["outcome"] == "capped" for x in g),
+                        "games_detail": g,
+                    }
+                    for arm, g in full.items()
                 }
-                for arm, g in full.items()
-            }
-            mine["probe_seconds_summed"] = round(runner.seconds, 1)
-            log(
-                {
-                    "player": p,
-                    "full_runs": {
-                        a: {k: v for k, v in s.items() if k != "games_detail"}
-                        for a, s in mine["full_runs"].items()
-                    },
-                }
-            )
-            if _sha_file(path) != source_sha or load_state(path) != (original, original_id):
-                raise ValueError("A frozen source state or its full Adam changed")
+                mine["fight_seconds_summed"] = round(seconds, 1)
+                log(
+                    {
+                        "player": p,
+                        "full_runs": {
+                            a: {k: v for k, v in s.items() if k != "games_detail"}
+                            for a, s in mine["full_runs"].items()
+                        },
+                    }
+                )
+                if _sha_file(path) != source_sha or load_state(path) != (original, original_id):
+                    raise ValueError("A frozen source state or its full Adam changed")
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     if frozen(root, base) != before or _shared_snapshot(Path.home() / SHARED_PROFILE) != profile:
         raise ValueError("Frozen inputs or personal profile changed")
     return write(

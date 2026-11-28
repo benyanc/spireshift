@@ -1,7 +1,8 @@
 #!/bin/bash
 # Full-fight elite/boss curriculum: PPO on copies from complete fights (64 attempts per
 # boss start, 16 per elite start), then held-out fights and fresh full runs vs the frozen
-# original. No whole-run time limit; each fight has its own watchdog. Close STS2 first.
+# original, in 12 worker processes. No whole-run time limit; each fight has its own
+# watchdog. Writes artifacts/native-fight-curriculum/panel-v2[-pN]. Close STS2 first.
 # Optional: --players 3 (or 2) to train one player.
 set -euo pipefail
 cd "$(dirname "$0")/.."
