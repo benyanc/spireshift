@@ -1,7 +1,7 @@
 #!/bin/bash
 # Short boss-only test: continue training the finished player 3 fight-curriculum copy
 # (artifacts/native-fight-curriculum/panel-v2-p3, round 40, with its full Adam) on
-# boss starts only, 16 starts x 64 attempts per round for 8 rounds, with a 3x actor
+# boss starts only, 16 starts x 64 attempts per round for 24 rounds, with a 3x actor
 # learning rate. Then 33 held-out bosses x 32 paired attempts compare the starting
 # copy with the final one. No full runs. Writes artifacts/native-fight-curriculum/boss-v1.
 # Rerun the same command to resume after an interruption. Close STS2 first.

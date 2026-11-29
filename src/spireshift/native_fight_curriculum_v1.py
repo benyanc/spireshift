@@ -143,7 +143,7 @@ PLANS: dict[str, dict[str, Any]] = {
         "train_worlds": [],
         "heldout_worlds": [],
         "full_run_worlds": [],
-        "rounds": 8,
+        "rounds": 24,
         "boss_starts_per_round": 16,
         "elite_starts_per_round": 0,
         "attempts": {"boss": 64, "elite": 0},
