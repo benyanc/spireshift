@@ -180,6 +180,18 @@ class FightPolicy(AnswerPolicy):
         self.decisions_out: list[Decision] = []
         self.last: tuple[Factor, tuple[float, ...], float] | None = None
 
+    def scored(self) -> Any:
+        """The chooser trial that scored the latest choice.
+
+        While a multi-card answer is being built, AnswerPolicy.pending is the
+        planning policy itself (not its pending tuple), so read through it.
+        """
+        owner = self.trial if self.trial is not None else self.core
+        pending = owner.pending
+        if pending is None:
+            raise ValueError("A fight choice has no scored trial")
+        return pending[2]
+
     def choose(self, frame: dict[str, Any]) -> dict[str, Any]:
         if self.rows == self.start["index"]:
             if self.planning or self.core.pending is not None:
@@ -195,8 +207,7 @@ class FightPolicy(AnswerPolicy):
         if self.fighting:
             if choice["model_id"] != self.copy.model_id:
                 raise ValueError("A fight decision was not made by the trainable copy")
-            trial = self.pending[2]
-            rows, state, effective, forced = trial.last
+            rows, state, effective, forced = self.scored().last
             if (
                 forced
                 or effective["candidates"][choice["effective_action_index"]]

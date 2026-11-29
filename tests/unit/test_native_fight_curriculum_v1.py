@@ -126,3 +126,19 @@ def test_finished_games_are_reused_and_interrupted_ones_are_not_replayed(
     stopped.mkdir()
     again = module.game_job((str(stopped), "s", "B", 2, 3, True))
     assert again["game"]["outcome"] == "failed" and again["starts"] == []
+
+
+def test_fight_experience_reads_through_an_unfinished_multi_card_answer() -> None:
+    from spireshift.native_fight_curriculum_v1 import FightPolicy
+
+    class Owner:
+        def __init__(self, label: str) -> None:
+            self.pending = (None, None, label)
+
+    policy = FightPolicy.__new__(FightPolicy)
+    policy.core = Owner("core")  # type: ignore[assignment]
+    policy.trial = None
+    assert policy.scored() == "core"
+    # While building a multi-card answer, the planning copy scored the choice.
+    policy.trial = Owner("planning")  # type: ignore[assignment]
+    assert policy.scored() == "planning"
