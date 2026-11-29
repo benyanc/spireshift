@@ -74,14 +74,19 @@ TYPES = ("elite", "boss")
 SENTINEL = 100_000
 SETTINGS: dict[str, Any] = {**BASE_SETTINGS, "value_learning_rate": 0.0, "value_coefficient": 0.0}
 PROBE_WALL_SECONDS = 180
+# A few isolated failures (e.g. a native end-turn timeout) are recorded and the
+# run continues; more than this fraction of a batch stops it for inspection.
+MAX_FAILED_FRACTION = 0.05
 PLANS: dict[str, dict[str, Any]] = {
+    # control-v1/v2 (worlds FCT001/002, FCH001, FCE001) are preserved. v3 uses
+    # fresh worlds and two rounds so an interruption after round 1 tests resume.
     "control": {
-        "area": "artifacts/native-fight-curriculum/control-v2",
+        "area": "artifacts/native-fight-curriculum/control-v3",
         "players": [2],
-        "train_worlds": ["SP1RESH1FTA8FCT001", "SP1RESH1FTA8FCT002"],
-        "heldout_worlds": ["SP1RESH1FTA8FCH001"],
-        "full_run_worlds": ["SP1RESH1FTA8FCE001"],
-        "rounds": 1,
+        "train_worlds": ["SP1RESH1FTA8FCT003", "SP1RESH1FTA8FCT004"],
+        "heldout_worlds": ["SP1RESH1FTA8FCH002"],
+        "full_run_worlds": ["SP1RESH1FTA8FCE002"],
+        "rounds": 2,
         "boss_starts_per_round": 1,
         "elite_starts_per_round": 1,
         "attempts": {"boss": 4, "elite": 4},
@@ -374,10 +379,32 @@ def unpack(packed: tuple[Any, ...]) -> Decision:
     return Decision(tuple(rebuilt), tuple(state), logp, 0.0, 0.0)
 
 
+def failed_fight(tag: str, stream: str, error: BaseException) -> dict[str, Any]:
+    """A fight that raised (e.g. a native timeout): recorded, never fitted or replayed."""
+    return {
+        "stream": stream,
+        "tag": tag,
+        "status": "failed",
+        "won": False,
+        "score": None,
+        "error": f"{type(error).__name__}: {error}",
+        "decisions": [],
+    }
+
+
 def fight_job(job: tuple[str, str, dict[str, Any], str, str, str]) -> dict[str, Any]:
     out, source, start, copy, stream, tag = job
     runner = Runner(WORKER["ctx"], worker_state(source).model, Path(out))
-    result = runner.fight(start, worker_state(copy).model, stream, tag)
+    try:
+        result = runner.fight(start, worker_state(copy).model, stream, tag)
+    except Exception as error:  # noqa: BLE001 - one stuck fight must not end the run
+        # Runner.fight stops its native worker and converter in `finally`, so the
+        # next fight starts a fresh game process. Its probe directory is kept.
+        failure = failed_fight(tag, stream, error)
+        probe = Path(out) / "probes" / tag
+        if probe.is_dir():
+            (probe / "failure.json").write_text(json.dumps(failure, indent=1) + "\n")
+        return failure
     result["decisions"] = [pack(d) for d in result["decisions"]]
     return result
 
@@ -395,16 +422,42 @@ def task(key: str, seed: str, i: int, p: int) -> dict[str, Any]:
 
 
 def game_job(job: tuple[str, str, str, int, int, bool]) -> dict[str, Any]:
-    """One verified normal-start game; source games are compacted after start extraction."""
+    """One verified normal-start game; source games are compacted after start extraction.
+
+    Each game writes result.json when it finishes (clean or failed). On resume a
+    game with result.json is reused; a directory without one was interrupted and
+    counts as failed. A world is never played twice.
+    """
     target_name, state_path, seed, i, p, source = job
     target = Path(target_name)
+    done = target / "result.json"
+    if done.exists():
+        return cast(dict[str, Any], json.loads(done.read_text()))
+    if target.exists():
+        return {
+            "game": {"seed": seed, "outcome": "failed", "error": "interrupted; preserved"},
+            "starts": [],
+        }
     target.mkdir()
-    result = plain_play(
-        WORKER["ctx"], task(target.name, seed, i, p), target, worker_state(state_path), math.inf
-    )
+    try:
+        result = plain_play(
+            WORKER["ctx"], task(target.name, seed, i, p), target, worker_state(state_path), math.inf
+        )
+    except Exception as error:  # noqa: BLE001 - recorded in the denominator, kept on disk
+        failed = {
+            "game": {
+                "seed": seed,
+                "outcome": "failed",
+                "error": f"{type(error).__name__}: {error}",
+            },
+            "starts": [],
+        }
+        done.write_text(json.dumps(failed) + "\n")
+        return failed
     keys = ("outcome", "maximum_floor", "completed_acts", "bosses_reached", "bosses_cleared")
     summary = {"seed": seed, **{k: result.get(k) for k in keys}}
     if not source:
+        done.write_text(json.dumps({"game": summary}) + "\n")
         return {"game": summary}
     starts = fight_starts(target, seed) if result["outcome"] in {"win", "loss"} else []
     # Keep the verified report, start and verification receipts. Each start is
@@ -415,6 +468,7 @@ def game_job(job: tuple[str, str, str, int, int, bool]) -> dict[str, Any]:
             shutil.rmtree(item)
         elif item.exists():
             item.unlink()
+    done.write_text(json.dumps({"game": summary, "starts": starts}) + "\n")
     return {"game": summary, "starts": starts}
 
 
@@ -472,14 +526,82 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for kind in TYPES:
         mine = [r for r in rows if r["type"] == kind]
+        clean = [r for r in mine if r["status"] != "failed"]
         if mine:
             out[kind] = {
                 "fights": len(mine),
                 "won": sum(r["won"] for r in mine),
-                "mean_score": round(math.fsum(r["score"] for r in mine) / len(mine), 4),
+                # Mean over fights that finished; failed fights stay in "fights".
+                "mean_score": round(math.fsum(r["score"] for r in clean) / len(clean), 4)
+                if clean
+                else None,
                 "capped": sum(r["status"] == "capped" for r in mine),
+                "failed": len(mine) - len(clean),
             }
     return out
+
+
+def full_run_summary(games: list[dict[str, Any]]) -> dict[str, Any]:
+    finished = [x for x in games if x["outcome"] != "failed"]
+    return {
+        "games": len(games),
+        "wins": sum(x["outcome"] == "win" for x in games),
+        "act1_clears": sum((x.get("completed_acts") or 0) >= 1 for x in games),
+        "act2_clears": sum((x.get("completed_acts") or 0) >= 2 for x in games),
+        "mean_floor": round(sum(x["maximum_floor"] for x in finished) / len(finished), 3)
+        if finished
+        else None,
+        "capped": sum(x["outcome"] == "capped" for x in games),
+        "failed": len(games) - len(finished),
+        "games_detail": games,
+    }
+
+
+def start_key(s: dict[str, Any]) -> str:
+    return f"{s['seed']}#{s['index']}"
+
+
+def next_attempt(out: Path, name: str, legacy_prefix: str | None = None) -> int:
+    """Number this attempt of a round or phase; earlier unfinished attempts stay recorded.
+
+    A rerun never reuses an earlier attempt's sampling streams, so no failed or
+    interrupted fight is ever replayed exactly.
+    """
+    folder = out / "attempts"
+    folder.mkdir(exist_ok=True)
+    earlier = sorted(folder.glob(f"{name}-attempt*.json"))
+    if not earlier and legacy_prefix and any((out / "probes").glob(f"{legacy_prefix}*")):
+        # Runs from before attempt records: preserved probes prove an interrupted attempt.
+        (folder / f"{name}-attempt1.json").write_text(
+            json.dumps({"status": "interrupted", "inferred_from": "preserved probes"}) + "\n"
+        )
+        earlier = [folder / f"{name}-attempt1.json"]
+    for item in earlier:
+        if json.loads(item.read_text())["status"] == "started":
+            item.write_text(json.dumps({"status": "interrupted"}) + "\n")
+    k = len(earlier) + 1
+    (folder / f"{name}-attempt{k}.json").write_text(json.dumps({"status": "started"}) + "\n")
+    return k
+
+
+def finish_attempt(out: Path, name: str, k: int, **facts: Any) -> None:
+    path = out / "attempts" / f"{name}-attempt{k}.json"
+    path.write_text(json.dumps({"status": "completed", **facts}) + "\n")
+
+
+def suffix(k: int) -> str:
+    """Attempt 1 keeps the original stream names; reruns get new ones."""
+    return "" if k == 1 else f"-try{k}"
+
+
+def check_failures(results: list[dict[str, Any]], what: str) -> list[dict[str, Any]]:
+    failed = [
+        {k: r[k] for k in ("tag", "stream", "error")} for r in results if r["status"] == "failed"
+    ]
+    if len(failed) > MAX_FAILED_FRACTION * len(results):
+        # Many failures point to a shared defect, not one stuck fight: stop to inspect.
+        raise ValueError(f"{len(failed)}/{len(results)} {what} fights failed; preserved, stop")
+    return failed
 
 
 def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, Any]:
@@ -496,16 +618,25 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
     out = root / plan["area"]
     if (out / "report.json").exists():
         return identified(out / "report.json")
-    if out.exists() or _running_games():
-        raise ValueError("Preserve existing curriculum evidence and close STS2/other workers")
-    out.mkdir(parents=True)
+    if _running_games():
+        raise ValueError("Close STS2 and other native workers first")
+    # Resume: an existing area continues after its last completed round. Any
+    # other leftover state is preserved and refused.
+    progress: dict[str, Any] = {"players": {}}
+    if out.exists():
+        if not (out / "progress.json").exists():
+            raise ValueError("Preserve existing curriculum evidence: no progress record to resume")
+        progress = json.loads((out / "progress.json").read_text())
+        progress.setdefault("resumes", []).append(time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    out.mkdir(parents=True, exist_ok=True)
     # No whole-run time limit (owner choice); each fight keeps its own watchdog.
     deadline = math.inf
-    progress: dict[str, Any] = {"players": {}}
 
     def log(entry: dict[str, Any]) -> None:
         print(json.dumps(entry), flush=True)
         (out / "progress.json").write_text(json.dumps(progress, indent=1) + "\n")
+
+    (out / "progress.json").write_text(json.dumps(progress, indent=1) + "\n")
 
     pool = ProcessPoolExecutor(
         plan["processes"],
@@ -520,22 +651,38 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                 source = str(path)
                 source_sha = _sha_file(path)
                 original, original_id = load_state(path)
-                mine: dict[str, Any] = {"source_state_id": original_id, "rounds": []}
+                mine: dict[str, Any] = progress["players"].get(str(p)) or {
+                    "source_state_id": original_id,
+                    "rounds": [],
+                }
+                if mine["source_state_id"] != original_id:
+                    raise ValueError("The resumed area was trained from a different source state")
+                if "full_runs" in mine:
+                    continue  # this player finished before the interruption
                 progress["players"][str(p)] = mine
                 starts: dict[str, list[dict[str, Any]]] = {}
-                for label in ("train", "heldout"):
-                    jobs = [
-                        (str(out / f"p{p}-{label}-source-{i:04d}"), source, seed, i, p, True)
-                        for i, seed in enumerate(plan[f"{label}_worlds"], 1)
-                    ]
-                    found = list(pool.map(game_job, jobs))
-                    starts[label] = [s for f in found for s in f["starts"]]
-                    mine[f"{label}_source_games"] = [f["game"] for f in found]
-                    mine[f"{label}_starts"] = {
-                        k: sum(s["type"] == k for s in starts[label]) for k in TYPES
-                    }
-                    (out / f"p{p}-{label}-starts.json").write_text(json.dumps(starts[label]) + "\n")
-                log({"player": p, **{f"{x}_starts": mine[f"{x}_starts"] for x in starts}})
+                if all(f"{x}_starts" in mine for x in ("train", "heldout")):
+                    for label in ("train", "heldout"):
+                        starts[label] = json.loads((out / f"p{p}-{label}-starts.json").read_text())
+                        counts = {k: sum(s["type"] == k for s in starts[label]) for k in TYPES}
+                        if counts != mine[f"{label}_starts"]:
+                            raise ValueError("Saved fight starts differ from the progress record")
+                else:
+                    for label in ("train", "heldout"):
+                        jobs = [
+                            (str(out / f"p{p}-{label}-source-{i:04d}"), source, seed, i, p, True)
+                            for i, seed in enumerate(plan[f"{label}_worlds"], 1)
+                        ]
+                        found = list(pool.map(game_job, jobs))
+                        starts[label] = [s for f in found for s in f["starts"]]
+                        mine[f"{label}_source_games"] = [f["game"] for f in found]
+                        mine[f"{label}_starts"] = {
+                            k: sum(s["type"] == k for s in starts[label]) for k in TYPES
+                        }
+                        (out / f"p{p}-{label}-starts.json").write_text(
+                            json.dumps(starts[label]) + "\n"
+                        )
+                    log({"player": p, **{f"{x}_starts": mine[f"{x}_starts"] for x in starts}})
                 pools = {k: [s for s in starts["train"] if s["type"] == k] for k in TYPES}
                 per_round = {
                     "boss": plan["boss_starts_per_round"],
@@ -543,44 +690,90 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                 }
                 rng = random.Random(f"fight-curriculum-{p}")
                 current, current_path = original, source
-                seconds = 0.0
+                # Completed rounds: reload and check each saved copy and its full Adam.
+                for i, entry in enumerate(mine["rounds"], 1):
+                    if entry["round"] != i:
+                        raise ValueError("Completed rounds are not contiguous")
+                    current_path = str(out / f"p{p}-round{i:02d}.json")
+                    current, sid = load_state(Path(current_path))
+                    if sid != entry["state_id"]:
+                        raise ValueError(f"Saved round {i} state differs from its record")
+                done = len(mine["rounds"])
+                if done:
+                    print(json.dumps({"player": p, "resuming_after_round": done}), flush=True)
                 for r in range(1, plan["rounds"] + 1):
-                    began = time.monotonic()
+                    # Sample every round, including completed ones, so the start
+                    # sequence is identical to an uninterrupted run.
                     chosen = []
                     for kind in TYPES:
                         if pools[kind]:
                             chosen += rng.sample(
                                 pools[kind], min(per_round[kind], len(pools[kind]))
                             )
+                    if r <= done:
+                        recorded = mine["rounds"][r - 1].get("starts")
+                        if recorded and [x["start"] for x in recorded] != [
+                            start_key(s) for s in chosen
+                        ]:
+                            raise ValueError(f"Round {r} start sampling does not reproduce")
+                        continue
+                    began = time.monotonic()
+                    round_name = f"p{p}-r{r:02d}"
+                    k = next_attempt(out, round_name, legacy_prefix=f"{round_name}-")
+                    stale = out / f"p{p}-round{r:02d}.json"
+                    if stale.exists():
+                        # Saved by an attempt that stopped before recording it: keep it aside.
+                        stale.rename(out / "attempts" / f"{round_name}-attempt{k - 1}-state.json")
                     jobs6 = [
                         (
                             str(out),
                             source,
                             s,
                             current_path,
-                            f"{s['seed']}|fight-r{r:02d}-a{a:03d}",
-                            f"p{p}-r{r:02d}-{s['seed'][-4:]}-{s['index']:04d}-a{a:03d}",
+                            f"{s['seed']}|fight-r{r:02d}-a{a:03d}{suffix(k)}",
+                            f"{round_name}-{s['seed'][-4:]}-{s['index']:04d}-a{a:03d}{suffix(k)}",
                         )
                         for s in chosen
                         for a in range(plan["attempts"][s["type"]])
                     ]
                     examples: list[OwnedDecision] = []
                     rows = []
+                    per_start = []
                     results = list(pool.map(fight_job, jobs6))
+                    failed = check_failures(results, f"round {r}")
                     for s in chosen:
                         group = [
                             res for res, job in zip(results, jobs6, strict=True) if job[2] is s
                         ]
-                        mean = math.fsum(g["score"] for g in group) / len(group)
+                        clean = [g for g in group if g["status"] != "failed"]
                         for g in group:
-                            seconds += g["seconds"]
                             rows.append(
-                                {"type": s["type"], **{k: g[k] for k in ("won", "score", "status")}}
+                                {
+                                    "type": s["type"],
+                                    **{k2: g[k2] for k2 in ("won", "score", "status")},
+                                }
                             )
+                        per_start.append(
+                            {
+                                "start": start_key(s),
+                                "type": s["type"],
+                                "hp": s["hp"],
+                                "enemies": s["enemies"],
+                                "attempts": len(group),
+                                "failed": len(group) - len(clean),
+                                "won": sum(g["won"] for g in clean),
+                            }
+                        )
+                        if not clean:
+                            continue
+                        # Group mean over finished fights only; failed fights add no credit.
+                        mean = math.fsum(g["score"] for g in clean) / len(clean)
+                        for g in clean:
                             examples.extend(
                                 OwnedDecision(True, replace(unpack(d), advantage=g["score"] - mean))
                                 for d in g["decisions"]
                             )
+                    fight_seconds = math.fsum(g.get("seconds", 0.0) for g in results)
                     del results
                     current, work = fit(current, examples, 1000 * p + r, deadline)
                     del examples
@@ -589,42 +782,53 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                     entry = {
                         "player": p,
                         "round": r,
+                        "attempt": k,
                         "state_id": sid,
                         "training": summary(rows),
                         "fit": work,
                         "round_wall_seconds": round(time.monotonic() - began, 1),
+                        "fight_seconds_summed": round(fight_seconds, 1),
+                        "failed_fights": failed,
+                        "starts": per_start,
                     }
                     mine["rounds"].append(entry)
-                    log(entry)
+                    log({key: v for key, v in entry.items() if key != "starts"})
+                    finish_attempt(out, round_name, k, state_id=sid)
                 # Held-out starts: paired streams, frozen original vs final copy.
-                evaluation = {}
-                for arm, model_path in (("original", source), ("final", current_path)):
-                    jobs6 = [
-                        (
-                            str(out),
-                            source,
-                            s,
-                            model_path,
-                            f"{s['seed']}|heldout-a{a:03d}",
-                            f"p{p}-{arm}-{s['seed'][-3:]}-{s['index']:04d}-a{a:03d}",
-                        )
-                        for s in starts["heldout"]
-                        for a in range(plan["heldout_attempts"])
-                    ]
-                    results = list(pool.map(fight_job, jobs6))
-                    evaluation[arm] = summary(
-                        [
-                            {
-                                "type": job[2]["type"],
-                                **{k: v for k, v in res.items() if k != "decisions"},
-                            }
-                            for res, job in zip(results, jobs6, strict=True)
+                if "heldout_fights" not in mine:
+                    k = next_attempt(out, f"p{p}-heldout")
+                    evaluation: dict[str, Any] = {"attempt": k, "failed_fights": []}
+                    for arm, model_path in (("original", source), ("final", current_path)):
+                        jobs6 = [
+                            (
+                                str(out),
+                                source,
+                                s,
+                                model_path,
+                                f"{s['seed']}|heldout-a{a:03d}{suffix(k)}",
+                                f"p{p}-{arm}-{s['seed'][-3:]}-{s['index']:04d}-a{a:03d}{suffix(k)}",
+                            )
+                            for s in starts["heldout"]
+                            for a in range(plan["heldout_attempts"])
                         ]
-                    )
-                    del results
-                mine["heldout_fights"] = evaluation
-                log({"player": p, "heldout_fights": evaluation})
-                # Fresh normal-start full runs, frozen original vs final copy.
+                        results = list(pool.map(fight_job, jobs6))
+                        evaluation["failed_fights"] += check_failures(results, f"held-out {arm}")
+                        evaluation[arm] = summary(
+                            [
+                                {
+                                    "type": job[2]["type"],
+                                    **{key: v for key, v in res.items() if key != "decisions"},
+                                }
+                                for res, job in zip(results, jobs6, strict=True)
+                            ]
+                        )
+                        del results
+                    mine["heldout_fights"] = evaluation
+                    log({"player": p, "heldout_fights": evaluation})
+                    finish_attempt(out, f"p{p}-heldout", k)
+                # Fresh normal-start full runs, frozen original vs final copy. Each
+                # finished game is reused on resume; an interrupted one counts as
+                # failed and its world is not played again.
                 full = {}
                 for arm, model_path in (("original", source), ("final", current_path)):
                     jobs = [
@@ -632,24 +836,18 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                         for i, seed in enumerate(plan["full_run_worlds"], 1)
                     ]
                     full[arm] = [f["game"] for f in pool.map(game_job, jobs)]
-                mine["full_runs"] = {
-                    arm: {
-                        "games": len(g),
-                        "wins": sum(x["outcome"] == "win" for x in g),
-                        "act1_clears": sum((x["completed_acts"] or 0) >= 1 for x in g),
-                        "act2_clears": sum((x["completed_acts"] or 0) >= 2 for x in g),
-                        "mean_floor": round(sum(x["maximum_floor"] for x in g) / len(g), 3),
-                        "capped": sum(x["outcome"] == "capped" for x in g),
-                        "games_detail": g,
-                    }
-                    for arm, g in full.items()
-                }
-                mine["fight_seconds_summed"] = round(seconds, 1)
+                mine["full_runs"] = {arm: full_run_summary(g) for arm, g in full.items()}
+                mine["fight_seconds_summed"] = round(
+                    math.fsum(e.get("fight_seconds_summed", 0.0) for e in mine["rounds"]), 1
+                )
+                mine["fight_seconds_rounds_counted"] = sum(
+                    "fight_seconds_summed" in e for e in mine["rounds"]
+                )
                 log(
                     {
                         "player": p,
                         "full_runs": {
-                            a: {k: v for k, v in s.items() if k != "games_detail"}
+                            a: {key: v for key, v in s.items() if key != "games_detail"}
                             for a, s in mine["full_runs"].items()
                         },
                     }
@@ -668,7 +866,10 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
             "settings": {k: v for k, v in plan.items() if k != "area"},
             "ppo_settings": SETTINGS,
             "fight_score": "win: 1 + 0.5*hp_kept_fraction; loss: 0.5*enemy_hp_removed_fraction",
-            "advantage": "fight score minus the mean score of attempts from the same start",
+            "advantage": (
+                "fight score minus the mean score of finished attempts from the same start;"
+                " failed fights are recorded and excluded"
+            ),
             "players": progress["players"],
             "privileged_training_curriculum": True,
             "normal_start_evaluation_separate": True,
