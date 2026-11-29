@@ -112,6 +112,48 @@ PLANS: dict[str, dict[str, Any]] = {
         "processes": 12,
         "deadline_seconds": None,
     },
+    # Short boss-only test (owner-approved options 1+3): continue training the
+    # finished panel-v2-p3 copy (full Adam) on boss starts only, with a 3x actor
+    # learning rate. Reuses that run's verified starts; no new source games and
+    # no full runs. Held-out bosses compare the starting copy with the final one
+    # on new paired streams.
+    # Pipeline check for the boss plan: one tiny round, one held-out try per boss.
+    "boss-control": {
+        "area": "artifacts/native-fight-curriculum/boss-control-v1",
+        "players": [3],
+        "continue_from": "artifacts/native-fight-curriculum/panel-v2-p{p}",
+        "train_worlds": [],
+        "heldout_worlds": [],
+        "full_run_worlds": [],
+        "rounds": 1,
+        "boss_starts_per_round": 1,
+        "elite_starts_per_round": 0,
+        "attempts": {"boss": 4, "elite": 0},
+        "heldout_attempts": 1,
+        "heldout_types": ["boss"],
+        "stream_label": "bosscontrol",
+        "ppo": {"actor_learning_rate": 0.003},
+        "processes": 12,
+        "deadline_seconds": None,
+    },
+    "boss": {
+        "area": "artifacts/native-fight-curriculum/boss-v1",
+        "players": [3],
+        "continue_from": "artifacts/native-fight-curriculum/panel-v2-p{p}",
+        "train_worlds": [],
+        "heldout_worlds": [],
+        "full_run_worlds": [],
+        "rounds": 8,
+        "boss_starts_per_round": 16,
+        "elite_starts_per_round": 0,
+        "attempts": {"boss": 64, "elite": 0},
+        "heldout_attempts": 32,
+        "heldout_types": ["boss"],
+        "stream_label": "boss",
+        "ppo": {"actor_learning_rate": 0.003},
+        "processes": 12,
+        "deadline_seconds": None,
+    },
 }
 
 
@@ -484,8 +526,13 @@ def game_job(job: tuple[str, str, str, int, int, bool]) -> dict[str, Any]:
 
 
 def fit(
-    state: Any, examples: list[OwnedDecision], seed: int, deadline: float
+    state: Any,
+    examples: list[OwnedDecision],
+    seed: int,
+    deadline: float,
+    settings: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
+    ppo = SETTINGS if settings is None else settings
     advantages = [e.decision.advantage for e in examples]
     mean = math.fsum(advantages) / len(advantages)
     std = math.sqrt(math.fsum((a - mean) ** 2 for a in advantages) / len(advantages))
@@ -497,10 +544,10 @@ def fit(
         replace(e, decision=replace(e.decision, advantage=(e.decision.advantage - mean) / std))
         for e in examples
     ]
-    size = int(SETTINGS["minibatch_decisions"])
-    epochs = int(SETTINGS["epochs"])
+    size = int(ppo["minibatch_decisions"])
+    epochs = int(ppo["epochs"])
     initial_kl = math.fsum(
-        len(b) * gradient(state, b, SETTINGS).kl / len(prepared)
+        len(b) * gradient(state, b, ppo).kl / len(prepared)
         for o in range(0, len(prepared), size)
         if (b := prepared[o : o + size])
     )
@@ -514,16 +561,16 @@ def fit(
             if time.monotonic() >= deadline:
                 raise TimeoutError("Preserve the unfinished fit at its deadline")
             batch = [prepared[i] for i in indices[offset : offset + size]]
-            updated = step(current, gradient(current, batch, SETTINGS), SETTINGS)
+            updated = step(current, gradient(current, batch, ppo), ppo)
             current = CombatIntentState(updated.model, updated.actor_adam, None, updated.value_adam)
             work["updates"] += 1
         kl = math.fsum(
-            len(b) * gradient(current, b, SETTINGS).kl / len(prepared)
+            len(b) * gradient(current, b, ppo).kl / len(prepared)
             for o in range(0, len(prepared), size)
             if (b := prepared[o : o + size])
         )
         work.update(epochs=epoch, behavior_kl=kl)
-        if kl > SETTINGS["target_kl"]:
+        if kl > ppo["target_kl"]:
             work["stop_reason"] = "behavior_kl_limit"
             break
     if current.model.value_weights != state.model.value_weights:
@@ -622,6 +669,8 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
             raise ValueError("Choose declared players only")
         plan["players"] = players
         plan["area"] = f"{plan['area']}-p{'-'.join(map(str, players))}"
+    settings = {**SETTINGS, **plan.get("ppo", {})}
+    label = plan.get("stream_label", "fight")
     cfg = load(root)
     base = context(root, cfg)
     before = frozen(root, base)
@@ -672,6 +721,31 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                     continue  # this player finished before the interruption
                 progress["players"][str(p)] = mine
                 starts: dict[str, list[dict[str, Any]]] = {}
+                init, init_path, init_sha = original, source, source_sha
+                if plan.get("continue_from"):
+                    # Continue the finished copy of an earlier run; that run and its
+                    # files stay unchanged, and its verified starts are reused.
+                    prev = root / plan["continue_from"].format(p=p)
+                    earlier = identified(prev / "report.json")["players"][str(p)]
+                    if earlier["source_state_id"] != original_id:
+                        raise ValueError("The earlier run used a different source state")
+                    last = earlier["rounds"][-1]
+                    init_path = str(prev / f"p{p}-round{last['round']:02d}.json")
+                    init, init_id = load_state(Path(init_path))
+                    if init_id != last["state_id"]:
+                        raise ValueError("The earlier final copy differs from its record")
+                    init_sha = _sha_file(Path(init_path))
+                    mine["continued_from"] = {
+                        "area": plan["continue_from"].format(p=p),
+                        "round": last["round"],
+                        "state_id": init_id,
+                    }
+                    for part in ("train", "heldout"):
+                        mine.setdefault(f"{part}_starts", earlier[f"{part}_starts"])
+                        if not (out / f"p{p}-{part}-starts.json").exists():
+                            shutil.copyfile(
+                                prev / f"p{p}-{part}-starts.json", out / f"p{p}-{part}-starts.json"
+                            )
                 if all(f"{x}_starts" in mine for x in ("train", "heldout")):
                     for label in ("train", "heldout"):
                         starts[label] = json.loads((out / f"p{p}-{label}-starts.json").read_text())
@@ -699,8 +773,10 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                     "boss": plan["boss_starts_per_round"],
                     "elite": plan["elite_starts_per_round"],
                 }
-                rng = random.Random(f"fight-curriculum-{p}")
-                current, current_path = original, source
+                rng = random.Random(
+                    f"fight-curriculum-{p}" if label == "fight" else f"fight-{label}-{p}"
+                )
+                current, current_path = init, init_path
                 # Completed rounds: reload and check each saved copy and its full Adam.
                 for i, entry in enumerate(mine["rounds"], 1):
                     if entry["round"] != i:
@@ -741,7 +817,7 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                             source,
                             s,
                             current_path,
-                            f"{s['seed']}|fight-r{r:02d}-a{a:03d}{suffix(k)}",
+                            f"{s['seed']}|{label}-r{r:02d}-a{a:03d}{suffix(k)}",
                             f"{round_name}-{s['seed'][-4:]}-{s['index']:04d}-a{a:03d}{suffix(k)}",
                         )
                         for s in chosen
@@ -786,7 +862,7 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                             )
                     fight_seconds = math.fsum(g.get("seconds", 0.0) for g in results)
                     del results
-                    current, work = fit(current, examples, 1000 * p + r, deadline)
+                    current, work = fit(current, examples, 1000 * p + r, deadline, settings)
                     del examples
                     current_path = str(out / f"p{p}-round{r:02d}.json")
                     sid = save_state(Path(current_path), current)
@@ -809,17 +885,23 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                 if "heldout_fights" not in mine:
                     k = next_attempt(out, f"p{p}-heldout")
                     evaluation: dict[str, Any] = {"attempt": k, "failed_fights": []}
-                    for arm, model_path in (("original", source), ("final", current_path)):
+                    first = (
+                        ("start", init_path) if plan.get("continue_from") else ("original", source)
+                    )
+                    types = plan.get("heldout_types", list(TYPES))
+                    heldout = [s for s in starts["heldout"] if s["type"] in types]
+                    stream = "heldout" if label == "fight" else f"{label}-heldout"
+                    for arm, model_path in (first, ("final", current_path)):
                         jobs6 = [
                             (
                                 str(out),
                                 source,
                                 s,
                                 model_path,
-                                f"{s['seed']}|heldout-a{a:03d}{suffix(k)}",
+                                f"{s['seed']}|{stream}-a{a:03d}{suffix(k)}",
                                 f"p{p}-{arm}-{s['seed'][-3:]}-{s['index']:04d}-a{a:03d}{suffix(k)}",
                             )
-                            for s in starts["heldout"]
+                            for s in heldout
                             for a in range(plan["heldout_attempts"])
                         ]
                         results = list(pool.map(fight_job, jobs6))
@@ -840,7 +922,7 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                                 for res, job in zip(results, jobs6, strict=True)
                                 if job[2] is s
                             ]
-                            for s in starts["heldout"]
+                            for s in heldout
                         }
                         del results
                     mine["heldout_fights"] = evaluation
@@ -857,7 +939,8 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                 # finished game is reused on resume; an interrupted one counts as
                 # failed and its world is not played again.
                 full = {}
-                for arm, model_path in (("original", source), ("final", current_path)):
+                full_arms = (("original", source), ("final", current_path))
+                for arm, model_path in full_arms if plan["full_run_worlds"] else ():
                     jobs = [
                         (str(out / f"p{p}-fullrun-{arm}-{i:04d}"), model_path, seed, i, p, False)
                         for i, seed in enumerate(plan["full_run_worlds"], 1)
@@ -879,6 +962,8 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                         },
                     }
                 )
+                if _sha_file(Path(init_path)) != init_sha:
+                    raise ValueError("The earlier copy this run continued from changed")
                 if _sha_file(path) != source_sha or load_state(path) != (original, original_id):
                     raise ValueError("A frozen source state or its full Adam changed")
     finally:
@@ -891,7 +976,7 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
             "schema_version": SCHEMA,
             "plan": name,
             "settings": {k: v for k, v in plan.items() if k != "area"},
-            "ppo_settings": SETTINGS,
+            "ppo_settings": settings,
             "fight_score": "win: 1 + 0.5*hp_kept_fraction; loss: 0.5*enemy_hp_removed_fraction",
             "advantage": (
                 "fight score minus the mean score of finished attempts from the same start;"
