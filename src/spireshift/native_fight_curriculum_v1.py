@@ -833,9 +833,25 @@ def run(root: Path, name: str, players: list[int] | None = None) -> dict[str, An
                                 for res, job in zip(results, jobs6, strict=True)
                             ]
                         )
+                        # Per-start results, so the paired comparison can be tested by start.
+                        evaluation[f"{arm}_by_start"] = {
+                            start_key(s): [
+                                {key: res[key] for key in ("stream", "status", "won", "score")}
+                                for res, job in zip(results, jobs6, strict=True)
+                                if job[2] is s
+                            ]
+                            for s in starts["heldout"]
+                        }
                         del results
                     mine["heldout_fights"] = evaluation
-                    log({"player": p, "heldout_fights": evaluation})
+                    log(
+                        {
+                            "player": p,
+                            "heldout_fights": {
+                                key: v for key, v in evaluation.items() if "by_start" not in key
+                            },
+                        }
+                    )
                     finish_attempt(out, f"p{p}-heldout", k)
                 # Fresh normal-start full runs, frozen original vs final copy. Each
                 # finished game is reused on resume; an interrupted one counts as
