@@ -61,12 +61,36 @@ class Batch:
         return Batch(**{k: v.to(device) for k, v in self.__dict__.items()})
 
 
+LENGTH_STEP = 32
+ACTION_STEP = 16
+ROW_STEP = 4096
+REFERENCE_STEP = 256
+# Per forward pass: positions x max(positions, 256) summed over decisions, so the
+# attention memory of rare huge menus stays bounded (about 96 typical decisions).
+PASS_BUDGET = 24_576 * 256
+
+
+def step_up(n: int, step: int) -> int:
+    return -(-n // step) * step
+
+
+def padded_length(item: Encoded) -> int:
+    """Padded positions for one decision; always leaves at least one padding position."""
+    return step_up(2 + item.state_tokens + item.action_tokens, LENGTH_STEP)
+
+
 def collate(items: Sequence[Encoded]) -> Batch:
-    """Pad decisions into one batch: [summary, state tokens..., action tokens...]."""
+    """Pad decisions into one batch: [summary, state tokens..., action tokens...].
+
+    Sizes are rounded up to fixed steps so the accelerator sees few distinct
+    shapes. Padding never changes an output: padded positions are masked keys,
+    extra table rows carry zero weight in the last (padding) bag, and extra
+    references land on a padding position.
+    """
     if not items:
         raise ValueError("Empty batch")
-    length = max(1 + e.state_tokens + e.action_tokens for e in items)
-    actions = max(e.action_tokens for e in items)
+    length = max(padded_length(e) for e in items)
+    actions = step_up(max(e.action_tokens for e in items), ACTION_STEP)
     count = len(items)
     counts = np.zeros((count, length), dtype=np.int64)
     kind = np.zeros((count, length), dtype=np.int64)
@@ -88,18 +112,63 @@ def collate(items: Sequence[Encoded]) -> Batch:
         action_position[b, : item.action_tokens] = np.arange(first, first + item.action_tokens)
         action_mask[b, : item.action_tokens] = True
     offsets = np.concatenate(([0], np.cumsum(counts.reshape(-1))[:-1]))
+    rows = np.concatenate([e.table_row for e in items]).astype(np.int64)
+    weights = np.concatenate([e.weight for e in items]).astype(np.float32)
+    extra = step_up(max(1, len(rows)), ROW_STEP) - len(rows)
+    rows = np.concatenate((rows, np.zeros(extra, dtype=np.int64)))
+    weights = np.concatenate((weights, np.zeros(extra, dtype=np.float32)))
+    reference = np.concatenate(references)
+    reference_slot = np.concatenate([e.reference_slot for e in items]).astype(np.int64)
+    extra = step_up(max(1, len(reference)), REFERENCE_STEP) - len(reference)
+    reference = np.concatenate((reference, np.full(extra, length - 1, dtype=np.int64)))
+    reference_slot = np.concatenate((reference_slot, np.zeros(extra, dtype=np.int64)))
     return Batch(
-        torch.from_numpy(np.concatenate([e.table_row for e in items]).astype(np.int64)),
-        torch.from_numpy(np.concatenate([e.weight for e in items]).astype(np.float32)),
+        torch.from_numpy(rows),
+        torch.from_numpy(weights),
         torch.from_numpy(offsets.astype(np.int64)),
         torch.from_numpy(kind),
         torch.from_numpy(own),
         torch.from_numpy(owner),
-        torch.from_numpy(np.concatenate(references)),
-        torch.from_numpy(np.concatenate([e.reference_slot for e in items]).astype(np.int64)),
+        torch.from_numpy(reference),
+        torch.from_numpy(reference_slot),
         torch.from_numpy(action_position),
         torch.from_numpy(action_mask),
     )
+
+
+def chunks(items: Sequence[Encoded]) -> list[list[int]]:
+    """Group decisions of similar size so each forward pass stays within the token budget."""
+    order = sorted(range(len(items)), key=lambda i: padded_length(items[i]))
+    groups: list[list[int]] = []
+    current: list[int] = []
+    for i in order:
+        length = padded_length(items[i])
+        if current and (len(current) + 1) * length * max(length, 256) > PASS_BUDGET:
+            groups.append(current)
+            current = []
+        current.append(i)
+    if current:
+        groups.append(current)
+    return groups
+
+
+def forward_all(
+    model: EntityPolicy, items: Sequence[Encoded], device: torch.device
+) -> tuple[Tensor, Tensor]:
+    """Logits [N, A] (padded with -inf) and values [N, heads] in the items' own order."""
+    parts = []
+    for group in chunks(items):
+        logits, values = model(collate([items[i] for i in group]).to(device))
+        parts.append((group, logits, values))
+    width = max(p[1].shape[1] for p in parts)
+    order = torch.tensor([i for g, _, _ in parts for i in g], device=device)
+    logits = torch.cat(
+        [nn.functional.pad(x, (0, width - x.shape[1]), value=float("-inf")) for _, x, _ in parts]
+    )
+    values = torch.cat([v for _, _, v in parts])
+    inverse = torch.empty_like(order)
+    inverse[order] = torch.arange(len(order), device=device)
+    return logits[inverse], values[inverse]
 
 
 class EntityPolicy(nn.Module):

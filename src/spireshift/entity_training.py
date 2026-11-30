@@ -147,6 +147,23 @@ def pick_device() -> torch.device:
     return torch.device("cpu")
 
 
+def memory(device: torch.device) -> dict[str, float]:
+    """Learner and machine memory in GiB, to see growth or swapping between rounds."""
+    import psutil
+
+    gib = 1024**3
+    system, swap = psutil.virtual_memory(), psutil.swap_memory()
+    out = {
+        "learner_resident": round(psutil.Process().memory_info().rss / gib, 2),
+        "system_available": round(system.available / gib, 2),
+        "swap_used": round(swap.used / gib, 2),
+    }
+    if device.type == "mps":
+        out["mps_allocated"] = round(torch.mps.current_allocated_memory() / gib, 2)
+        out["mps_driver"] = round(torch.mps.driver_allocated_memory() / gib, 2)
+    return out
+
+
 def run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
     finished = [r for r in results if r["status"] in {"died", "victory", "capped"}]
     floors = [r["maximum_floor"] or 0 for r in finished]
@@ -369,10 +386,16 @@ class Trainer:
                     raise ValueError("An episode was played by different weights")
                 clean = [x for x in results if x["status"] != "failed"]
                 played = time.monotonic() - began
+                t = time.monotonic()
                 steps = prepare(clean, value_function(model, device), self.settings)
                 del clean
+                prepared_seconds = time.monotonic() - t
+                t = time.monotonic()
                 work = fit(model, ema, optimizer, steps, self.settings, device, seed=r)
                 del steps
+                fit_seconds = time.monotonic() - t
+                if device.type == "mps":
+                    torch.mps.empty_cache()
                 runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
                 fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
                 entry = {
@@ -385,6 +408,9 @@ class Trainer:
                     "timing": timing(results),
                     "learning_rate": schedule["learning_rate"],
                     "play_seconds": round(played, 1),
+                    "prepare_seconds": round(prepared_seconds, 1),
+                    "fit_seconds": round(fit_seconds, 1),
+                    "memory": memory(device),
                     "round_seconds": round(time.monotonic() - began, 1),
                     "failed": failed,
                     "device": str(device),

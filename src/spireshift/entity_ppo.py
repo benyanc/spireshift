@@ -25,7 +25,7 @@ import torch
 from torch import Tensor, nn
 
 from spireshift.entity_encoder import Encoded, encode
-from spireshift.entity_model import VALUE_HEADS, EntityPolicy, collate
+from spireshift.entity_model import VALUE_HEADS, EntityPolicy, forward_all
 from spireshift.entity_policy import unpack
 
 REWARD_ID = "entity-progress-reward-v1"
@@ -187,7 +187,7 @@ def evaluate(
     first = torch.tensor(
         np.cumsum([0] + [len(s.factors) for s in steps])[:-1], dtype=torch.long, device=device
     )
-    logits, values = model(collate(flat).to(device))
+    logits, values = forward_all(model, flat, device)
     logs = torch.log_softmax(logits, -1)
     picked = logs.gather(1, chosen.unsqueeze(1)).squeeze(1)
     probability = logs.exp()
@@ -289,8 +289,8 @@ def value_function(
     def value_of(items: list[Encoded]) -> list[float]:
         out: list[float] = []
         with torch.inference_mode():
-            for lo in range(0, len(items), 256):
-                _, values = model(collate(items[lo : lo + 256]).to(device))
+            for lo in range(0, len(items), 1024):
+                _, values = forward_all(model, items[lo : lo + 1024], device)
                 out.extend(values[:, 0].tolist())
         return out
 

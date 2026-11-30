@@ -11,7 +11,13 @@ torch = pytest.importorskip("torch")
 
 from spireshift.engine_neural import INPUT_SCHEMA  # noqa: E402
 from spireshift.entity_encoder import encode  # noqa: E402
-from spireshift.entity_model import ModelConfig, collate, model_identity, new_model  # noqa: E402
+from spireshift.entity_model import (  # noqa: E402
+    ModelConfig,
+    collate,
+    forward_all,
+    model_identity,
+    new_model,
+)
 from spireshift.entity_policy import Core, EntityAnswer, Player, pack, unpack  # noqa: E402
 from spireshift.entity_ppo import (  # noqa: E402
     Settings,
@@ -157,6 +163,24 @@ def test_batched_scores_match_single_decisions() -> None:
         for i, item in enumerate(items):
             alone, value = model(collate([item]))
             assert torch.allclose(alone[0, :3], logits[i, :3], atol=1e-5)
+            assert torch.allclose(value[0], values[i], atol=1e-5)
+
+
+def test_chunked_forward_matches_single_decisions_with_a_huge_menu() -> None:
+    model = new_model(SMALL, 6)
+    model.eval()
+    huge = combat(50, 30, 9)
+    extra = huge["candidates"][2]
+    huge["candidates"] += [{**extra, "label": f"Choice {i}"} for i in range(330)]
+    items = [encode(combat(60 - i, 40, 10 + i)) for i in range(5)] + [encode(huge)]
+    items.insert(2, items.pop())  # mixed order: the huge menu sits in the middle
+    with torch.no_grad():
+        logits, values = forward_all(model, items, torch.device("cpu"))
+        for i, item in enumerate(items):
+            alone, value = model(collate([item]))
+            n = item.action_tokens
+            assert torch.allclose(alone[0, :n], logits[i, :n], atol=1e-5)
+            assert torch.isinf(logits[i, n:]).all()
             assert torch.allclose(value[0], values[i], atol=1e-5)
 
 
