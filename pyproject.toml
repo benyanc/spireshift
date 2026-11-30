@@ -21,6 +21,10 @@ value-study = [
   "numpy>=2,<3",
   "matplotlib>=3.9,<4",
 ]
+entity = [
+  "numpy>=2,<3",
+  "torch>=2.6,<3",
+]
 evangambit = [
   "gymnasium>=1.2,<2",
   "numpy>=2,<3",

@@ -1,0 +1,576 @@
+"""Train the entity player from scratch: full runs plus practice fights, PPO with GAE.
+
+Each round plays fresh normal-start full runs on new training worlds (no world
+is played twice) and practice fights from the verified elite and boss starts of
+the earlier fight curriculum's training worlds. The learner re-encodes every
+recorded menu, gives each decision its own credit from the learned value, and
+runs clipped PPO. A smoothed copy of the weights (EMA) is kept for evaluation.
+When training progress stalls, the learning rate halves and the number of full
+runs per round doubles (a declared schedule, recorded in the progress file).
+
+Evaluation is separate. The development panel is played greedily with the EMA
+weights every few rounds to track progress; it never feeds training. The
+final-test panel is sealed: only the ``final`` command plays it, with a
+checkpoint the owner names. Nothing is promoted automatically. The frozen game,
+the original and source checkpoints with their full Adam state, and earlier
+curriculum evidence are checked unchanged before and after.
+
+Usage (from the repository root, STS2 closed):
+    uv run --no-sync python -B -m spireshift.entity_training train control
+    uv run --no-sync python -B -m spireshift.entity_training train main
+    uv run --no-sync python -B -m spireshift.entity_training baseline main
+    uv run --no-sync python -B -m spireshift.entity_training final main --checkpoint PATH
+Rerun the same command to resume after an interruption.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import multiprocessing
+import os
+import random
+import statistics
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from spireshift.entity_encoder import ENCODER_ID
+from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
+from spireshift.entity_ppo import REWARD_ID, Settings, fit, prepare, value_function
+
+SCHEMA = "entity-learning-v1"
+SOURCE_STARTS = "artifacts/native-fight-curriculum/panel-v2-p3/p3-train-starts.json"
+SOURCE_REPORT = "artifacts/native-fight-curriculum/panel-v2-p3/report.json"
+SOURCE_PLAYER = 3
+MAX_FAILED_FRACTION = 0.05
+
+
+def worlds(prefix: str, first: int, count: int, digits: int) -> list[str]:
+    return [f"{prefix}{i:0{digits}d}" for i in range(first, first + count)]
+
+
+PLANS: dict[str, dict[str, Any]] = {
+    # Pipeline and timing check: tiny rounds, a tiny development panel.
+    "control": {
+        "area": "artifacts/entity-learning/control-v1",
+        "train_prefix": "SP1RESH1FTA8EC",
+        "development_worlds": worlds("SP1RESH1FTA8ECD", 1, 2, 4),
+        "final_worlds": [],
+        "rounds": 2,
+        "runs_per_round": 2,
+        "max_runs_per_round": 4,
+        "fight_starts": {"boss": 1, "elite": 1},
+        "fight_attempts": {"boss": 2, "elite": 2},
+        "development_every": 2,
+        "run_maximum_decisions": 800,
+        "processes": 4,
+        "model": {},
+        "ppo": {"minibatch_steps": 64},
+        "plateau_rounds": 1000,
+        "keep_every": 1,
+    },
+    # Main from-scratch run. Open-ended: stop it any time; every round is resumable.
+    "main": {
+        "area": "artifacts/entity-learning/main-v1",
+        "train_prefix": "SP1RESH1FTA8ET",
+        "development_worlds": worlds("SP1RESH1FTA8ED", 1, 128, 4),
+        "final_worlds": worlds("SP1RESH1FTA8EF", 1, 1024, 4),
+        "rounds": 2000,
+        "runs_per_round": 48,
+        "max_runs_per_round": 384,
+        "fight_starts": {"boss": 4, "elite": 8},
+        "fight_attempts": {"boss": 8, "elite": 4},
+        "development_every": 10,
+        "run_maximum_decisions": 3000,
+        "processes": 12,
+        "model": {},
+        "ppo": {},
+        "plateau_rounds": 30,
+        "keep_every": 25,
+    },
+}
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def atomic_json(path: Path, value: Any) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(value, indent=1) + "\n")
+    os.replace(tmp, path)
+
+
+def save_weights(path: Path, model: EntityPolicy) -> str:
+    identity = model_identity(model)
+    tmp = path.with_suffix(".tmp")
+    torch.save(
+        {
+            "schema_version": "entity-weights-v1",
+            "config": model.config.__dict__,
+            "weights": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+            "model_id": identity,
+        },
+        tmp,
+    )
+    os.replace(tmp, path)
+    return identity
+
+
+def pick_device() -> torch.device:
+    """Prefer the Mac GPU when every op the learner needs works there."""
+    if torch.backends.mps.is_available():
+        try:
+            probe = new_model(ModelConfig(width=32, layers=1, heads=2, feedforward=64), 0)
+            device = torch.device("mps")
+            probe.to(device)
+            from spireshift.entity_encoder import encode
+
+            public = {
+                "context": {"interaction": {"kind": "probe"}, "persistent": {}},
+                "candidates": [{"verb": "end_turn"}, {"verb": "play", "label": "x"}],
+            }
+            from spireshift.entity_model import collate
+
+            logits, values = probe(collate([encode(public)]).to(device))
+            (logits[0, 0] + values.sum()).backward()
+            return device
+        except Exception:  # noqa: BLE001 - fall back to the CPU learner
+            pass
+    return torch.device("cpu")
+
+
+def run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
+    finished = [r for r in results if r["status"] in {"died", "victory", "capped"}]
+    floors = [r["maximum_floor"] or 0 for r in finished]
+    return {
+        "games": len(results),
+        "failed": sum(r["status"] == "failed" for r in results),
+        "capped": sum(r["status"] == "capped" for r in results),
+        "wins": sum(r["status"] == "victory" for r in results),
+        "act1_clears": sum((r.get("completed_acts") or 0) >= 1 for r in finished),
+        "act2_clears": sum((r.get("completed_acts") or 0) >= 2 for r in finished),
+        "bosses_reached": sum(any(f["type"] == "boss" for f in r["fights"]) for r in finished),
+        "mean_floor": round(statistics.fmean(floors), 3) if floors else None,
+        "decisions": sum(r.get("decisions", 0) for r in results),
+    }
+
+
+def fight_summary(results: list[dict[str, Any]], kinds: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for kind in ("boss", "elite"):
+        group = [r for r, k in zip(results, kinds, strict=True) if k == kind]
+        if group:
+            out[kind] = {
+                "fights": len(group),
+                "failed": sum(r["status"] == "failed" for r in group),
+                "won": sum(r["status"] == "fight_won" for r in group),
+            }
+    return out
+
+
+def timing(results: list[dict[str, Any]]) -> dict[str, Any]:
+    keys = ("native", "project", "model", "commit")
+    total = {k: math.fsum(r.get("timing", {}).get(k, 0.0) for r in results) for k in keys}
+    seconds = math.fsum(r.get("seconds", 0.0) for r in results)
+    decisions = sum(r.get("decisions", 0) for r in results)
+    prefix = sum(r.get("prefix_decisions", 0) for r in results)
+    return {
+        "episode_seconds_summed": round(seconds, 1),
+        **{f"{k}_seconds": round(v, 1) for k, v in total.items()},
+        "trained_decisions": decisions,
+        "replayed_prefix_choices": prefix,
+    }
+
+
+def check_failures(results: list[dict[str, Any]], what: str) -> list[dict[str, Any]]:
+    failed = [
+        {k: r.get(k) for k in ("tag", "stream", "error")}
+        for r in results
+        if r["status"] == "failed"
+    ]
+    if len(failed) > MAX_FAILED_FRACTION * len(results) and len(failed) > 1:
+        raise ValueError(f"{len(failed)}/{len(results)} {what} episodes failed; preserved, stop")
+    return failed
+
+
+class Trainer:
+    def __init__(self, root: Path, name: str) -> None:
+        self.root, self.name = root, name
+        self.plan = PLANS[name]
+        self.out = root / self.plan["area"]
+        self.settings = Settings(**self.plan["ppo"])
+        self.config = ModelConfig(**self.plan["model"])
+
+    def guards(self) -> tuple[Any, Any, Any]:
+        from spireshift.engine_native import _running_games, _shared_snapshot
+        from spireshift.native_a8_boss_checks import SHARED_PROFILE
+        from spireshift.native_a8_tactical_session import frozen
+        from spireshift.native_normalization_inputs_v2 import context, load
+
+        if _running_games():
+            raise ValueError("Close STS2 and other native workers first")
+        cfg = load(self.root)
+        base = context(self.root, cfg)
+        self.source_path = self.root / cfg["workspace"] / "chunks" / "fit-p3-raw-r064/shared.json"
+        return (
+            frozen(self.root, base),
+            _shared_snapshot(Path.home() / SHARED_PROFILE),
+            (base, frozen, _shared_snapshot, SHARED_PROFILE),
+        )
+
+    def check_guards(self, before: Any, profile: Any, tools: Any) -> None:
+        base, frozen, snapshot, shared = tools
+        if frozen(self.root, base) != before or snapshot(Path.home() / shared) != profile:
+            raise ValueError("Frozen inputs or personal profile changed")
+
+    def starts(self) -> list[dict[str, Any]]:
+        from spireshift.engine_learning import identified
+        from spireshift.native_normalized_actor_v1 import load as load_state
+
+        report = identified(self.root / SOURCE_REPORT)
+        recorded = report["players"][str(SOURCE_PLAYER)]["source_state_id"]
+        if load_state(self.source_path)[1] != recorded:
+            raise ValueError("The fight starts came from a different source state")
+        found = json.loads((self.root / SOURCE_STARTS).read_text())
+        return [dict(s) for s in found]
+
+    def pool(self) -> ProcessPoolExecutor:
+        from spireshift.entity_game import init_worker
+
+        return ProcessPoolExecutor(
+            self.plan["processes"],
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=init_worker,
+            initargs=(str(self.root),),
+        )
+
+    def train(self) -> dict[str, Any]:
+        from spireshift.entity_game import episode
+
+        before, profile, tools = self.guards()
+        starts = self.starts()
+        pools = {k: [s for s in starts if s["type"] == k] for k in ("boss", "elite")}
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "weights").mkdir(exist_ok=True)
+        progress_path = self.out / "progress.json"
+        state_path = self.out / "trainer-state.pt"
+        device = pick_device()
+        if progress_path.exists():
+            progress = json.loads(progress_path.read_text())
+            if not state_path.exists():
+                raise ValueError("Progress without trainer state: preserved, refuse to resume")
+            saved = torch.load(state_path, map_location="cpu", weights_only=False)
+            model = EntityPolicy(ModelConfig(**saved["config"]))
+            model.load_state_dict(saved["model"])
+            ema = EntityPolicy(ModelConfig(**saved["config"]))
+            ema.load_state_dict(saved["ema"])
+            if saved["round"] != len(progress["rounds"]):
+                raise ValueError("Trainer state and progress record disagree")
+            progress.setdefault("resumes", []).append(now())
+        else:
+            model = new_model(self.config, seed=20261130)
+            ema = new_model(self.config, seed=20261130)
+            ema.load_state_dict(model.state_dict())
+            saved = None
+            progress = {
+                "schema_version": SCHEMA,
+                "plan": self.name,
+                "started": now(),
+                "encoder_id": ENCODER_ID,
+                "reward_id": REWARD_ID,
+                "model_config": self.config.as_dict(),
+                "parameters": model.parameter_count(),
+                "settings": self.settings.__dict__,
+                "schedule": {
+                    "learning_rate": self.settings.learning_rate,
+                    "runs_per_round": self.plan["runs_per_round"],
+                    "best_floor": None,
+                    "best_round": 0,
+                    "changes": [],
+                },
+                "next_world": 1,
+                "interrupted_rounds": [],
+                "rounds": [],
+                "development": [],
+            }
+        model.to(device)
+        ema.to(device)
+        optimizer = torch.optim.AdamW(
+            model.parameters(),
+            lr=progress["schedule"]["learning_rate"],
+            weight_decay=self.settings.weight_decay,
+        )
+        if saved is not None:
+            optimizer.load_state_dict(saved["optimizer"])
+        for group in optimizer.param_groups:
+            group["lr"] = progress["schedule"]["learning_rate"]
+        if progress.get("round_in_progress"):
+            # The interrupted round's worlds stay used; its episodes never become experience.
+            progress["interrupted_rounds"].append(progress.pop("round_in_progress"))
+        atomic_json(progress_path, progress)
+        pool = self.pool()
+        try:
+            while len(progress["rounds"]) < self.plan["rounds"]:
+                r = len(progress["rounds"]) + 1
+                began = time.monotonic()
+                play_path = self.out / "weights" / f"play-r{r:04d}.pt"
+                play_id = save_weights(play_path, model)
+                schedule = progress["schedule"]
+                count = schedule["runs_per_round"]
+                first = progress["next_world"]
+                train_worlds = worlds(self.plan["train_prefix"], first, count, 5)
+                progress["next_world"] = first + count
+                progress["round_in_progress"] = {"round": r, "worlds": [first, first + count - 1]}
+                atomic_json(progress_path, progress)
+                rng = random.Random(f"entity-{self.name}-round-{r}")
+                jobs: list[dict[str, Any]] = []
+                kinds: list[str] = []
+                for i, seed in enumerate(train_worlds):
+                    jobs.append(
+                        {
+                            "kind": "run",
+                            "seed": seed,
+                            "stream": f"{seed}|entity-r{r:04d}",
+                            "tag": f"r{r:04d}-run-{i:03d}",
+                            "model_path": str(play_path),
+                            "out": str(self.out),
+                            "maximum_decisions": self.plan["run_maximum_decisions"],
+                        }
+                    )
+                    kinds.append("run")
+                for kind, wanted in self.plan["fight_starts"].items():
+                    chosen = rng.sample(pools[kind], min(wanted, len(pools[kind])))
+                    for s in chosen:
+                        for a in range(self.plan["fight_attempts"][kind]):
+                            jobs.append(
+                                {
+                                    "kind": "fight",
+                                    "seed": s["seed"],
+                                    "start": s,
+                                    "source_path": str(self.source_path),
+                                    "stream": f"{s['seed']}#{s['index']}|entity-r{r:04d}-a{a:02d}",
+                                    "tag": f"r{r:04d}-{kind}-{s['seed'][-4:]}-{s['index']}-{a:02d}",
+                                    "model_path": str(play_path),
+                                    "out": str(self.out),
+                                }
+                            )
+                            kinds.append(kind)
+                results = list(pool.map(episode, jobs))
+                failed = check_failures(results, f"round {r}")
+                if any(x["status"] != "failed" and x["model_id"] != play_id for x in results):
+                    raise ValueError("An episode was played by different weights")
+                clean = [x for x in results if x["status"] != "failed"]
+                played = time.monotonic() - began
+                steps = prepare(clean, value_function(model, device), self.settings)
+                del clean
+                work = fit(model, ema, optimizer, steps, self.settings, device, seed=r)
+                del steps
+                runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
+                fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
+                entry = {
+                    "round": r,
+                    "play_model_id": play_id,
+                    "worlds": [first, first + count - 1],
+                    "runs": run_summary(runs),
+                    "fights": fight_summary([x for x, _ in fights], [k for _, k in fights]),
+                    "fit": work,
+                    "timing": timing(results),
+                    "learning_rate": schedule["learning_rate"],
+                    "play_seconds": round(played, 1),
+                    "round_seconds": round(time.monotonic() - began, 1),
+                    "failed": failed,
+                    "device": str(device),
+                }
+                del results
+                self.update_schedule(progress, entry, optimizer)
+                progress["rounds"].append(entry)
+                progress.pop("round_in_progress", None)
+                self.save_state(state_path, model, ema, optimizer, r)
+                self.prune(r)
+                atomic_json(progress_path, progress)
+                print(json.dumps({k: v for k, v in entry.items() if k != "failed"}), flush=True)
+                if r % self.plan["development_every"] == 0:
+                    path = self.out / "weights" / f"ema-r{r:04d}.pt"
+                    save_weights(path, ema)
+                    development = self.panel(pool, path, self.plan["development_worlds"], "dev")
+                    development["round"] = r
+                    progress["development"].append(development)
+                    atomic_json(progress_path, progress)
+                    print(json.dumps({"development": development}), flush=True)
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+        self.check_guards(before, profile, tools)
+        finished: dict[str, Any] = progress
+        return finished
+
+    def panel(
+        self, pool: ProcessPoolExecutor, path: Path, seeds: list[str], label: str
+    ) -> dict[str, Any]:
+        from spireshift.entity_game import episode
+
+        weights = torch.load(path, map_location="cpu", weights_only=False)
+        jobs = [
+            {
+                "kind": "run",
+                "seed": seed,
+                "stream": f"{seed}|entity-{label}",
+                "tag": f"{label}-{path.stem}-{i:04d}",
+                "model_path": str(path),
+                "out": str(self.out),
+                "greedy": True,
+                "record": False,
+                "maximum_decisions": self.plan["run_maximum_decisions"],
+            }
+            for i, seed in enumerate(seeds, 1)
+        ]
+        results = list(pool.map(episode, jobs))
+        return {
+            "weights": str(path.relative_to(self.root)),
+            "model_id": weights["model_id"],
+            "panel": label,
+            **run_summary(results),
+            "games_detail": [
+                {
+                    k: x.get(k)
+                    for k in ("seed", "status", "maximum_floor", "completed_acts", "error")
+                }
+                for x in results
+            ],
+        }
+
+    def update_schedule(
+        self, progress: dict[str, Any], entry: dict[str, Any], optimizer: torch.optim.Optimizer
+    ) -> None:
+        """Halve the learning rate and double the runs when training floors stop improving."""
+        schedule = progress["schedule"]
+        recent = [e["runs"]["mean_floor"] for e in progress["rounds"][-9:]]
+        recent.append(entry["runs"]["mean_floor"])
+        recent = [x for x in recent if x is not None]
+        if not recent:
+            return
+        level = statistics.fmean(recent)
+        r = entry["round"]
+        if schedule["best_floor"] is None or level > schedule["best_floor"] + 0.25:
+            schedule["best_floor"], schedule["best_round"] = level, r
+        elif r - schedule["best_round"] >= self.plan["plateau_rounds"]:
+            schedule["learning_rate"] /= 2
+            schedule["runs_per_round"] = min(
+                self.plan["max_runs_per_round"], 2 * schedule["runs_per_round"]
+            )
+            schedule["best_round"] = r
+            schedule["changes"].append(
+                {
+                    "after_round": r,
+                    "learning_rate": schedule["learning_rate"],
+                    "runs_per_round": schedule["runs_per_round"],
+                    "level": level,
+                }
+            )
+            for group in optimizer.param_groups:
+                group["lr"] = schedule["learning_rate"]
+
+    def save_state(
+        self,
+        path: Path,
+        model: EntityPolicy,
+        ema: EntityPolicy,
+        optimizer: torch.optim.Optimizer,
+        r: int,
+    ) -> None:
+        tmp = path.with_suffix(".tmp")
+        torch.save(
+            {
+                "config": model.config.__dict__,
+                "model": {k: v.cpu() for k, v in model.state_dict().items()},
+                "ema": {k: v.cpu() for k, v in ema.state_dict().items()},
+                "optimizer": optimizer.state_dict(),
+                "round": r,
+            },
+            tmp,
+        )
+        os.replace(tmp, path)
+
+    def prune(self, r: int) -> None:
+        """Keep play weights for the last two rounds and every ``keep_every`` round."""
+        keep = self.plan["keep_every"]
+        old = r - 2
+        if old >= 1 and old % keep:
+            path = self.out / "weights" / f"play-r{old:04d}.pt"
+            if path.exists():
+                path.unlink()
+
+    def baseline(self) -> dict[str, Any]:
+        """The frozen round-64 player on the development panel, for a paired comparison."""
+        from spireshift import native_fight_curriculum_v1 as curriculum
+        from spireshift.native_cycle_guard_v2 import using_cycle_guard
+        from spireshift.native_normalized_actor_v1 import using_correction_scoring
+
+        before, profile, tools = self.guards()
+        out = self.out / "baseline-development"
+        out.mkdir(parents=True, exist_ok=True)
+        jobs = [
+            (str(out / f"game-{i:04d}"), str(self.source_path), seed, i, SOURCE_PLAYER, False)
+            for i, seed in enumerate(self.plan["development_worlds"], 1)
+        ]
+        pool = ProcessPoolExecutor(
+            self.plan["processes"],
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=curriculum.init_worker,
+            initargs=(str(self.root),),
+        )
+        try:
+            with using_correction_scoring(), using_cycle_guard():
+                games = [g["game"] for g in pool.map(curriculum.game_job, jobs)]
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+        self.check_guards(before, profile, tools)
+        report = {"source": str(self.source_path), **curriculum.full_run_summary(games)}
+        atomic_json(out / "summary.json", report)
+        return report
+
+    def final(self, checkpoint: Path) -> dict[str, Any]:
+        """Sealed final-test panel for one owner-named checkpoint; never used for training."""
+        if not self.plan["final_worlds"]:
+            raise ValueError("This plan declares no final-test panel")
+        before, profile, tools = self.guards()
+        target = self.out / f"final-{checkpoint.stem}.json"
+        if target.exists():
+            raise ValueError("This checkpoint already has a sealed final-test result")
+        pool = self.pool()
+        try:
+            report = self.panel(pool, checkpoint, self.plan["final_worlds"], "final")
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+        self.check_guards(before, profile, tools)
+        report["promotion_allowed"] = False
+        atomic_json(target, report)
+        return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("train", "baseline", "final"))
+    parser.add_argument("plan", choices=sorted(PLANS))
+    parser.add_argument("--checkpoint", type=Path)
+    args = parser.parse_args()
+    trainer = Trainer(Path.cwd(), args.plan)
+    if args.command == "train":
+        result = trainer.train()
+        print(json.dumps({"rounds": len(result["rounds"]), "area": trainer.plan["area"]}))
+    elif args.command == "baseline":
+        print(json.dumps({k: v for k, v in trainer.baseline().items() if k != "games_detail"}))
+    else:
+        if args.checkpoint is None:
+            raise SystemExit("Name the checkpoint for the sealed final-test panel")
+        result = trainer.final(args.checkpoint)
+        print(json.dumps({k: v for k, v in result.items() if k != "games_detail"}))
+
+
+if __name__ == "__main__":
+    main()

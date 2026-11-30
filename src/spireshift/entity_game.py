@@ -1,0 +1,311 @@
+"""Native episodes for the entity player: full runs and practice fights.
+
+Full runs start from ordinary normal starts and run to the game's ending or a
+declared cap. Practice fights reach an elite or boss start from a verified
+training game by exact replay with the frozen source model (the same check of
+the public input at the start as the fight curriculum), then the entity player
+owns every choice until the fight ends. Replayed prefix choices are never
+experience.
+
+Each episode records, per native decision, the guarded public menus the player
+scored (compressed), its choices, behavior log-probability and value, and
+public progress facts. It also times the native step, the public projection,
+the model and the rest, so throughput limits are measured, not guessed.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import time
+from contextlib import ExitStack
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from spireshift.core.manifest import manifest_identifier
+from spireshift.entity_model import EntityPolicy, ModelConfig
+from spireshift.entity_policy import Core, EntityAnswer, Player, Step, pack
+from spireshift.native_cycle_guard_v2 import CycleGuard, using_cycle_guard
+from spireshift.native_win4_plan import AnswerPolicy
+
+SCHEMA = "entity-native-episode-v1"
+RUN_WALL_SECONDS = 3600
+FIGHT_WALL_SECONDS = 300
+WORKER: dict[str, Any] = {}
+
+
+def init_worker(root: str) -> None:
+    """Load frozen inputs once per process and bind the same contracts as the parent."""
+    from spireshift.native_combat_intent_model import using_intent_encoder
+    from spireshift.native_normalization_inputs_v2 import context, load
+    from spireshift.native_normalized_actor_v1 import using_correction_scoring
+
+    torch.set_num_threads(1)
+    path = Path(root)
+    cfg = load(path)
+    base = context(path, cfg)
+    stack = ExitStack()
+    for manager in (using_correction_scoring(), using_cycle_guard(), using_intent_encoder()):
+        stack.enter_context(manager)
+    WORKER.update(stack=stack, root=path, ctx={**base, "config": {"plan": cfg["game_limits"]}})
+    WORKER.setdefault("players", {})
+    WORKER.setdefault("sources", {})
+
+
+def load_player(path: str, greedy: bool) -> Player:
+    players: dict[tuple[str, bool], Player] = WORKER["players"]
+    key = (path, greedy)
+    if key not in players:
+        players.clear()  # one live weight file per process at a time
+        saved = torch.load(path, map_location="cpu", weights_only=False)
+        module = EntityPolicy(ModelConfig(**saved["config"]))
+        module.load_state_dict(saved["weights"])
+        players[key] = Player(module, greedy)
+        if players[key].model_id != saved["model_id"]:
+            raise ValueError("Saved entity weights differ from their recorded identity")
+    return players[key]
+
+
+def load_source(path: str) -> Any:
+    from spireshift.native_normalized_actor_v1 import load as load_state
+
+    sources: dict[str, Any] = WORKER["sources"]
+    if path not in sources:
+        sources[path] = load_state(Path(path))[0].model
+    return sources[path]
+
+
+class Switch:
+    """Frozen source replay up to the start row, then the entity player."""
+
+    def __init__(self, source: AnswerPolicy | None, start: dict[str, Any] | None, entity: Any):
+        self.source, self.start = source, start
+        self.entity_factory = entity
+        self.player: EntityAnswer | None = None if source is not None else entity(None)
+        self.rows = 0
+
+    @property
+    def active(self) -> EntityAnswer | AnswerPolicy:
+        if self.player is not None:
+            return self.player
+        assert self.source is not None
+        return self.source
+
+    def choose(self, frame: dict[str, Any]) -> dict[str, Any]:
+        if self.player is None:
+            assert self.source is not None and self.start is not None
+            if self.rows == self.start["index"]:
+                if self.source.planning or self.source.core.pending is not None:
+                    raise ValueError("A fight start cannot fall inside an unfinished answer")
+                if manifest_identifier(frame["public_input"]) != self.start["public_input_id"]:
+                    raise ValueError("The replayed prefix differs from the source game")
+                navigation = self.source.core.chooser.navigation
+                guard = copy.deepcopy(navigation) if isinstance(navigation, CycleGuard) else None
+                self.player = self.entity_factory(guard)
+        self.rows += 1
+        return self.active.choose(frame)
+
+    def acknowledge(self, receipt: dict[str, Any]) -> None:
+        self.active.acknowledge(receipt)
+
+
+def episode(job: dict[str, Any]) -> dict[str, Any]:
+    """Play one declared episode in this worker; failures are returned, never retried."""
+    from spireshift.native_fight_curriculum_v1 import enemy_hp
+    from spireshift.native_lookahead_diagnostic_v1 import HEAD_POLICY, STARTUP, fight_step
+    from spireshift.native_qualified_learning_worker_v1 import LearningWorker
+    from spireshift.native_systematic_selectors_v2 import SelectorBridge
+
+    ctx, root = WORKER["ctx"], WORKER["root"]
+    began = time.monotonic()
+    seed, stream, kind = job["seed"], job["stream"], job["kind"]
+    target = Path(job["out"]) / "probes" / job["tag"]
+    timing = {"native": 0.0, "project": 0.0, "model": 0.0, "commit": 0.0}
+    try:
+        player = load_player(job["model_path"], job.get("greedy", False))
+
+        def entity(guard: CycleGuard | None) -> EntityAnswer:
+            return EntityAnswer(Core(player, stream, guard))
+
+        if kind == "fight":
+            game = {"kind": "natural_training", "save_path": None, "seed": seed}
+            source = HEAD_POLICY(ctx, game, "own_policy", load_source(job["source_path"]))
+            policy = Switch(AnswerPolicy(source.core), job["start"], entity)
+        elif kind == "run":
+            policy = Switch(None, None, entity)
+        else:
+            raise ValueError("Declare a full run or a practice fight")
+        target.mkdir(parents=True)
+        limits = ctx["config"]["plan"]
+        with STARTUP:
+            native = LearningWorker(ctx, target / "worker")
+            converter = SelectorBridge(
+                root,
+                [ctx["node"], str(root / "scripts/engine-shared-input-v16.mjs")],
+                target / "converter.log",
+            )
+        wall = FIGHT_WALL_SECONDS if kind == "fight" else RUN_WALL_SECONDS
+        boundary = time.monotonic() + wall
+        result: dict[str, Any] = {"status": None, "won": False}
+        fights: list[dict[str, Any]] = []
+        inside, here, fight = False, None, None
+        final_public: dict[str, Any] | None = None
+        try:
+            t = time.monotonic()
+            current = native.request("mount", seed=seed, timeout=25)
+            timing["native"] += time.monotonic() - t
+            while True:
+                t = time.monotonic()
+                frame = converter.project(current["snapshot"], current["reads"], None, boundary)
+                timing["project"] += time.monotonic() - t
+                public = frame["public_input"]
+                owned = policy.player is not None
+                if frame["terminal"]:
+                    victory = (frame.get("ending") or {}).get("victory")
+                    if type(victory) is not bool:
+                        raise ValueError("Missing native ending evidence")
+                    if kind == "run":
+                        ending = native.request("ending", timeout=15)
+                        if ending.get("native_ending_evidence_agrees") is not True:
+                            raise ValueError("Native ending proof disagrees")
+                    result.update(status="victory" if victory else "died", won=victory)
+                    if fight is not None:
+                        fight["won"] = False
+                    break
+                now, here = fight_step(public, inside, here)
+                if now and not inside and owned:
+                    context = public["context"]["interaction"]["content"]["context"]
+                    fight = {
+                        "type": context.get("encounter_type"),
+                        "enemies": sorted({e["definition_id"] for e in context["enemies"]}),
+                        "floor": public["context"]["persistent"]["run"]["floor"],
+                        "hp_start": public["context"]["persistent"]["player"]["hp"],
+                        "enemy_hp_start": enemy_hp(public),
+                        "enemy_hp_left": enemy_hp(public),
+                        "won": None,
+                    }
+                    fights.append(fight)
+                if fight is not None and fight["won"] is None:
+                    if now and public["context"]["interaction"]["kind"] == "combat_turn":
+                        fight["enemy_hp_left"] = enemy_hp(public)
+                    if not now and inside:
+                        player_now = public["context"]["persistent"]["player"]
+                        fight.update(won=True, hp_end=player_now["hp"], max_hp=player_now["max_hp"])
+                        if kind == "fight":
+                            final_public = public
+                            result.update(status="fight_won", won=True)
+                            inside = now
+                            break
+                inside = now
+                decisions = len(policy.player.steps) if policy.player is not None else 0
+                rounds = (
+                    public["context"]["interaction"]["content"].get("context", {}).get("round", 0)
+                )
+                if (
+                    time.monotonic() > boundary
+                    or decisions >= job.get("maximum_decisions", limits["maximum_decisions"])
+                    or (now and rounds > limits["maximum_rounds_per_fight"])
+                ):
+                    final_public = public
+                    result.update(status="capped", final_in_fight=now)
+                    break
+                t = time.monotonic()
+                choice = policy.choose(frame)
+                timing["model"] += time.monotonic() - t
+                if policy.player is not None:
+                    policy.player.facts.setdefault("in_fight", now)
+                binding = frame["actions"][choice["action_index"]]
+                t = time.monotonic()
+                successor = native.request(
+                    "step",
+                    snapshot_id=current["snapshot"]["snapshot_id"],
+                    action_index=binding["raw_index"],
+                    timeout=20,
+                )
+                timing["native"] += time.monotonic() - t
+                receipt = {
+                    "binding_id": frame["binding_id"],
+                    "delivery": "delivered",
+                    "delivery_domain": successor["delivery_domain"],
+                    "bound_action_id": binding["bound_action_id"],
+                    "runtime_instance_id": frame["observation"]["runtime_instance_id"],
+                    "before_snapshot_id": frame["observation"]["snapshot_id"],
+                    "successor_snapshot_id": successor["snapshot"]["snapshot_id"],
+                }
+                t = time.monotonic()
+                policy.acknowledge(receipt)
+                converter.commit(choice, receipt, boundary)
+                timing["commit"] += time.monotonic() - t
+                current = successor
+            result["native_cpu_seconds"] = current["usage"]["native_cpu_seconds"]
+            shutdown = native.close()
+            converter.close()
+            if shutdown.get("clean_exit") is not True or shutdown.get("runtime_errors"):
+                raise ValueError("A native worker did not shut down cleanly; preserve it")
+        finally:
+            converter.stop()
+            native.stop()
+        answer = policy.player
+        if answer is None:
+            raise ValueError("The episode ended before the entity player's start")
+        if answer.unfinished and result["status"] != "capped":
+            raise ValueError("An episode ended inside an unfinished answer")
+        shutil.rmtree(target)  # determined by its declaration; failures stay on disk
+        steps = answer.steps
+        return {
+            "schema_version": SCHEMA,
+            "tag": job["tag"],
+            "kind": kind,
+            "seed": seed,
+            "stream": stream,
+            "model_id": player.model_id,
+            "start": None if kind == "run" else start_key(job["start"]),
+            **result,
+            "fights": fights,
+            "decisions": len(steps),
+            "steps": [serialize(s) for s in steps] if job.get("record", True) else [],
+            "final_public": None if final_public is None else pack(final_public),
+            "maximum_floor": max([s.facts["floor"] for s in steps], default=None),
+            "completed_acts": completed_acts(fights),
+            "seconds": time.monotonic() - began,
+            "timing": timing,
+            "prefix_decisions": policy.rows - sum(len(s.factors) for s in steps),
+        }
+    except Exception as error:  # noqa: BLE001 - one stuck episode must not end the run
+        failure = {
+            "schema_version": SCHEMA,
+            "tag": job["tag"],
+            "kind": kind,
+            "seed": seed,
+            "stream": stream,
+            "status": "failed",
+            "won": False,
+            "error": f"{type(error).__name__}: {error}",
+            "steps": [],
+            "seconds": time.monotonic() - began,
+            "timing": timing,
+        }
+        if target.is_dir():
+            (target / "failure.json").write_text(json.dumps(failure, indent=1) + "\n")
+        return failure
+
+
+def start_key(start: dict[str, Any]) -> str:
+    return f"{start['seed']}#{start['index']}"
+
+
+def serialize(step: Step) -> dict[str, Any]:
+    # Guarded menus stay as compressed public inputs; the learner re-encodes them exactly.
+    return {
+        "factors": [(blob, action) for blob, action in step.factors],
+        "log_probability": step.log_probability,
+        "value": step.value,
+        "facts": step.facts,
+    }
+
+
+def completed_acts(fights: list[dict[str, Any]]) -> int:
+    return sum(1 for f in fights if f["type"] == "boss" and f["won"])
