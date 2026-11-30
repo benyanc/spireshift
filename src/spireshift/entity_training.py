@@ -73,6 +73,7 @@ PLANS: dict[str, dict[str, Any]] = {
         "ppo": {"minibatch_steps": 64},
         "plateau_rounds": 1000,
         "keep_every": 1,
+        "keep_ema_every": 1,
     },
     # Main from-scratch run. Open-ended: stop it any time; every round is resumable.
     "main": {
@@ -91,7 +92,8 @@ PLANS: dict[str, dict[str, Any]] = {
         "model": {},
         "ppo": {},
         "plateau_rounds": 30,
-        "keep_every": 25,
+        "keep_every": 100,
+        "keep_ema_every": 50,
     },
 }
 
@@ -401,6 +403,7 @@ class Trainer:
                     development = self.panel(pool, path, self.plan["development_worlds"], "dev")
                     development["round"] = r
                     progress["development"].append(development)
+                    self.prune_ema(progress)
                     atomic_json(progress_path, progress)
                     print(json.dumps({"development": development}), flush=True)
         finally:
@@ -504,6 +507,21 @@ class Trainer:
             path = self.out / "weights" / f"play-r{old:04d}.pt"
             if path.exists():
                 path.unlink()
+
+    def prune_ema(self, progress: dict[str, Any]) -> None:
+        """Keep development EMA weights every ``keep_ema_every`` rounds, the best and the latest."""
+        panels = progress["development"]
+        best = max(
+            panels, key=lambda d: (d["wins"], d["act2_clears"], d["act1_clears"], d["mean_floor"])
+        )
+        keep = {best["round"], panels[-1]["round"]}
+        for d in panels:
+            path = self.out / "weights" / f"ema-r{d['round']:04d}.pt"
+            if d["round"] in keep or d["round"] % self.plan["keep_ema_every"] == 0:
+                continue
+            if path.exists():
+                path.unlink()
+        progress["best_development_round"] = best["round"]
 
     def baseline(self) -> dict[str, Any]:
         """The frozen round-64 player on the development panel, for a paired comparison."""
