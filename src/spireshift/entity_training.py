@@ -42,7 +42,7 @@ import torch
 from spireshift.entity_encoder import ENCODER_ID
 from spireshift.entity_game import start_key
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
-from spireshift.entity_ppo import REWARD_ID, Settings, fit, prepare, value_function
+from spireshift.entity_ppo import Settings, fit, prepare, reward_id, value_function
 
 SCHEMA = "entity-learning-v1"
 SOURCE_STARTS = "artifacts/native-fight-curriculum/panel-v2-p3/p3-train-starts.json"
@@ -109,6 +109,15 @@ PLANS["main-v2"] = {
         "minimum_win_rate": 0.05,
         "maximum_win_rate": 0.90,
     },
+}
+# Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
+# credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
+# earlier deck choices. New training worlds; same dev and sealed final panels.
+PLANS["main-v3"] = {
+    **PLANS["main-v2"],
+    "area": "artifacts/entity-learning/main-v3",
+    "train_prefix": "SP1RESH1FTA8EW",
+    "ppo": {"lam": 0.98, "hp_reward": "fight_end"},
 }
 
 
@@ -390,7 +399,7 @@ class Trainer:
                 "plan": self.name,
                 "started": now(),
                 "encoder_id": ENCODER_ID,
-                "reward_id": REWARD_ID,
+                "reward_id": reward_id(self.settings),
                 "model_config": self.config.as_dict(),
                 "parameters": model.parameter_count(),
                 "settings": self.settings.__dict__,

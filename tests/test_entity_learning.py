@@ -321,3 +321,21 @@ def test_deck_numbers_read_public_state_only() -> None:
     run = {"fights": [fight], "rest_sites": tally}
     summary = deck_summary([run])
     assert summary["smith_rate"] == 0.5 and summary["boss_deck_upgraded"] == 1
+
+
+def test_fight_end_hp_reward_pays_hp_only_when_fights_end() -> None:
+    def fact(hp: int, fight: bool, floor: int = 5) -> dict[str, Any]:
+        return {"hp": hp, "max_hp": 100, "floor": floor, "in_fight": fight, "encounter": "elite"}
+
+    # Rest at a campfire (+30 HP), then a won elite (60 -> 40), then the next room.
+    facts = [fact(30, False), fact(60, True), fact(50, True), fact(40, False, 6)]
+    episode = {"status": "capped", "steps": [{"facts": f} for f in facts]}
+    after = {**fact(40, False, 6)}
+    old = episode_rewards(episode, after)
+    new = episode_rewards(episode, after, "fight_end")
+    assert math.isclose(old[0], 0.1 * 0.3)  # v1 pays the rest at once
+    assert new[0] == 0.0 and new[1] == 0.0  # v2 does not
+    assert math.isclose(new[2], 0.01 + 0.03 + 0.1 * (0.4 - 0.6))
+    # A death inside a fight loses the HP the fight started with.
+    died = {"status": "died", "steps": [{"facts": f} for f in facts[:3]]}
+    assert math.isclose(episode_rewards(died, None, "fight_end")[-1], -0.1 * 0.6)

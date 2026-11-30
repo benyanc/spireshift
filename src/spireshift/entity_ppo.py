@@ -51,6 +51,12 @@ class Settings:
     target_kl: float = 0.03
     weight_decay: float = 0.01
     ema_decay: float = 0.995
+    # "potential": HP shaping every step (v1); "fight_end": HP change counted when a fight ends.
+    hp_reward: str = "potential"
+
+
+def reward_id(settings: Settings) -> str:
+    return REWARD_ID if settings.hp_reward == "potential" else "entity-progress-reward-v2"
 
 
 @dataclass
@@ -70,21 +76,44 @@ def potential(facts: dict[str, Any] | None) -> float:
     return float(HP_POTENTIAL * facts["hp"] / max(1, facts["max_hp"]))
 
 
-def episode_rewards(episode: dict[str, Any], next_facts: dict[str, Any] | None) -> list[float]:
-    """Declared per-decision rewards; ``next_facts`` describes the state after the last step."""
+def episode_rewards(
+    episode: dict[str, Any], next_facts: dict[str, Any] | None, hp_reward: str = "potential"
+) -> list[float]:
+    """Declared per-decision rewards; ``next_facts`` describes the state after the last step.
+
+    With ``hp_reward="fight_end"`` HP counts only when a fight ends (HP kept from the
+    fight's start, or all of it lost on a death in the fight), so healing outside a
+    fight is never paid at once; its worth must come through the learned value.
+    """
+    if hp_reward not in {"potential", "fight_end"}:
+        raise ValueError("Declare a known HP reward")
     facts = [s["facts"] for s in episode["steps"]]
     terminal = episode["status"] in {"died", "victory"}
     rewards = []
+    fight_start: float | None = None
     for t, here in enumerate(facts):
         after = facts[t + 1] if t + 1 < len(facts) else (None if terminal else next_facts)
+        if here.get("in_fight") and fight_start is None:
+            fight_start = here["hp"] / max(1, here["max_hp"])
         reward = 0.0
+        ends_fight = False
         if after is not None:
             reward += FLOOR_REWARD * max(0, after["floor"] - here["floor"])
             if here.get("in_fight") and not after.get("in_fight"):
                 reward += FIGHT_REWARD.get(str(here.get("encounter")), 0.0)
+                ends_fight = True
         elif episode["status"] == "victory":
             reward += VICTORY_REWARD
-        rewards.append(reward + potential(after) - potential(here))
+        if hp_reward == "potential":
+            reward += potential(after) - potential(here)
+        else:
+            died_here = after is None and episode["status"] == "died"
+            if fight_start is not None and (ends_fight or (died_here and here.get("in_fight"))):
+                kept = 0.0 if died_here else after["hp"] / max(1, after["max_hp"])  # type: ignore[index]
+                reward += HP_POTENTIAL * (kept - fight_start)
+            if not here.get("in_fight") or ends_fight:
+                fight_start = None
+        rewards.append(reward)
     return rewards
 
 
@@ -161,7 +190,7 @@ def prepare(
         per_episode.append((steps, episode, next_facts, i))
     bootstrap = dict(zip(final_index, value_of(finals) if finals else [], strict=True))
     for steps, episode, next_facts, index in per_episode:
-        rewards = episode_rewards(episode, next_facts)
+        rewards = episode_rewards(episode, next_facts, settings.hp_reward)
         auxiliary = auxiliary_targets(episode, next_facts)
         values = [s.behavior_value for s in steps]
         last = bootstrap.get(index, 0.0) if episode["status"] in {"fight_won", "capped"} else 0.0
