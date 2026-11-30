@@ -4,8 +4,13 @@
 #   scripts/run-entity-learning-v1.sh baseline main   # frozen old player on the 128-world dev panel
 #   scripts/run-entity-learning-v1.sh train main      # long run; rerun the same command to resume
 #   scripts/run-entity-learning-v1.sh final main --checkpoint PATH   # sealed final test, once
-# Needs PyTorch: uv sync --extra entity. Close STS2 first.
+# Needs PyTorch in the project environment: uv pip install torch==2.15.0
+# (kept out of pyproject.toml and uv.lock, which frozen recipes fingerprint). Close STS2 first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
+if ! uv run --no-sync python -c "import torch" 2>/dev/null; then
+  echo "PyTorch is missing. Run: uv pip install torch==2.15.0" >&2
+  exit 1
+fi
 exec uv run --no-sync python -B -m spireshift.entity_training "$@"
