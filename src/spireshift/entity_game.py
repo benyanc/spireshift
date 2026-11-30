@@ -124,6 +124,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
     seed, stream, kind = job["seed"], job["stream"], job["kind"]
     target = Path(job["out"]) / "probes" / job["tag"]
     timing = {"native": 0.0, "project": 0.0, "model": 0.0, "commit": 0.0}
+    created = False
     try:
         player = load_player(job["model_path"], job.get("greedy", False))
 
@@ -139,6 +140,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         else:
             raise ValueError("Declare a full run or a practice fight")
         target.mkdir(parents=True)
+        created = True
         limits = ctx["config"]["plan"]
         with STARTUP:
             native = LearningWorker(ctx, target / "worker")
@@ -151,6 +153,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         boundary = time.monotonic() + wall
         result: dict[str, Any] = {"status": None, "won": False}
         fights: list[dict[str, Any]] = []
+        rest_sites: dict[str, int] = {}
         inside, here, fight = False, None, None
         final_public: dict[str, Any] | None = None
         try:
@@ -186,6 +189,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                         "enemy_hp_start": enemy_hp(public),
                         "enemy_hp_left": enemy_hp(public),
                         "won": None,
+                        **deck_facts(public),
                     }
                     fights.append(fight)
                 if fight is not None and fight["won"] is None:
@@ -217,6 +221,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 timing["model"] += time.monotonic() - t
                 if policy.player is not None:
                     policy.player.facts.setdefault("in_fight", now)
+                    if public["context"]["interaction"]["kind"] == "rest_site":
+                        count_rest(rest_sites, public, choice["action_index"])
                 binding = frame["actions"][choice["action_index"]]
                 t = time.monotonic()
                 successor = native.request(
@@ -265,6 +271,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "start": None if kind == "run" else start_key(job["start"]),
             **result,
             "fights": fights,
+            "rest_sites": rest_sites,
             "decisions": len(steps),
             "steps": [serialize(s) for s in steps] if job.get("record", True) else [],
             "final_public": None if final_public is None else pack(final_public),
@@ -288,9 +295,42 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "seconds": time.monotonic() - began,
             "timing": timing,
         }
-        if target.is_dir():
+        if created:  # never write into a folder this episode did not create
             (target / "failure.json").write_text(json.dumps(failure, indent=1) + "\n")
         return failure
+
+
+def deck_facts(public: dict[str, Any]) -> dict[str, Any]:
+    """Public deck, relic and potion counts when a fight begins (for reports only)."""
+    player = public["context"]["persistent"]["player"]
+    reads = public["context"].get("reads", [])
+    deck = next((r["content"] for r in reads if r.get("kind") == "run_deck"), None)
+    out: dict[str, Any] = {
+        "max_hp_start": player["max_hp"],
+        "relics": len(player.get("relics", [])),
+        "potions": len(player.get("potions", [])),
+    }
+    if deck is not None:
+        cards = deck.get("cards", [])
+        out.update(
+            deck_size=len(cards),
+            upgraded=sum(bool(c.get("is_upgraded")) for c in cards),
+            basic=sum(c.get("rarity") == "Basic" for c in cards),
+            curses=sum(c.get("type") in {"Curse", "Status"} for c in cards),
+        )
+    return out
+
+
+def count_rest(tally: dict[str, int], public: dict[str, Any], index: int) -> None:
+    """Count the player's own rest-site choices (for reports only)."""
+    labels = [c.get("label") for c in public["candidates"]]
+    chosen = labels[index] if 0 <= index < len(labels) else None
+    if "Smith" in labels:
+        tally["smith_offered"] = tally.get("smith_offered", 0) + 1
+        if chosen == "Smith":
+            tally["smith"] = tally.get("smith", 0) + 1
+        elif chosen == "Rest":
+            tally["rest_over_smith"] = tally.get("rest_over_smith", 0) + 1
 
 
 def start_key(start: dict[str, Any]) -> str:

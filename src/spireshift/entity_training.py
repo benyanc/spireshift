@@ -40,6 +40,7 @@ from typing import Any
 import torch
 
 from spireshift.entity_encoder import ENCODER_ID
+from spireshift.entity_game import start_key
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
 from spireshift.entity_ppo import REWARD_ID, Settings, fit, prepare, value_function
 
@@ -94,6 +95,19 @@ PLANS: dict[str, dict[str, Any]] = {
         "plateau_rounds": 30,
         "keep_every": 100,
         "keep_ema_every": 50,
+    },
+}
+# Fresh from-scratch run: same model, credit, dev and sealed final panels as main, new
+# training worlds, and boss practice only from starts that are neither hopeless nor trivial.
+PLANS["main-v2"] = {
+    **PLANS["main"],
+    "area": "artifacts/entity-learning/main-v2",
+    "train_prefix": "SP1RESH1FTA8EV",
+    "boss_start_filter": {
+        "report": "artifacts/native-fight-curriculum/boss-v1/report.json",
+        "player": "3",
+        "minimum_win_rate": 0.05,
+        "maximum_win_rate": 0.90,
     },
 }
 
@@ -177,6 +191,35 @@ def run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
         "bosses_reached": sum(any(f["type"] == "boss" for f in r["fights"]) for r in finished),
         "mean_floor": round(statistics.fmean(floors), 3) if floors else None,
         "decisions": sum(r.get("decisions", 0) for r in results),
+        "deck": deck_summary(finished),
+    }
+
+
+def mean_of(values: list[float]) -> float | None:
+    return round(statistics.fmean(values), 2) if values else None
+
+
+def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Deck building, read from public state: rest-site use and the deck at the first boss."""
+    rest = [r.get("rest_sites") or {} for r in runs]
+    offered = sum(x.get("smith_offered", 0) for x in rest)
+    arrivals = [
+        next(f for f in r["fights"] if f["type"] == "boss")
+        for r in runs
+        if any(f["type"] == "boss" for f in r["fights"])
+    ]
+    arrivals = [f for f in arrivals if "deck_size" in f]
+    return {
+        "smith_offered": offered,
+        "smith_chosen": sum(x.get("smith", 0) for x in rest),
+        "rest_chosen_when_smith_offered": sum(x.get("rest_over_smith", 0) for x in rest),
+        "smith_rate": round(sum(x.get("smith", 0) for x in rest) / offered, 3) if offered else None,
+        "boss_arrivals": len(arrivals),
+        "boss_hp_fraction": mean_of([f["hp_start"] / max(1, f["max_hp_start"]) for f in arrivals]),
+        "boss_deck_size": mean_of([f["deck_size"] for f in arrivals]),
+        "boss_deck_upgraded": mean_of([f["upgraded"] for f in arrivals]),
+        "boss_deck_starter_cards": mean_of([f["basic"] for f in arrivals]),
+        "boss_relics": mean_of([f["relics"] for f in arrivals]),
     }
 
 
@@ -218,6 +261,43 @@ def check_failures(results: list[dict[str, Any]], what: str) -> list[dict[str, A
     return failed
 
 
+def filter_starts(
+    found: list[dict[str, Any]], measured: dict[str, Any], rule: dict[str, Any]
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Drop boss starts whose measured practice win rate is outside the declared band.
+
+    Measured outcomes only choose which starts are practiced; no game choice changes.
+    Unmeasured boss starts and every elite start stay.
+    """
+    tally: dict[str, list[int]] = {}
+    for entry in measured["players"][rule["player"]]["rounds"]:
+        for start in entry["starts"]:
+            won_total = tally.setdefault(start["start"], [0, 0])
+            won_total[0] += start["won"]
+            won_total[1] += start["attempts"] - start["failed"]
+    kept, dropped = [], {"hopeless": 0, "trivial": 0}
+    for start in found:
+        counts = tally.get(start_key(start))
+        if start["type"] == "boss" and counts and counts[1]:
+            rate = counts[0] / counts[1]
+            if rate < rule["minimum_win_rate"]:
+                dropped["hopeless"] += 1
+                continue
+            if rate > rule["maximum_win_rate"]:
+                dropped["trivial"] += 1
+                continue
+        kept.append(start)
+    bosses = [s for s in kept if s["type"] == "boss"]
+    record = {
+        **rule,
+        "report_id": measured["report_id"],
+        "boss_starts_kept": len(bosses),
+        "boss_starts_measured_kept": sum(start_key(s) in tally for s in bosses),
+        "boss_starts_dropped": dropped,
+    }
+    return kept, record
+
+
 class Trainer:
     def __init__(self, root: Path, name: str) -> None:
         self.root, self.name = root, name
@@ -225,6 +305,7 @@ class Trainer:
         self.out = root / self.plan["area"]
         self.settings = Settings(**self.plan["ppo"])
         self.config = ModelConfig(**self.plan["model"])
+        self.start_filter: dict[str, Any] | None = None
 
     def guards(self) -> tuple[Any, Any, Any]:
         from spireshift.engine_native import _running_games, _shared_snapshot
@@ -256,8 +337,13 @@ class Trainer:
         recorded = report["players"][str(SOURCE_PLAYER)]["source_state_id"]
         if load_state(self.source_path)[1] != recorded:
             raise ValueError("The fight starts came from a different source state")
-        found = json.loads((self.root / SOURCE_STARTS).read_text())
-        return [dict(s) for s in found]
+        found = [dict(s) for s in json.loads((self.root / SOURCE_STARTS).read_text())]
+        rule = self.plan.get("boss_start_filter")
+        if rule is None:
+            return found
+        measured = identified(self.root / rule["report"])
+        kept, self.start_filter = filter_starts(found, measured, rule)
+        return kept
 
     def pool(self) -> ProcessPoolExecutor:
         from spireshift.entity_game import init_worker
@@ -292,6 +378,8 @@ class Trainer:
             if saved["round"] != len(progress["rounds"]):
                 raise ValueError("Trainer state and progress record disagree")
             progress.setdefault("resumes", []).append(now())
+            if progress.get("boss_start_filter") != self.start_filter:
+                raise ValueError("The practice-start filter differs from this run's record")
         else:
             model = new_model(self.config, seed=20261130)
             ema = new_model(self.config, seed=20261130)
@@ -313,6 +401,7 @@ class Trainer:
                     "best_round": 0,
                     "changes": [],
                 },
+                "boss_start_filter": self.start_filter,
                 "next_world": 1,
                 "interrupted_rounds": [],
                 "rounds": [],
@@ -347,7 +436,13 @@ class Trainer:
                 progress["next_world"] = first + count
                 progress["round_in_progress"] = {"round": r, "worlds": [first, first + count - 1]}
                 atomic_json(progress_path, progress)
-                rng = random.Random(f"entity-{self.name}-round-{r}")
+                # A round retried after an interruption gets its own label, so no stream,
+                # sample or probe folder of the interrupted try is ever played again.
+                retry = 1 + sum(x["round"] == r for x in progress["interrupted_rounds"])
+                label = f"r{r:04d}" if retry == 1 else f"r{r:04d}t{retry}"
+                progress["round_in_progress"]["label"] = label
+                atomic_json(progress_path, progress)
+                rng = random.Random(f"entity-{self.name}-round-{label}")
                 jobs: list[dict[str, Any]] = []
                 kinds: list[str] = []
                 for i, seed in enumerate(train_worlds):
@@ -355,8 +450,8 @@ class Trainer:
                         {
                             "kind": "run",
                             "seed": seed,
-                            "stream": f"{seed}|entity-r{r:04d}",
-                            "tag": f"r{r:04d}-run-{i:03d}",
+                            "stream": f"{seed}|entity-{label}",
+                            "tag": f"{label}-run-{i:03d}",
                             "model_path": str(play_path),
                             "out": str(self.out),
                             "maximum_decisions": self.plan["run_maximum_decisions"],
@@ -373,13 +468,16 @@ class Trainer:
                                     "seed": s["seed"],
                                     "start": s,
                                     "source_path": str(self.source_path),
-                                    "stream": f"{s['seed']}#{s['index']}|entity-r{r:04d}-a{a:02d}",
-                                    "tag": f"r{r:04d}-{kind}-{s['seed'][-4:]}-{s['index']}-{a:02d}",
+                                    "stream": f"{s['seed']}#{s['index']}|entity-{label}-a{a:02d}",
+                                    "tag": f"{label}-{kind}-{s['seed'][-4:]}-{s['index']}-{a:02d}",
                                     "model_path": str(play_path),
                                     "out": str(self.out),
                                 }
                             )
                             kinds.append(kind)
+                taken = [j["tag"] for j in jobs if (self.out / "probes" / j["tag"]).exists()]
+                if taken:
+                    raise ValueError(f"Probe folders already exist, refusing to reuse: {taken[:3]}")
                 results = list(pool.map(episode, jobs))
                 failed = check_failures(results, f"round {r}")
                 if any(x["status"] != "failed" and x["model_id"] != play_id for x in results):

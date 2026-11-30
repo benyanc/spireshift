@@ -2,7 +2,8 @@
 # Entity transformer player trained from scratch with PPO (see src/spireshift/entity_training.py).
 #   scripts/run-entity-learning-v1.sh train control   # short pipeline check (~10-20 min)
 #   scripts/run-entity-learning-v1.sh baseline main   # frozen old player on the 128-world dev panel
-#   scripts/run-entity-learning-v1.sh train main      # long run; rerun the same command to resume
+#   scripts/run-entity-learning-v1.sh train main      # first long run (stopped after round 5)
+#   scripts/run-entity-learning-v1.sh train main-v2   # fresh long run, winnable boss practice; rerun to resume
 #   scripts/run-entity-learning-v1.sh final main --checkpoint PATH   # sealed final test, once
 # Needs PyTorch in the project environment: uv pip install torch==2.15.0
 # (kept out of pyproject.toml and uv.lock, which frozen recipes fingerprint). Close STS2 first.

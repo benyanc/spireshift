@@ -275,3 +275,49 @@ def test_ppo_reproduces_behavior_probabilities_then_learns() -> None:
     work = fit(model, ema, optimizer, steps, settings, device, seed=1)
     assert work["updates"] > 0 and math.isfinite(work["mean_policy_loss"])
     assert model_identity(model) != before
+
+
+def test_practice_filter_keeps_winnable_and_unmeasured_boss_starts() -> None:
+    from spireshift.entity_training import filter_starts
+
+    def start(seed: str, kind: str = "boss") -> dict[str, Any]:
+        return {"seed": seed, "index": 7, "type": kind}
+
+    found = [start("A"), start("B"), start("C"), start("D"), start("A", "elite")]
+    rounds = [
+        {"starts": [{"start": "A#7", "won": 0, "attempts": 64, "failed": 0}]},
+        {
+            "starts": [
+                {"start": "B#7", "won": 20, "attempts": 64, "failed": 0},
+                {"start": "C#7", "won": 63, "attempts": 64, "failed": 0},
+            ]
+        },
+    ]
+    measured = {"report_id": "r", "players": {"3": {"rounds": rounds}}}
+    rule = {"player": "3", "minimum_win_rate": 0.05, "maximum_win_rate": 0.9}
+    kept, record = filter_starts(found, measured, rule)
+    assert [(s["seed"], s["type"]) for s in kept] == [("B", "boss"), ("D", "boss"), ("A", "elite")]
+    assert record["boss_starts_dropped"] == {"hopeless": 1, "trivial": 1}
+    assert record["boss_starts_kept"] == 2 and record["boss_starts_measured_kept"] == 1
+
+
+def test_deck_numbers_read_public_state_only() -> None:
+    from spireshift.entity_game import count_rest, deck_facts
+    from spireshift.entity_training import deck_summary
+
+    public = combat(55, 40, 9)
+    deck = [{"rarity": "Basic", "is_upgraded": False, "type": "Attack"}] * 9
+    deck += [{"rarity": "Rare", "is_upgraded": True, "type": "Power"}]
+    public["context"]["reads"].append({"kind": "run_deck", "content": {"cards": deck}})
+    facts = deck_facts(public)
+    assert (facts["deck_size"], facts["upgraded"], facts["basic"]) == (10, 1, 9)
+    tally: dict[str, int] = {}
+    rest = {"candidates": [{"label": "Rest"}, {"label": "Smith"}]}
+    count_rest(tally, rest, 0)
+    count_rest(tally, rest, 1)
+    count_rest(tally, {"candidates": [{"label": "Proceed to map"}]}, 0)
+    assert tally == {"smith_offered": 2, "rest_over_smith": 1, "smith": 1}
+    fight = {"type": "boss", "hp_start": 55, **facts}
+    run = {"fights": [fight], "rest_sites": tally}
+    summary = deck_summary([run])
+    assert summary["smith_rate"] == 0.5 and summary["boss_deck_upgraded"] == 1
