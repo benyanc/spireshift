@@ -810,6 +810,53 @@ class Trainer:
         atomic_json(out / "summary.json", report)
         return report
 
+    def trace(self, checkpoint: Path, games: int) -> dict[str, Any]:
+        """Greedy diagnostic games with a per-choice trace (never experience, never a panel).
+
+        Plays ``games`` fresh trace worlds with the named weights, exactly as the
+        development panel plays (greedy, cycle guard on), and keeps every choice's
+        menu, input ids and withheld count, so a menu loop can be seen and explained.
+        """
+        from spireshift.entity_game import episode
+
+        before, profile, tools = self.guards()
+        target = self.out / f"trace-{checkpoint.stem}"
+        if target.exists():
+            raise ValueError("These weights already have a trace; preserved, not replayed")
+        target.mkdir(parents=True)
+        weights = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        jobs = [
+            {
+                "kind": "run",
+                "seed": seed,
+                "stream": f"{seed}|entity-trace",
+                "tag": f"trace-{checkpoint.stem}-{i:04d}",
+                "model_path": str(checkpoint),
+                "out": str(self.out),
+                "greedy": True,
+                "record": False,
+                "trace": True,
+                "maximum_decisions": self.plan["run_maximum_decisions"],
+            }
+            for i, seed in enumerate(worlds(TRACE_PREFIX, 1, games, 4), 1)
+        ]
+        pool = self.pool()
+        try:
+            results = list(pool.map(episode, jobs))
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+        self.check_guards(before, profile, tools)
+        for i, result in enumerate(results, 1):
+            atomic_json(target / f"game-{i:04d}.json", result)
+        report = {
+            "weights": str(checkpoint),
+            "model_id": weights["model_id"],
+            **run_summary(results),
+            "trace": trace_summary(results),
+        }
+        atomic_json(target / "summary.json", report)
+        return report
+
     def final(self, checkpoint: Path) -> dict[str, Any]:
         """Sealed final-test panel for one owner-named checkpoint; never used for training."""
         if not self.plan["final_worlds"]:
@@ -829,14 +876,55 @@ class Trainer:
         return report
 
 
+TRACE_PREFIX = "SP1RESH1FTA8EZ"  # diagnostic worlds: never trained on, not dev or final
+
+
+def trace_summary(games: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the traced games did at rest sites and selection menus, and what changed.
+
+    A rest-site menu that comes back on the same floor with a new public input id
+    is one the cycle guard cannot prove to be a round trip; the changed paths say why.
+    """
+    from collections import Counter
+
+    out: dict[str, Any] = {"games": len(games), "per_game": []}
+    changed: Counter[str] = Counter()
+    for game in games:
+        rows = [r for r in game.get("trace", []) if not r["in_fight"]]
+        rest = [r for r in rows if r["kind"] == "rest_site"]
+        chosen = [r["candidates"][r["action_index"]][1] for r in rest]
+        floors = Counter(r["floor"] for r in rest)
+        for r in rows:
+            for path in r.get("changed_since_last_visit", []):
+                changed[f"{r['kind']}: {path}"] += 1
+        out["per_game"].append(
+            {
+                "seed": game.get("seed"),
+                "status": game.get("status"),
+                "maximum_floor": game.get("maximum_floor"),
+                "decisions": game.get("decisions"),
+                "rest_site_menus": len(rest),
+                "rest_site_floors": len(floors),
+                "most_menus_on_one_rest_floor": max(floors.values(), default=0),
+                "distinct_rest_site_inputs": len({r["public_input_id"] for r in rest}),
+                "rest_site_menus_with_actions_withheld": sum(bool(r["withheld"]) for r in rest),
+                "rest_site_choices": dict(Counter(chosen)),
+                "error": game.get("error"),
+            }
+        )
+    out["changed_paths_on_return"] = dict(changed.most_common(40))
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("train", "baseline", "final"))
+    parser.add_argument("command", choices=("train", "baseline", "final", "trace"))
     parser.add_argument("plan", choices=sorted(PLANS))
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument(
         "--processes", type=int, help="game processes (speed only; results do not depend on it)"
     )
+    parser.add_argument("--games", type=int, default=16, help="trace: diagnostic games to play")
     args = parser.parse_args()
     trainer = Trainer(Path.cwd(), args.plan)
     if args.processes is not None:
@@ -848,6 +936,11 @@ def main() -> None:
         print(json.dumps({"rounds": len(result["rounds"]), "area": trainer.plan["area"]}))
     elif args.command == "baseline":
         print(json.dumps({k: v for k, v in trainer.baseline().items() if k != "games_detail"}))
+    elif args.command == "trace":
+        if args.checkpoint is None or not 1 <= args.games <= 64:
+            raise SystemExit("Name the weights to trace and between 1 and 64 games")
+        report = trainer.trace(args.checkpoint, args.games)
+        print(json.dumps({"deck": report["deck"], "trace": report["trace"]}, indent=1))
     else:
         if args.checkpoint is None:
             raise SystemExit("Name the checkpoint for the sealed final-test panel")

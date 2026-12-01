@@ -728,3 +728,47 @@ def test_rounds_without_overlap_still_play_the_latest_weights(
     progress = trainer.train()
     assert [r["play_model_id"] for r in progress["rounds"]] == starts
     assert not any(r["overlapped"] or "staleness" in r["fit"] for r in progress["rounds"])
+
+
+def test_trace_explains_menus_that_come_back_changed() -> None:
+    import base64
+
+    from spireshift.core.manifest import manifest_identifier
+    from spireshift.entity_game import Tracer, changed_paths
+    from spireshift.entity_training import trace_summary
+
+    def rest_site(flag: bool) -> dict[str, Any]:
+        return {
+            "context": {
+                "interaction": {"kind": "rest_site", "content": {"surface": {"opened": flag}}},
+                "persistent": {"run": {"floor": 6}, "player": {"hp": 50, "max_hp": 80}},
+            },
+            "candidates": [
+                {"verb": "choose", "label": "Rest"},
+                {"verb": "choose", "label": "Smith"},
+            ],
+        }
+
+    tracer = Tracer()
+    for public, index in ((rest_site(False), 1), (rest_site(True), 1), (rest_site(True), 0)):
+        choice = {
+            "public_input_id": manifest_identifier(public),
+            "effective_input_id": manifest_identifier(public),
+            "withheld_effect_free_actions": 0,
+            "action_index": index,
+        }
+        tracer.add(public, choice, False)
+        tracer.delivered("native")
+    rows = tracer.rows
+    assert "changed_since_last_visit" not in rows[0]
+    assert rows[1]["changed_since_last_visit"] == ["/context/interaction/content/surface/opened"]
+    assert "changed_since_last_visit" not in rows[2]  # identical input: provable round trip
+    assert unpack(base64.b64decode(rows[0]["public"])) == rest_site(False)
+    summary = trace_summary([{"seed": "S", "status": "died", "trace": rows}])
+    game = summary["per_game"][0]
+    assert game["rest_site_menus"] == 3 and game["distinct_rest_site_inputs"] == 2
+    assert game["rest_site_choices"] == {"Smith": 2, "Rest": 1}
+    assert summary["changed_paths_on_return"] == {
+        "rest_site: /context/interaction/content/surface/opened": 1
+    }
+    assert changed_paths({"a": [1, 2]}, {"a": [1, 2, 3]}) == ["/a"]

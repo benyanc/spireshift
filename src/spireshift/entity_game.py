@@ -15,6 +15,7 @@ the model and the rest, so throughput limits are measured, not guessed.
 
 from __future__ import annotations
 
+import base64
 import copy
 import fcntl
 import json
@@ -133,6 +134,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
     timing = {"native": 0.0, "project": 0.0, "model": 0.0, "commit": 0.0}
     created = False
     gate = ExitStack()
+    tracer = Tracer() if job.get("trace") else None
     try:
         player = load_player(job["model_path"], job.get("greedy", False))
 
@@ -233,6 +235,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     policy.player.facts.setdefault("in_fight", now)
                     if public["context"]["interaction"]["kind"] == "rest_site":
                         count_rest(rest_sites, public, choice["action_index"])
+                    if tracer is not None:
+                        tracer.add(public, choice, now)
                 binding = frame["actions"][choice["action_index"]]
                 t = time.monotonic()
                 successor = native.request(
@@ -242,6 +246,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     timeout=20,
                 )
                 timing["native"] += time.monotonic() - t
+                if tracer is not None and policy.player is not None:
+                    tracer.delivered(successor["delivery_domain"])
                 receipt = {
                     "binding_id": frame["binding_id"],
                     "delivery": "delivered",
@@ -290,6 +296,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "seconds": time.monotonic() - began,
             "timing": timing,
             "prefix_decisions": policy.rows - sum(len(s.factors) for s in steps),
+            **({} if tracer is None else {"trace": tracer.rows}),
         }
     except Exception as error:  # noqa: BLE001 - one stuck episode must not end the run
         failure = {
@@ -305,11 +312,83 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "seconds": time.monotonic() - began,
             "timing": timing,
         }
+        if tracer is not None and tracer.rows:
+            failure["trace"] = tracer.rows
         if created:  # never write into a folder this episode did not create
             (target / "failure.json").write_text(json.dumps(failure, indent=1) + "\n")
         return failure
     finally:
         gate.close()
+
+
+TRACED_FRAMES = 48  # full public inputs kept per traced game, outside fights
+
+
+class Tracer:
+    """Compact per-choice record of a diagnostic game (reports only; never experience).
+
+    Each row: floor, menu kind, the full candidate list outside fights, the choice,
+    the public and effective input ids and how many actions the cycle guard withheld.
+    When a non-fight menu of the same kind comes back on the same floor with a
+    different public input, the row lists which public fields changed, which shows
+    why the guard could or could not prove a round trip. The first non-fight menus
+    are also kept whole (compressed), as evidence for a fix.
+    """
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.last: dict[tuple[Any, str], dict[str, Any]] = {}
+        self.kept = 0
+
+    def add(self, public: dict[str, Any], choice: dict[str, Any], in_fight: bool) -> None:
+        interaction = public["context"]["interaction"]
+        floor = public["context"]["persistent"]["run"]["floor"]
+        row: dict[str, Any] = {
+            "floor": floor,
+            "kind": interaction["kind"],
+            "in_fight": in_fight,
+            "public_input_id": choice.get("public_input_id"),
+            "effective_input_id": choice.get("effective_input_id"),
+            "withheld": choice.get("withheld_effect_free_actions"),
+            "action_index": choice["action_index"],
+        }
+        if not in_fight:
+            row["candidates"] = [[c.get("verb"), c.get("label")] for c in public["candidates"]]
+            plan = choice.get("answer_plan")
+            if plan is not None:
+                row["answer_factor"] = plan["factor_index"]
+            key = (floor, interaction["kind"])
+            earlier = self.last.get(key)
+            if earlier is not None and manifest_identifier(earlier) != row["public_input_id"]:
+                row["changed_since_last_visit"] = changed_paths(earlier, public)
+            self.last[key] = public
+            if self.kept < TRACED_FRAMES:
+                row["public"] = base64.b64encode(pack(public)).decode()
+                self.kept += 1
+        self.rows.append(row)
+
+    def delivered(self, domain: str) -> None:
+        self.rows[-1]["delivery"] = domain
+
+
+def changed_paths(a: Any, b: Any, path: str = "", limit: int = 24) -> list[str]:
+    """Paths of the leaves that differ between two public inputs (at most ``limit``)."""
+    out: list[str] = []
+
+    def walk(x: Any, y: Any, where: str) -> None:
+        if len(out) >= limit or x == y:
+            return
+        if isinstance(x, dict) and isinstance(y, dict):
+            for k in sorted(set(x) | set(y)):
+                walk(x.get(k), y.get(k), f"{where}/{k}")
+        elif isinstance(x, list) and isinstance(y, list) and len(x) == len(y):
+            for i, (u, v) in enumerate(zip(x, y, strict=True)):
+                walk(u, v, f"{where}/{i}")
+        else:
+            out.append(where or "/")
+
+    walk(a, b, path)
+    return out
 
 
 def deck_facts(public: dict[str, Any]) -> dict[str, Any]:
