@@ -321,7 +321,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         gate.close()
 
 
-TRACED_FRAMES = 48  # full public inputs kept per traced game, outside fights
+TRACED_FRAMES = 64  # full rest-site and selection menus kept per traced game
 
 
 class Tracer:
@@ -331,8 +331,8 @@ class Tracer:
     the public and effective input ids and how many actions the cycle guard withheld.
     When a non-fight menu of the same kind comes back on the same floor with a
     different public input, the row lists which public fields changed, which shows
-    why the guard could or could not prove a round trip. The first non-fight menus
-    are also kept whole (compressed), as evidence for a fix.
+    why the guard could or could not prove a round trip. The first rest-site and
+    card-selection menus are also kept whole (compressed), as evidence for a fix.
     """
 
     def __init__(self) -> None:
@@ -362,7 +362,8 @@ class Tracer:
             if earlier is not None and manifest_identifier(earlier) != row["public_input_id"]:
                 row["changed_since_last_visit"] = changed_paths(earlier, public)
             self.last[key] = public
-            if self.kept < TRACED_FRAMES:
+            kind = interaction["kind"]
+            if self.kept < TRACED_FRAMES and (kind == "rest_site" or "selection" in kind):
                 row["public"] = base64.b64encode(pack(public)).decode()
                 self.kept += 1
         self.rows.append(row)

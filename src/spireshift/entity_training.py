@@ -810,19 +810,35 @@ class Trainer:
         atomic_json(out / "summary.json", report)
         return report
 
-    def trace(self, checkpoint: Path, games: int) -> dict[str, Any]:
+    def trace(self, checkpoint: Path, games: int, dev_capped: bool = False) -> dict[str, Any]:
         """Greedy diagnostic games with a per-choice trace (never experience, never a panel).
 
         Plays ``games`` fresh trace worlds with the named weights, exactly as the
         development panel plays (greedy, cycle guard on), and keeps every choice's
         menu, input ids and withheld count, so a menu loop can be seen and explained.
+        With ``dev_capped`` it instead replays, with the same weights, the development
+        worlds that this checkpoint's own panel left capped: greedy play is
+        deterministic, so the same games and their stuck menus come back. Results
+        are reports only; the recorded panel is not changed.
         """
         from spireshift.entity_game import episode
 
         before, profile, tools = self.guards()
-        target = self.out / f"trace-{checkpoint.stem}"
+        suffix = "-dev-capped" if dev_capped else ""
+        target = self.out / f"trace-{checkpoint.stem}{suffix}"
         if target.exists():
             raise ValueError("These weights already have a trace; preserved, not replayed")
+        seeds = worlds(TRACE_PREFIX, 1, games, 4)
+        if dev_capped:
+            progress = json.loads((self.out / "progress.json").read_text())
+            panels = [
+                d for d in progress["development"] if Path(d["weights"]).stem == checkpoint.stem
+            ]
+            if not panels:
+                raise ValueError("No development panel was played with these weights")
+            seeds = [g["seed"] for g in panels[-1]["games_detail"] if g["status"] == "capped"]
+            if not seeds:
+                raise ValueError("That development panel has no capped games")
         target.mkdir(parents=True)
         weights = torch.load(checkpoint, map_location="cpu", weights_only=False)
         jobs = [
@@ -830,7 +846,7 @@ class Trainer:
                 "kind": "run",
                 "seed": seed,
                 "stream": f"{seed}|entity-trace",
-                "tag": f"trace-{checkpoint.stem}-{i:04d}",
+                "tag": f"trace-{checkpoint.stem}{suffix}-{i:04d}",
                 "model_path": str(checkpoint),
                 "out": str(self.out),
                 "greedy": True,
@@ -838,7 +854,7 @@ class Trainer:
                 "trace": True,
                 "maximum_decisions": self.plan["run_maximum_decisions"],
             }
-            for i, seed in enumerate(worlds(TRACE_PREFIX, 1, games, 4), 1)
+            for i, seed in enumerate(seeds, 1)
         ]
         pool = self.pool()
         try:
@@ -925,6 +941,11 @@ def main() -> None:
         "--processes", type=int, help="game processes (speed only; results do not depend on it)"
     )
     parser.add_argument("--games", type=int, default=16, help="trace: diagnostic games to play")
+    parser.add_argument(
+        "--dev-capped",
+        action="store_true",
+        help="trace: replay the development worlds this checkpoint's panel left capped",
+    )
     args = parser.parse_args()
     trainer = Trainer(Path.cwd(), args.plan)
     if args.processes is not None:
@@ -939,7 +960,7 @@ def main() -> None:
     elif args.command == "trace":
         if args.checkpoint is None or not 1 <= args.games <= 64:
             raise SystemExit("Name the weights to trace and between 1 and 64 games")
-        report = trainer.trace(args.checkpoint, args.games)
+        report = trainer.trace(args.checkpoint, args.games, args.dev_capped)
         print(json.dumps({"deck": report["deck"], "trace": report["trace"]}, indent=1))
     else:
         if args.checkpoint is None:
