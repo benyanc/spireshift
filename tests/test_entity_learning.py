@@ -545,8 +545,8 @@ def test_shipped_encodings_match_reencoding_and_a_wrong_one_is_caught() -> None:
         )
         assert (a.advantage, a.target) == (b.advantage, b.target)
     # Every shipped encoding equals re-encoding its recorded menu, not only the sampled ones.
-    for a in answers:
-        for s in a.steps:
+    for answer in answers:
+        for s in answer.steps:
             pairs = zip(s.factors, s.encoded, strict=True)
             assert all(encode(unpack(blob)).same(e) for (blob, _), e in pairs)
     wrong = shipped(answers[0], "died")
@@ -662,17 +662,15 @@ def fake_trainer(tmp_path: Any, monkeypatch: Any, rounds: int, overlap: bool) ->
 def test_overlapped_rounds_play_exactly_one_update_behind(tmp_path: Any, monkeypatch: Any) -> None:
     import json
 
-    from spireshift import entity_training
-
     trainer = fake_trainer(tmp_path, monkeypatch, rounds=4, overlap=True)
     starts: list[str] = []
-    real_fit = entity_training.fit
+    from spireshift.entity_ppo import fit as real_fit
 
     def recording_fit(model: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         starts.append(model_identity(model))
         return real_fit(model, *args, **kwargs)
 
-    monkeypatch.setattr(entity_training, "fit", recording_fit)
+    monkeypatch.setattr("spireshift.entity_training.fit", recording_fit)
     progress = trainer.train()
     played = [r["play_model_id"] for r in progress["rounds"]]
     assert len(played) == 4 and len(starts) == 4
@@ -688,10 +686,9 @@ def test_overlapped_rounds_play_exactly_one_update_behind(tmp_path: Any, monkeyp
 def test_interrupted_overlap_retires_both_rounds(tmp_path: Any, monkeypatch: Any) -> None:
     import json
 
-    from spireshift import entity_training
-
     trainer = fake_trainer(tmp_path, monkeypatch, rounds=3, overlap=True)
-    real_fit = entity_training.fit
+    from spireshift.entity_ppo import fit as real_fit
+
     calls = [0]
 
     def failing_fit(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -700,12 +697,12 @@ def test_interrupted_overlap_retires_both_rounds(tmp_path: Any, monkeypatch: Any
             raise KeyboardInterrupt
         return real_fit(*args, **kwargs)
 
-    monkeypatch.setattr(entity_training, "fit", failing_fit)
+    monkeypatch.setattr("spireshift.entity_training.fit", failing_fit)
     with pytest.raises(KeyboardInterrupt):
         trainer.train()
     saved = json.loads((tmp_path / "area/progress.json").read_text())
     assert saved["round_in_progress"]["round"] == 2 and saved["round_ahead"]["round"] == 3
-    monkeypatch.setattr(entity_training, "fit", real_fit)
+    monkeypatch.setattr("spireshift.entity_training.fit", real_fit)
     trainer = fake_trainer(tmp_path, monkeypatch, rounds=3, overlap=True)
     progress = trainer.train()
     assert [x["round"] for x in progress["interrupted_rounds"]] == [2, 3]
@@ -718,17 +715,16 @@ def test_interrupted_overlap_retires_both_rounds(tmp_path: Any, monkeypatch: Any
 def test_rounds_without_overlap_still_play_the_latest_weights(
     tmp_path: Any, monkeypatch: Any
 ) -> None:
-    from spireshift import entity_training
 
     trainer = fake_trainer(tmp_path, monkeypatch, rounds=3, overlap=False)
     starts: list[str] = []
-    real_fit = entity_training.fit
+    from spireshift.entity_ppo import fit as real_fit
 
     def recording_fit(model: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         starts.append(model_identity(model))
         return real_fit(model, *args, **kwargs)
 
-    monkeypatch.setattr(entity_training, "fit", recording_fit)
+    monkeypatch.setattr("spireshift.entity_training.fit", recording_fit)
     progress = trainer.train()
     assert [r["play_model_id"] for r in progress["rounds"]] == starts
     assert not any(r["overlapped"] or "staleness" in r["fit"] for r in progress["rounds"])
