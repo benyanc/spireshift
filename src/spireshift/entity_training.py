@@ -110,6 +110,19 @@ PLANS["main-v2"] = {
         "maximum_win_rate": 0.90,
     },
 }
+# main-v3's HP-at-fight-end reward charged only HP lost inside a fight, so entering a
+# fight hurt cost nothing extra: it learned to Smith even at low HP and reached far
+# fewer bosses. main-v4 keeps main-v2's HP reward (all HP changes, so healing is paid
+# back when HP is lost later) and changes one thing, the credit horizon (lambda 0.98),
+# continuing from a copy of main-v2's round-221 player (same reward, so its judge fits).
+PLANS["main-v4"] = {
+    **PLANS["main-v2"],
+    "area": "artifacts/entity-learning/main-v4",
+    "train_prefix": "SP1RESH1FTA8EX",
+    "ppo": {"lam": 0.98, "learning_rate": 0.00015},
+    "runs_per_round": 96,
+    "continue_from": {"area": "artifacts/entity-learning/main-v2", "round": 221},
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -394,6 +407,18 @@ class Trainer:
             ema = new_model(self.config, seed=20261130)
             ema.load_state_dict(model.state_dict())
             saved = None
+            origin = self.plan.get("continue_from")
+            if origin is not None:
+                # A copy of an earlier run's trained player; the earlier run is only read.
+                source_area = self.root / origin["area"]
+                earlier = json.loads((source_area / "progress.json").read_text())
+                saved = torch.load(
+                    source_area / "trainer-state.pt", map_location="cpu", weights_only=False
+                )
+                if saved["round"] != origin["round"] or len(earlier["rounds"]) < origin["round"]:
+                    raise ValueError("The earlier run is not at the declared round")
+                model.load_state_dict(saved["model"])
+                ema.load_state_dict(saved["ema"])
             progress = {
                 "schema_version": SCHEMA,
                 "plan": self.name,
@@ -411,6 +436,9 @@ class Trainer:
                     "changes": [],
                 },
                 "boss_start_filter": self.start_filter,
+                "continued_from": None
+                if origin is None
+                else {**origin, "model_id": model_identity(model), "ema_id": model_identity(ema)},
                 "next_world": 1,
                 "interrupted_rounds": [],
                 "rounds": [],
