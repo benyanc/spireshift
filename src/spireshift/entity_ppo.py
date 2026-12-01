@@ -11,10 +11,22 @@ scale. A capped episode bootstraps the same way; a death or a victory ends it.
 The learned value (the "judge") gives every decision its own advantage. Side
 predictions (fight win, HP kept after the fight, floor reached, run win) train
 the shared representation from public outcomes only.
+
+Two credit layouts are declared. "flat" (v1) runs one GAE chain over every
+decision, so credit for a boss result fades across every card play on its way
+back to the map, rest-site, reward, event and shop choices. "two_level" splits
+the chain. Each fight is its own short chain over its card plays, ending at the
+learned value of the state right after the fight (how the fight ended). The
+big-picture choices form a second chain in which a whole fight between two of
+them counts as one step: its rewards add up and nothing fades per card play.
+Training then gives each level a declared share of every minibatch, so the
+rare big-picture choices are not crowded out by card plays. Rewards are the
+same either way, and no rule ever makes a game choice.
 """
 
 from __future__ import annotations
 
+import math
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -53,6 +65,12 @@ class Settings:
     ema_decay: float = 0.995
     # "potential": HP shaping every step (v1); "fight_end": HP change counted when a fight ends.
     hp_reward: str = "potential"
+    # "flat": one GAE chain over every decision (v1). "two_level": fight chains and a
+    # big-picture chain (see two_level_advantages); ``lam`` is then the in-fight lambda.
+    credit: str = "flat"
+    run_lam: float = 0.99  # two_level: lambda per big-picture choice
+    fight_gamma: float = 1.0  # two_level: discount per in-fight decision (fights are short)
+    run_share: float = 0.5  # two_level: share of each minibatch's loss for big-picture choices
 
 
 def reward_id(settings: Settings) -> str:
@@ -66,6 +84,7 @@ class Prepared:
     behavior_value: float
     advantage: float = 0.0
     target: float = 0.0
+    big_picture: bool = False  # not inside a fight (map, rest site, rewards, events, shop)
     auxiliary: list[float] = field(default_factory=lambda: [0.0] * (len(VALUE_HEADS) - 1))
     auxiliary_mask: list[float] = field(default_factory=lambda: [0.0] * (len(VALUE_HEADS) - 1))
 
@@ -157,12 +176,53 @@ def auxiliary_targets(episode: dict[str, Any], next_facts: dict[str, Any] | None
     return out
 
 
+def two_level_advantages(
+    rewards: Sequence[float],
+    values: Sequence[float],
+    last: float,
+    fighting: Sequence[bool],
+    settings: Settings,
+) -> list[float]:
+    """Advantages from separate fight chains and one big-picture chain.
+
+    ``values[t]`` is the behavior value of step t and ``last`` the value after the
+    final step (0 after a death or a victory). A fight's chain ends at the value
+    of the first state after the fight, so card plays are judged by how the fight
+    ended. A big-picture step's transition runs to the next big-picture step: the
+    rewards of everything in between (a whole fight) add up, then one discount
+    and one lambda apply, however many card plays the fight took.
+    """
+    n = len(rewards)
+    following = [*values[1:], last]
+    advantage = [0.0] * n
+    running = 0.0
+    for t in reversed(range(n)):
+        if not fighting[t]:
+            running = 0.0  # a fight's chain never reaches past its own first card play
+            continue
+        delta = rewards[t] + settings.fight_gamma * following[t] - values[t]
+        running = delta + settings.fight_gamma * settings.lam * running
+        advantage[t] = running
+    big = [t for t in range(n) if not fighting[t]]
+    running = 0.0
+    for k in reversed(range(len(big))):
+        t = big[k]
+        end = big[k + 1] if k + 1 < len(big) else n
+        after = values[end] if end < n else last
+        delta = math.fsum(rewards[t:end]) + settings.gamma * after - values[t]
+        running = delta + settings.gamma * settings.run_lam * running
+        advantage[t] = running
+    return advantage
+
+
 def prepare(
     episodes: Sequence[dict[str, Any]],
     value_of: Callable[[list[Encoded]], list[float]],
     settings: Settings,
 ) -> list[Prepared]:
     """Re-encode recorded menus exactly, then compute GAE advantages and returns."""
+    if settings.credit not in {"flat", "two_level"}:
+        raise ValueError("Declare a known credit layout")
     from spireshift.entity_policy import public_facts
 
     prepared: list[Prepared] = []
@@ -194,6 +254,16 @@ def prepare(
         auxiliary = auxiliary_targets(episode, next_facts)
         values = [s.behavior_value for s in steps]
         last = bootstrap.get(index, 0.0) if episode["status"] in {"fight_won", "capped"} else 0.0
+        if settings.credit == "two_level":
+            fighting = [bool(s["facts"].get("in_fight")) for s in episode["steps"]]
+            split = two_level_advantages(rewards, values, last, fighting, settings)
+            for t, step in enumerate(steps):
+                step.advantage = split[t]
+                step.target = split[t] + values[t]
+                step.big_picture = not fighting[t]
+                step.auxiliary, step.auxiliary_mask = auxiliary[t]
+            prepared.extend(steps)
+            continue
         advantage = 0.0
         for t in reversed(range(len(steps))):
             following = values[t + 1] if t + 1 < len(steps) else last
@@ -232,6 +302,24 @@ def ema_update(ema: EntityPolicy, model: EntityPolicy, decay: float) -> None:
             a.mul_(decay).add_(b.detach().to(a.device), alpha=1 - decay)
 
 
+def level_weights(chunk: Sequence[Prepared], settings: Settings) -> list[float] | None:
+    """Per-step loss weights giving big-picture steps ``run_share`` of a minibatch.
+
+    None means a plain mean (flat credit). A minibatch holding only one level
+    weighs its steps equally.
+    """
+    if settings.credit != "two_level":
+        return None
+    big = sum(s.big_picture for s in chunk)
+    rest = len(chunk) - big
+    if not big or not rest:
+        return [1.0 / len(chunk)] * len(chunk)
+    return [
+        settings.run_share / big if s.big_picture else (1 - settings.run_share) / rest
+        for s in chunk
+    ]
+
+
 def fit(
     model: EntityPolicy,
     ema: EntityPolicy,
@@ -241,39 +329,86 @@ def fit(
     device: torch.device,
     seed: int,
 ) -> dict[str, Any]:
-    """PPO epochs over one round of steps; stop early if the policy moves too far."""
+    """PPO epochs over one round of steps; stop early if the policy moves too far.
+
+    With two-level credit, advantages are normalized within each level (their
+    scales differ), every minibatch holds the same mix of the two levels, and
+    each level gets its declared share of the policy, value and entropy terms.
+    """
     if not steps:
         return {"steps": 0, "updates": 0, "stop_reason": "no_experience"}
+    two_level = settings.credit == "two_level"
     advantages = np.array([s.advantage for s in steps])
     mean, std = float(advantages.mean()), float(advantages.std()) + 1e-8
+    scale = {False: (mean, std), True: (mean, std)}
+    levels: dict[str, Any] = {}
+    if two_level:
+        for flag, name in ((True, "big_picture"), (False, "fight")):
+            group = np.array([s.advantage for s in steps if s.big_picture == flag])
+            if len(group):
+                scale[flag] = (float(group.mean()), float(group.std()) + 1e-8)
+            levels[f"{name}_steps"] = len(group)
+            levels[f"{name}_advantage_mean"] = scale[flag][0] if len(group) else None
+            levels[f"{name}_advantage_std"] = scale[flag][1] if len(group) else None
     rng = random.Random(seed)
     order = list(range(len(steps)))
+    big = [i for i, s in enumerate(steps) if s.big_picture]
+    rest = [i for i, s in enumerate(steps) if not s.big_picture]
     model.train()
     updates, stop = 0, "epoch_limit"
     totals: dict[str, float] = {"policy": 0.0, "value": 0.0, "auxiliary": 0.0, "entropy": 0.0}
     kl = 0.0
+    level_kl: dict[str, float | None] = {}
     for epoch in range(settings.epochs):
-        rng.shuffle(order)
+        if two_level:
+            # Same mix of the two levels in every minibatch.
+            rng.shuffle(big)
+            rng.shuffle(rest)
+            count = max(1, math.ceil(len(steps) / settings.minibatch_steps))
+            batches = [
+                big[b * len(big) // count : (b + 1) * len(big) // count]
+                + rest[b * len(rest) // count : (b + 1) * len(rest) // count]
+                for b in range(count)
+            ]
+        else:
+            rng.shuffle(order)
+            batches = [
+                order[lo : lo + settings.minibatch_steps]
+                for lo in range(0, len(order), settings.minibatch_steps)
+            ]
         kls = []
-        for lo in range(0, len(order), settings.minibatch_steps):
-            chunk = [steps[i] for i in order[lo : lo + settings.minibatch_steps]]
+        split_kls: dict[bool, list[float]] = {True: [], False: []}
+        for batch in batches:
+            chunk = [steps[i] for i in batch]
+            weights = level_weights(chunk, settings)
+            w = None if weights is None else torch.tensor(weights, device=device)
+
+            def average(x: Tensor, w: Tensor | None = w) -> Tensor:
+                return x.mean() if w is None else (x * w).sum()
+
             joint, entropy, values = evaluate(model, chunk, device)
             old = torch.tensor([s.old_log_probability for s in chunk], device=device)
-            adv = torch.tensor([(s.advantage - mean) / std for s in chunk], device=device)
+            adv = torch.tensor(
+                [(s.advantage - scale[s.big_picture][0]) / scale[s.big_picture][1] for s in chunk],
+                device=device,
+            )
             ratio = torch.exp(joint - old)
             surrogate = torch.min(
                 ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
             )
-            policy_loss = -surrogate.mean()
+            policy_loss = -average(surrogate)
             target = torch.tensor([s.target for s in chunk], device=device)
-            value_loss = nn.functional.mse_loss(values[:, 0], target)
+            if w is None:
+                value_loss = nn.functional.mse_loss(values[:, 0], target)
+            else:
+                value_loss = average((values[:, 0] - target) ** 2)
             aux_target = torch.tensor([s.auxiliary for s in chunk], device=device)
             aux_mask = torch.tensor([s.auxiliary_mask for s in chunk], device=device)
             aux = nn.functional.binary_cross_entropy_with_logits(
                 values[:, 1:], aux_target, reduction="none"
             )
             aux_loss = (aux * aux_mask).sum() / aux_mask.sum().clamp(min=1)
-            entropy_mean = entropy.mean()
+            entropy_mean = average(entropy)
             loss = (
                 policy_loss
                 + settings.value_coefficient * value_loss
@@ -287,7 +422,13 @@ def fit(
             ema_update(ema, model, settings.ema_decay)
             updates += 1
             with torch.no_grad():
-                kls.append(float((old - joint).mean()))
+                moved = old - joint
+                kls.append(float(average(moved)))
+                if two_level:
+                    for flag in (True, False):
+                        mine = [i for i, s in enumerate(chunk) if s.big_picture == flag]
+                        if mine:
+                            split_kls[flag].append(float(moved[mine].mean()))
             for name, value in (
                 ("policy", policy_loss),
                 ("value", value_loss),
@@ -296,6 +437,10 @@ def fit(
             ):
                 totals[name] += float(value.detach())
         kl = sum(kls) / max(1, len(kls))
+        if two_level:
+            for flag, name in ((True, "big_picture"), (False, "fight")):
+                found = split_kls[flag]
+                level_kl[f"{name}_approximate_kl"] = sum(found) / len(found) if found else None
         if kl > settings.target_kl:
             stop = f"target_kl_after_epoch_{epoch + 1}"
             break
@@ -308,6 +453,7 @@ def fit(
         "approximate_kl": kl,
         "advantage_mean": mean,
         "advantage_std": std,
+        **({"credit": "two_level", **levels, **level_kl} if two_level else {}),
         **{f"mean_{k}_loss": v / max(1, updates) for k, v in totals.items()},
     }
 

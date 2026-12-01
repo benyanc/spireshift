@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import fcntl
 import json
+import math
 import shutil
 import time
 from collections.abc import Iterator
@@ -332,16 +333,33 @@ def deck_facts(public: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+HP_BUCKETS = ((0.4, "hp_under_40"), (0.7, "hp_40_to_69"), (math.inf, "hp_70_up"))
+
+
+def hp_bucket(hp: int, max_hp: int) -> str:
+    """Report band of the HP fraction (percent of max HP); never used to choose."""
+    fraction = hp / max(1, max_hp)
+    return next(name for limit, name in HP_BUCKETS if fraction < limit)
+
+
 def count_rest(tally: dict[str, int], public: dict[str, Any], index: int) -> None:
-    """Count the player's own rest-site choices (for reports only)."""
+    """Count the player's own rest-site choices, overall and by HP band (for reports only)."""
     labels = [c.get("label") for c in public["candidates"]]
     chosen = labels[index] if 0 <= index < len(labels) else None
     if "Smith" in labels:
+        player = public.get("context", {}).get("persistent", {}).get("player")
+        band = None if player is None else hp_bucket(player["hp"], player["max_hp"])
         tally["smith_offered"] = tally.get("smith_offered", 0) + 1
+        if band is not None:
+            tally[f"{band}:offered"] = tally.get(f"{band}:offered", 0) + 1
         if chosen == "Smith":
             tally["smith"] = tally.get("smith", 0) + 1
+            if band is not None:
+                tally[f"{band}:smith"] = tally.get(f"{band}:smith", 0) + 1
         elif chosen == "Rest":
             tally["rest_over_smith"] = tally.get("rest_over_smith", 0) + 1
+            if band is not None:
+                tally[f"{band}:rest"] = tally.get(f"{band}:rest", 0) + 1
 
 
 @contextmanager

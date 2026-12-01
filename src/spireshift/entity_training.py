@@ -40,7 +40,7 @@ from typing import Any
 import torch
 
 from spireshift.entity_encoder import ENCODER_ID
-from spireshift.entity_game import start_key
+from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
 from spireshift.entity_ppo import Settings, fit, prepare, reward_id, value_function
 
@@ -122,6 +122,25 @@ PLANS["main-v4"] = {
     "ppo": {"lam": 0.98, "learning_rate": 0.00015},
     "runs_per_round": 96,
     "continue_from": {"area": "artifacts/entity-learning/main-v2", "round": 221},
+}
+# Two-level credit: each fight is its own credit chain over its card plays, ended by
+# the judge's value of the state after the fight; big-picture choices (map, rest site,
+# rewards, events, shop) form a second chain where a whole fight is one step, so a boss
+# result reaches the last campfire in a few steps instead of through 100+ card plays.
+# Each minibatch gives the big-picture choices half the loss. Everything else is main-v4:
+# same reward, lambda 0.98 inside fights, same copy of main-v2's round-221 player, so
+# main-v4 is the paired comparison. Training worlds are new.
+PLANS["main-v5"] = {
+    **PLANS["main-v4"],
+    "area": "artifacts/entity-learning/main-v5",
+    "train_prefix": "SP1RESH1FTA8EY",
+    "ppo": {
+        "lam": 0.98,
+        "learning_rate": 0.00015,
+        "credit": "two_level",
+        "run_lam": 0.99,
+        "run_share": 0.5,
+    },
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -242,6 +261,13 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "boss_deck_upgraded": mean_of([f["upgraded"] for f in arrivals]),
         "boss_deck_starter_cards": mean_of([f["basic"] for f in arrivals]),
         "boss_relics": mean_of([f["relics"] for f in arrivals]),
+        "campfire_by_hp": {
+            band: {
+                what: sum(x.get(f"{band}:{what}", 0) for x in rest)
+                for what in ("offered", "smith", "rest")
+            }
+            for _, band in HP_BUCKETS
+        },
     }
 
 

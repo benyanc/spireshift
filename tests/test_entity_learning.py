@@ -365,3 +365,157 @@ def test_startup_gate_limits_simultaneous_starts(tmp_path: Any) -> None:
     for t in threads:
         t.join()
     assert 1 <= peak[0] <= entity_game.STARTUP_SLOTS
+
+
+def test_two_level_credit_skips_card_plays_between_big_picture_choices() -> None:
+    from spireshift.entity_ppo import two_level_advantages
+
+    settings = Settings(credit="two_level", gamma=0.999, lam=0.98, run_lam=0.99)
+
+    def credit(card_plays: int) -> tuple[list[float], list[bool]]:
+        # Rest site, then a boss fight of ``card_plays`` decisions, then the reward screen.
+        fighting = [False] + [True] * card_plays + [False]
+        rewards = [0.0] + [0.0] * (card_plays - 1) + [0.15] + [0.0]
+        values = [0.2] + [0.3] * card_plays + [0.25]
+        return two_level_advantages(rewards, values, 0.1, fighting, settings), fighting
+
+    short, _ = credit(3)
+    long, fighting = credit(120)
+    # The rest site's credit is the same however many card plays the fight took.
+    assert math.isclose(short[0], long[0], abs_tol=1e-12)
+    after = 0.0 + 0.999 * 0.1 - 0.25  # reward screen: nothing until the end, then 0.1
+    expected = 0.15 + 0.999 * 0.25 - 0.2 + 0.999 * 0.99 * after
+    assert math.isclose(long[0], expected, abs_tol=1e-12)
+    assert math.isclose(long[-1], after, abs_tol=1e-12)
+    # The fight's last card play is judged by the value after the fight, then fades inside.
+    assert math.isclose(long[-2], 0.15 + 0.25 - 0.3, abs_tol=1e-12)
+    assert math.isclose(long[-3], 0.0 + 0.3 - 0.3 + 0.98 * long[-2], abs_tol=1e-12)
+    # A fight's chain stops at its first card play: nothing leaks into the rest site.
+    no_fight_credit = credit(3)[0]
+    assert math.isclose(no_fight_credit[0], short[0])
+    assert fighting.count(False) == 2
+
+
+def test_two_level_credit_ends_fight_chains_at_death_and_practice_bootstrap() -> None:
+    from spireshift.entity_ppo import two_level_advantages
+
+    settings = Settings(credit="two_level", lam=0.5, run_lam=0.5)
+    # Map, a fight lost (death ends the run), nothing after it.
+    adv = two_level_advantages(
+        [0.0, 0.0, -0.05], [0.1, 0.1, 0.1], 0.0, [False, True, True], settings
+    )
+    assert math.isclose(adv[2], -0.05 - 0.1)
+    assert math.isclose(adv[1], 0.0 + 0.1 - 0.1 + 0.5 * adv[2])
+    assert math.isclose(adv[0], -0.05 + 0.999 * 0.0 - 0.1)
+    # A practice fight that was won bootstraps from the value after it.
+    adv = two_level_advantages([0.0, 0.04], [0.2, 0.2], 0.3, [True, True], settings)
+    assert math.isclose(adv[1], 0.04 + 0.3 - 0.2)
+
+
+def run_episode(player: Player, seed: str) -> dict[str, Any]:
+    """A short full run: a map choice, a fight of three card plays, then a rest site."""
+    answer = EntityAnswer(Core(player, seed))
+    menus = [
+        (False, combat(70, 40, 8)),
+        (True, combat(70, 40, 8)),
+        (True, combat(64, 20, 6)),
+        (True, combat(60, 5, 4)),
+        (False, combat(60, 0, 0, floor=4)),
+    ]
+    for n, (inside, public) in enumerate(menus):
+        if not inside:
+            public["context"]["interaction"]["kind"] = "map"
+        f = frame(public, n)
+        choice = answer.choose(f)
+        answer.facts.setdefault("in_fight", inside)
+        answer.acknowledge(receipt(f, choice, n))
+    episode = episode_from(answer, "capped", kind="run")
+    episode["final_in_fight"] = False
+    return episode
+
+
+def test_flat_credit_is_unchanged_and_two_level_balances_the_levels() -> None:
+    from spireshift.entity_ppo import level_weights
+
+    model = new_model(SMALL, 6)
+    player = Player(model)
+    episodes = [run_episode(player, str(i)) for i in range(6)]
+    device = torch.device("cpu")
+    flat = Settings(minibatch_steps=8)
+    steps = prepare(episodes, value_function(model, device), flat)
+    # Flat credit is the single GAE chain it always was.
+    per = steps[:5]
+    from spireshift.entity_policy import public_facts
+
+    final = unpack(episodes[0]["final_public"])
+    rewards = episode_rewards(episodes[0], {**public_facts(final), "in_fight": False})
+    last = value_function(model, device)([encode(unpack(episodes[0]["final_public"]))])[0]
+    following, advantage = last, 0.0
+    for t in reversed(range(5)):
+        delta = rewards[t] + 0.999 * following - per[t].behavior_value
+        advantage = delta + 0.999 * 0.95 * advantage
+        assert math.isclose(per[t].advantage, advantage, abs_tol=1e-6)
+        following = per[t].behavior_value
+    assert not any(s.big_picture for s in steps)
+
+    two = Settings(minibatch_steps=8, credit="two_level", run_share=0.5)
+    split = prepare(episodes, value_function(model, device), two)
+    assert [s.big_picture for s in split[:5]] == [True, False, False, False, True]
+    weights = level_weights(split[:5], two)
+    assert weights is not None and math.isclose(sum(weights), 1.0)
+    assert math.isclose(
+        sum(w for w, s in zip(weights, split[:5], strict=True) if s.big_picture), 0.5
+    )
+    assert level_weights(split[1:4], two) == [1 / 3] * 3
+    ema = new_model(SMALL, 6)
+    ema.load_state_dict(model.state_dict())
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    work = fit(model, ema, optimizer, split, two, device, seed=1)
+    assert work["credit"] == "two_level" and work["big_picture_steps"] == 12
+    assert work["fight_steps"] == 18 and math.isfinite(work["mean_policy_loss"])
+    assert work["big_picture_approximate_kl"] is not None
+
+
+def test_main_v5_is_main_v4_with_two_level_credit() -> None:
+    from spireshift.entity_training import PLANS
+
+    v4, v5 = PLANS["main-v4"], PLANS["main-v5"]
+    assert v5["continue_from"] == v4["continue_from"]
+    assert v5["development_worlds"] == v4["development_worlds"]
+    assert v5["final_worlds"] == v4["final_worlds"]
+    prefixes = [p["train_prefix"] for p in PLANS.values()]
+    assert len(set(prefixes)) == len(prefixes)
+    differs = {k for k in {**v4["ppo"], **v5["ppo"]} if v4["ppo"].get(k) != v5["ppo"].get(k)}
+    assert differs == {"credit", "run_lam", "run_share"}
+    Settings(**v5["ppo"])
+
+
+def test_campfire_choices_are_split_by_hp_band() -> None:
+    from spireshift.entity_game import count_rest, hp_bucket
+    from spireshift.entity_training import deck_summary
+
+    assert [hp_bucket(h, 100) for h in (39, 40, 69, 70, 100)] == [
+        "hp_under_40",
+        "hp_40_to_69",
+        "hp_40_to_69",
+        "hp_70_up",
+        "hp_70_up",
+    ]
+
+    def rest_site(hp: int) -> dict[str, Any]:
+        return {
+            "context": {"persistent": {"player": {"hp": hp, "max_hp": 80}}},
+            "candidates": [{"label": "Rest"}, {"label": "Smith"}],
+        }
+
+    tally: dict[str, int] = {}
+    count_rest(tally, rest_site(20), 1)  # 25%: Smith
+    count_rest(tally, rest_site(20), 0)  # 25%: Rest
+    count_rest(tally, rest_site(70), 1)  # 87%: Smith
+    summary = deck_summary([{"fights": [], "rest_sites": tally}])
+    assert summary["smith_offered"] == 3 and summary["smith_chosen"] == 2
+    assert summary["campfire_by_hp"] == {
+        "hp_under_40": {"offered": 2, "smith": 1, "rest": 1},
+        "hp_40_to_69": {"offered": 0, "smith": 0, "rest": 0},
+        "hp_70_up": {"offered": 1, "smith": 1, "rest": 0},
+    }
