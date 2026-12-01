@@ -26,6 +26,7 @@ Rerun the same command to resume after an interruption.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
 import multiprocessing
@@ -825,9 +826,17 @@ class Trainer:
 
         before, profile, tools = self.guards()
         suffix = "-dev-capped" if dev_capped else ""
-        target = self.out / f"trace-{checkpoint.stem}{suffix}"
-        if target.exists():
-            raise ValueError("These weights already have a trace; preserved, not replayed")
+        # A finished trace is never replayed. An attempt that stopped before its
+        # summary is kept as it is, and the next attempt gets its own folder and tags.
+        attempt = 1
+        while True:
+            label = f"trace-{checkpoint.stem}{suffix}" + ("" if attempt == 1 else f"-t{attempt}")
+            target = self.out / label
+            if (target / "summary.json").exists():
+                raise ValueError("These weights already have a trace; preserved, not replayed")
+            if not target.exists():
+                break
+            attempt += 1
         seeds = worlds(TRACE_PREFIX, 1, games, 4)
         if dev_capped:
             progress = json.loads((self.out / "progress.json").read_text())
@@ -846,7 +855,7 @@ class Trainer:
                 "kind": "run",
                 "seed": seed,
                 "stream": f"{seed}|entity-trace",
-                "tag": f"trace-{checkpoint.stem}{suffix}-{i:04d}",
+                "tag": f"{label}-{i:04d}",
                 "model_path": str(checkpoint),
                 "out": str(self.out),
                 "greedy": True,
@@ -863,6 +872,9 @@ class Trainer:
             pool.shutdown(wait=True, cancel_futures=True)
         self.check_guards(before, profile, tools)
         for i, result in enumerate(results, 1):
+            final = result.get("final_public")
+            if isinstance(final, bytes):  # a capped game's last menu, compressed
+                result = {**result, "final_public": base64.b64encode(final).decode()}
             atomic_json(target / f"game-{i:04d}.json", result)
         report = {
             "weights": str(checkpoint),
