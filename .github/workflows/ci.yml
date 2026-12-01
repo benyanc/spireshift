@@ -22,6 +22,9 @@ jobs:
           enable-cache: true
       - run: uv python install 3.11
       - run: uv sync --locked
+      # PyTorch stays out of pyproject.toml and uv.lock (frozen recipes fingerprint them),
+      # so install it here: the entity learner needs it for type checks and tests.
+      - run: uv pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy

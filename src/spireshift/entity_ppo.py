@@ -624,7 +624,7 @@ def fit(
                 - settings.entropy * entropy_mean
             )
             optimizer.zero_grad(set_to_none=True)
-            loss.backward()  # type: ignore[no-untyped-call]
+            loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)
             optimizer.step()
             ema_update(ema, model, settings.ema_decay)
