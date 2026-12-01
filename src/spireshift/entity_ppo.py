@@ -22,12 +22,28 @@ them counts as one step: its rewards add up and nothing fades per card play.
 Training then gives each level a declared share of every minibatch, so the
 rare big-picture choices are not crowded out by card plays. Rewards are the
 same either way, and no rule ever makes a game choice.
+
+Speed without changing results: game workers ship the encoding they already
+computed for each menu, and the learner re-encodes a fixed sample of them from
+the recorded menus to prove they are identical. Minibatches are padded in a
+background thread while the accelerator works, and losses are read back once
+per epoch instead of after every update; the updates and their order are the
+same.
+
+Overlapped rounds ("decoupled"): when the next round's games start before this
+round's update, they play with weights one update older. The clip then uses
+the weights at the start of this update (the proximal policy), and each step is
+weighted by proximal over behavior probability, capped (decoupled PPO, Hilton
+et al. 2021). Without overlap this equals ordinary PPO.
 """
 
 from __future__ import annotations
 
 import math
+import queue
 import random
+import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -37,7 +53,7 @@ import torch
 from torch import Tensor, nn
 
 from spireshift.entity_encoder import Encoded, encode
-from spireshift.entity_model import VALUE_HEADS, EntityPolicy, forward_all
+from spireshift.entity_model import VALUE_HEADS, Batch, EntityPolicy, chunks, collate, forward_all
 from spireshift.entity_policy import unpack
 
 REWARD_ID = "entity-progress-reward-v1"
@@ -71,6 +87,10 @@ class Settings:
     run_lam: float = 0.99  # two_level: lambda per big-picture choice
     fight_gamma: float = 1.0  # two_level: discount per in-fight decision (fights are short)
     run_share: float = 0.5  # two_level: share of each minibatch's loss for big-picture choices
+    # Decoupled PPO for overlapped rounds: clip against the weights at the start of the
+    # update; weight each step by proximal / behavior probability, capped at this value.
+    decoupled: bool = False
+    stale_weight_cap: float = 2.0
 
 
 def reward_id(settings: Settings) -> str:
@@ -87,6 +107,34 @@ class Prepared:
     big_picture: bool = False  # not inside a fight (map, rest site, rewards, events, shop)
     auxiliary: list[float] = field(default_factory=lambda: [0.0] * (len(VALUE_HEADS) - 1))
     auxiliary_mask: list[float] = field(default_factory=lambda: [0.0] * (len(VALUE_HEADS) - 1))
+    proximal_log_probability: float | None = None  # decoupled: under the weights at fit start
+
+
+# Every this-many shipped encodings, the learner re-encodes the recorded menu and
+# requires an identical result (the workers' encodings are otherwise used as sent).
+ENCODING_CHECK_EVERY = 64
+
+
+class EncodingCheck:
+    def __init__(self) -> None:
+        self.shipped = 0
+        self.checked = 0
+
+    def factors(self, step: dict[str, Any]) -> list[tuple[Encoded, int]]:
+        shipped = step.get("encoded")
+        if not shipped:
+            return [(encode(unpack(blob)), action) for blob, action in step["factors"]]
+        if len(shipped) != len(step["factors"]):
+            raise ValueError("Shipped encodings do not match the recorded menus")
+        out = []
+        for (blob, action), encoded in zip(step["factors"], shipped, strict=True):
+            if self.shipped % ENCODING_CHECK_EVERY == 0:
+                if not encode(unpack(blob)).same(encoded):
+                    raise ValueError("A shipped encoding differs from its recorded menu")
+                self.checked += 1
+            self.shipped += 1
+            out.append((encoded, action))
+        return out
 
 
 def potential(facts: dict[str, Any] | None) -> float:
@@ -220,11 +268,12 @@ def prepare(
     value_of: Callable[[list[Encoded]], list[float]],
     settings: Settings,
 ) -> list[Prepared]:
-    """Re-encode recorded menus exactly, then compute GAE advantages and returns."""
+    """Take each recorded menu's exact encoding, then compute GAE advantages and returns."""
     if settings.credit not in {"flat", "two_level"}:
         raise ValueError("Declare a known credit layout")
     from spireshift.entity_policy import public_facts
 
+    check = EncodingCheck()
     prepared: list[Prepared] = []
     finals: list[Encoded] = []
     final_index: list[int] = []
@@ -232,7 +281,7 @@ def prepare(
     for i, episode in enumerate(episodes):
         steps = [
             Prepared(
-                [(encode(unpack(blob)), action) for blob, action in s["factors"]],
+                check.factors(s),
                 s["log_probability"],
                 s["value"],
             )
@@ -276,24 +325,63 @@ def prepare(
     return prepared
 
 
-def evaluate(
-    model: EntityPolicy, steps: Sequence[Prepared], device: torch.device
-) -> tuple[Tensor, Tensor, Tensor]:
-    """Joint log-probability of each step's answer, its entropy, and value outputs."""
+@dataclass
+class Planned:
+    """A minibatch padded on the CPU ahead of time, in the exact layout ``evaluate`` uses."""
+
+    groups: list[list[int]]
+    batches: list[Batch]
+    owner: Tensor
+    chosen: Tensor
+    first: Tensor
+    count: int
+
+
+def plan(steps: Sequence[Prepared]) -> Planned:
     flat = [e for s in steps for e, _ in s.factors]
-    owner = torch.tensor([i for i, s in enumerate(steps) for _ in s.factors], device=device)
-    chosen = torch.tensor([a for s in steps for _, a in s.factors], device=device)
-    first = torch.tensor(
-        np.cumsum([0] + [len(s.factors) for s in steps])[:-1], dtype=torch.long, device=device
+    groups = chunks(flat)
+    return Planned(
+        groups,
+        [collate([flat[i] for i in group]) for group in groups],
+        torch.tensor([i for i, s in enumerate(steps) for _ in s.factors]),
+        torch.tensor([a for s in steps for _, a in s.factors]),
+        torch.tensor(np.cumsum([0] + [len(s.factors) for s in steps])[:-1], dtype=torch.long),
+        len(steps),
     )
-    logits, values = forward_all(model, flat, device)
+
+
+def evaluate_planned(
+    model: EntityPolicy, planned: Planned, device: torch.device
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Same arithmetic as ``forward_all`` followed by the joint answer probability."""
+    parts = []
+    for group, batch in zip(planned.groups, planned.batches, strict=True):
+        logits, values = model(batch.to(device))
+        parts.append((group, logits, values))
+    width = max(p[1].shape[1] for p in parts)
+    order = torch.tensor([i for g, _, _ in parts for i in g], device=device)
+    logits = torch.cat(
+        [nn.functional.pad(x, (0, width - x.shape[1]), value=float("-inf")) for _, x, _ in parts]
+    )
+    values = torch.cat([v for _, _, v in parts])
+    inverse = torch.empty_like(order)
+    inverse[order] = torch.arange(len(order), device=device)
+    logits, values = logits[inverse], values[inverse]
+    owner, chosen = planned.owner.to(device), planned.chosen.to(device)
     logs = torch.log_softmax(logits, -1)
     picked = logs.gather(1, chosen.unsqueeze(1)).squeeze(1)
     probability = logs.exp()
     entropy = -(probability * logs.masked_fill(~torch.isfinite(logs), 0.0)).sum(-1)
-    joint = torch.zeros(len(steps), device=device).index_add(0, owner, picked)
-    spread = torch.zeros(len(steps), device=device).index_add(0, owner, entropy)
-    return joint, spread, values[first]
+    joint = torch.zeros(planned.count, device=device).index_add(0, owner, picked)
+    spread = torch.zeros(planned.count, device=device).index_add(0, owner, entropy)
+    return joint, spread, values[planned.first.to(device)]
+
+
+def evaluate(
+    model: EntityPolicy, steps: Sequence[Prepared], device: torch.device
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Joint log-probability of each step's answer, its entropy, and value outputs."""
+    return evaluate_planned(model, plan(steps), device)
 
 
 def ema_update(ema: EntityPolicy, model: EntityPolicy, decay: float) -> None:
@@ -318,6 +406,97 @@ def level_weights(chunk: Sequence[Prepared], settings: Settings) -> list[float] 
         settings.run_share / big if s.big_picture else (1 - settings.run_share) / rest
         for s in chunk
     ]
+
+
+@dataclass
+class Minibatch:
+    """Everything one update needs, built on the CPU by the padding thread."""
+
+    chunk: list[Prepared]
+    planned: Planned
+    weights: Tensor | None
+    old: Tensor
+    proximal: Tensor | None
+    advantage: Tensor
+    target: Tensor
+    auxiliary: Tensor
+    auxiliary_mask: Tensor
+    levels: dict[bool, list[int]]
+
+
+def minibatch(
+    chunk: list[Prepared],
+    settings: Settings,
+    scale: dict[bool, tuple[float, float]],
+    two_level: bool,
+) -> Minibatch:
+    weights = level_weights(chunk, settings)
+    return Minibatch(
+        chunk,
+        plan(chunk),
+        None if weights is None else torch.tensor(weights),
+        torch.tensor([s.old_log_probability for s in chunk]),
+        torch.tensor([s.proximal_log_probability for s in chunk]) if settings.decoupled else None,
+        torch.tensor(
+            [(s.advantage - scale[s.big_picture][0]) / scale[s.big_picture][1] for s in chunk]
+        ),
+        torch.tensor([s.target for s in chunk]),
+        torch.tensor([s.auxiliary for s in chunk]),
+        torch.tensor([s.auxiliary_mask for s in chunk]),
+        {
+            flag: [i for i, s in enumerate(chunk) if s.big_picture == flag]
+            for flag in ((True, False) if two_level else ())
+        },
+    )
+
+
+def prefetched(make: Callable[[list[int]], Minibatch], batches: list[list[int]]) -> Any:
+    """Yield minibatches in order while a background thread pads the next ones."""
+    ready: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=2)
+    stop = threading.Event()
+
+    def produce() -> None:
+        try:
+            for batch in batches:
+                item = ("ok", make(batch))
+                while not stop.is_set():
+                    try:
+                        ready.put(item, timeout=0.1)
+                        break
+                    except queue.Full:
+                        continue
+                if stop.is_set():
+                    return
+            ready.put(("done", None))
+        except BaseException as error:  # noqa: BLE001 - handed to the learner thread
+            ready.put(("error", error))
+
+    worker = threading.Thread(target=produce, daemon=True)
+    worker.start()
+    try:
+        while True:
+            kind, value = ready.get()
+            if kind == "done":
+                return
+            if kind == "error":
+                raise value
+            yield value
+    finally:
+        stop.set()
+        worker.join(timeout=5)
+
+
+def proximal_log_probabilities(
+    model: EntityPolicy, steps: list[Prepared], settings: Settings, device: torch.device
+) -> None:
+    """Record each step's answer probability under the weights at the start of this update."""
+    model.eval()
+    with torch.inference_mode():
+        for lo in range(0, len(steps), settings.minibatch_steps):
+            chunk = steps[lo : lo + settings.minibatch_steps]
+            joint, _, _ = evaluate(model, chunk, device)
+            for step, value in zip(chunk, joint.tolist(), strict=True):
+                step.proximal_log_probability = value
 
 
 def fit(
@@ -354,11 +533,29 @@ def fit(
     order = list(range(len(steps)))
     big = [i for i, s in enumerate(steps) if s.big_picture]
     rest = [i for i, s in enumerate(steps) if not s.big_picture]
+    staleness: dict[str, Any] = {}
+    if settings.decoupled:
+        proximal_log_probabilities(model, steps, settings, device)
+        proximal = [s.proximal_log_probability for s in steps]
+        if any(x is None for x in proximal):
+            raise ValueError("A step has no proximal probability")
+        gaps = np.array([s.old_log_probability for s in steps]) - np.array(proximal, dtype=float)
+        weights = np.exp(-gaps)
+        staleness = {
+            "behavior_to_proximal_kl": float(gaps.mean()),
+            "weight_mean": float(np.minimum(weights, settings.stale_weight_cap).mean()),
+            "weight_capped_fraction": float((weights > settings.stale_weight_cap).mean()),
+        }
     model.train()
     updates, stop = 0, "epoch_limit"
-    totals: dict[str, float] = {"policy": 0.0, "value": 0.0, "auxiliary": 0.0, "entropy": 0.0}
+    totals: dict[str, list[Tensor]] = {"policy": [], "value": [], "auxiliary": [], "entropy": []}
     kl = 0.0
     level_kl: dict[str, float | None] = {}
+    waited = 0.0
+
+    def make(batch: list[int]) -> Minibatch:
+        return minibatch([steps[i] for i in batch], settings, scale, two_level)
+
     for epoch in range(settings.epochs):
         if two_level:
             # Same mix of the two levels in every minibatch.
@@ -376,34 +573,45 @@ def fit(
                 order[lo : lo + settings.minibatch_steps]
                 for lo in range(0, len(order), settings.minibatch_steps)
             ]
-        kls = []
-        split_kls: dict[bool, list[float]] = {True: [], False: []}
-        for batch in batches:
-            chunk = [steps[i] for i in batch]
-            weights = level_weights(chunk, settings)
-            w = None if weights is None else torch.tensor(weights, device=device)
+        # Read back once per epoch, in update order, so the arithmetic matches a per-update read.
+        kls: list[Tensor] = []
+        split_kls: dict[bool, list[Tensor]] = {True: [], False: []}
+        source = prefetched(make, batches)
+        while True:
+            t = time.monotonic()
+            item = next(source, None)
+            waited += time.monotonic() - t
+            if item is None:
+                break
+            w = None if item.weights is None else item.weights.to(device)
 
             def average(x: Tensor, w: Tensor | None = w) -> Tensor:
                 return x.mean() if w is None else (x * w).sum()
 
-            joint, entropy, values = evaluate(model, chunk, device)
-            old = torch.tensor([s.old_log_probability for s in chunk], device=device)
-            adv = torch.tensor(
-                [(s.advantage - scale[s.big_picture][0]) / scale[s.big_picture][1] for s in chunk],
-                device=device,
-            )
-            ratio = torch.exp(joint - old)
-            surrogate = torch.min(
-                ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
-            )
+            joint, entropy, values = evaluate_planned(model, item.planned, device)
+            old = item.old.to(device)
+            adv = item.advantage.to(device)
+            if item.proximal is None:
+                ratio = torch.exp(joint - old)
+                surrogate = torch.min(
+                    ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
+                )
+                reference = old
+            else:
+                reference = item.proximal.to(device)
+                ratio = torch.exp(joint - reference)
+                behavior = torch.exp(reference - old).clamp(max=settings.stale_weight_cap)
+                surrogate = behavior * torch.min(
+                    ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
+                )
             policy_loss = -average(surrogate)
-            target = torch.tensor([s.target for s in chunk], device=device)
+            target = item.target.to(device)
             if w is None:
                 value_loss = nn.functional.mse_loss(values[:, 0], target)
             else:
                 value_loss = average((values[:, 0] - target) ** 2)
-            aux_target = torch.tensor([s.auxiliary for s in chunk], device=device)
-            aux_mask = torch.tensor([s.auxiliary_mask for s in chunk], device=device)
+            aux_target = item.auxiliary.to(device)
+            aux_mask = item.auxiliary_mask.to(device)
             aux = nn.functional.binary_cross_entropy_with_logits(
                 values[:, 1:], aux_target, reduction="none"
             )
@@ -422,29 +630,34 @@ def fit(
             ema_update(ema, model, settings.ema_decay)
             updates += 1
             with torch.no_grad():
-                moved = old - joint
-                kls.append(float(average(moved)))
-                if two_level:
-                    for flag in (True, False):
-                        mine = [i for i, s in enumerate(chunk) if s.big_picture == flag]
-                        if mine:
-                            split_kls[flag].append(float(moved[mine].mean()))
+                moved = reference - joint
+                kls.append(average(moved))
+                for flag, mine in item.levels.items():
+                    if mine:
+                        split_kls[flag].append(moved[mine].mean())
             for name, value in (
                 ("policy", policy_loss),
                 ("value", value_loss),
                 ("auxiliary", aux_loss),
                 ("entropy", entropy_mean),
             ):
-                totals[name] += float(value.detach())
-        kl = sum(kls) / max(1, len(kls))
+                totals[name].append(value.detach())
+        kl_values = [float(x) for x in kls]
+        kl = sum(kl_values) / max(1, len(kl_values))
         if two_level:
             for flag, name in ((True, "big_picture"), (False, "fight")):
-                found = split_kls[flag]
+                found = [float(x) for x in split_kls[flag]]
                 level_kl[f"{name}_approximate_kl"] = sum(found) / len(found) if found else None
         if kl > settings.target_kl:
             stop = f"target_kl_after_epoch_{epoch + 1}"
             break
     model.eval()
+    mean_losses = {}
+    for name, values_of in totals.items():
+        total = 0.0
+        for x in values_of:
+            total += float(x)
+        mean_losses[f"mean_{name}_loss"] = total / max(1, updates)
     return {
         "steps": len(steps),
         "factors": sum(len(s.factors) for s in steps),
@@ -454,7 +667,9 @@ def fit(
         "advantage_mean": mean,
         "advantage_std": std,
         **({"credit": "two_level", **levels, **level_kl} if two_level else {}),
-        **{f"mean_{k}_loss": v / max(1, updates) for k, v in totals.items()},
+        **({"staleness": staleness} if settings.decoupled else {}),
+        **mean_losses,
+        "batch_wait_seconds": round(waited, 2),
     }
 
 

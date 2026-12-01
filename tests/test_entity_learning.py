@@ -519,3 +519,216 @@ def test_campfire_choices_are_split_by_hp_band() -> None:
         "hp_40_to_69": {"offered": 0, "smith": 0, "rest": 0},
         "hp_70_up": {"offered": 1, "smith": 1, "rest": 0},
     }
+
+
+def shipped(answer: EntityAnswer, status: str) -> dict[str, Any]:
+    episode = episode_from(answer, status)
+    for record, step in zip(episode["steps"], answer.steps, strict=True):
+        record["encoded"] = step.encoded
+    return episode
+
+
+def test_shipped_encodings_match_reencoding_and_a_wrong_one_is_caught() -> None:
+    from spireshift.entity_ppo import ENCODING_CHECK_EVERY
+
+    model = new_model(SMALL, 7)
+    player = Player(model)
+    answers = [play(player, 5, seed=str(i)) for i in range(4)]
+    assert all(len(s.encoded) == len(s.factors) for a in answers for s in a.steps)
+    settings = Settings(minibatch_steps=8)
+    value_of = value_function(model, cpu())
+    plain = prepare([episode_from(a, "died") for a in answers], value_of, settings)
+    fast = prepare([shipped(a, "died") for a in answers], value_of, settings)
+    for a, b in zip(plain, fast, strict=True):
+        assert all(
+            x.same(y) and i == j for (x, i), (y, j) in zip(a.factors, b.factors, strict=True)
+        )
+        assert (a.advantage, a.target) == (b.advantage, b.target)
+    # Every shipped encoding equals re-encoding its recorded menu, not only the sampled ones.
+    for a in answers:
+        for s in a.steps:
+            pairs = zip(s.factors, s.encoded, strict=True)
+            assert all(encode(unpack(blob)).same(e) for (blob, _), e in pairs)
+    wrong = shipped(answers[0], "died")
+    wrong["steps"][0]["encoded"] = [answers[1].steps[-1].encoded[0]]  # a different menu
+    with pytest.raises(ValueError, match="differs"):
+        prepare([wrong], value_function(model, cpu()), settings)
+    assert ENCODING_CHECK_EVERY >= 1
+
+
+def cpu() -> Any:
+    return torch.device("cpu")
+
+
+def fitted(settings: Settings, stale: float = 0.0) -> tuple[Any, dict[str, Any]]:
+    model = new_model(SMALL, 8)
+    player = Player(model)
+    episodes = [
+        shipped(play(player, 4, seed=str(i)), "fight_won" if i % 2 else "died") for i in range(6)
+    ]
+    steps = prepare(episodes, value_function(model, cpu()), settings)
+    for s in steps:
+        s.old_log_probability -= stale  # as if an older player had chosen these answers
+    ema = new_model(SMALL, 8)
+    ema.load_state_dict(model.state_dict())
+    # Plain SGD: Adam would magnify float rounding in near-zero gradients.
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    return model, fit(model, ema, optimizer, steps, settings, cpu(), seed=3)
+
+
+def test_decoupled_ppo_equals_ppo_without_lag_and_caps_stale_weights() -> None:
+    plain_model, plain = fitted(Settings(minibatch_steps=8))
+    same_model, same = fitted(Settings(minibatch_steps=8, decoupled=True))
+    assert plain["updates"] == same["updates"]
+    for a, b in zip(plain_model.parameters(), same_model.parameters(), strict=True):
+        assert torch.allclose(a, b, atol=1e-5)
+    assert abs(same["staleness"]["behavior_to_proximal_kl"]) < 1e-5
+    assert same["staleness"]["weight_capped_fraction"] == 0.0
+    # Answers made much likelier since they were played get the capped weight.
+    _, lagged = fitted(Settings(minibatch_steps=8, decoupled=True, stale_weight_cap=2.0), stale=1.0)
+    assert lagged["staleness"]["weight_capped_fraction"] == 1.0
+    assert math.isclose(lagged["staleness"]["weight_mean"], 2.0)
+    assert lagged["updates"] > 0 and math.isfinite(lagged["mean_policy_loss"])
+
+
+def test_main_v6_is_main_v5_with_overlapped_rounds() -> None:
+    from spireshift.entity_training import PLANS
+
+    v5, v6 = PLANS["main-v5"], PLANS["main-v6"]
+    assert {k for k in {**v5, **v6} if v5.get(k) != v6.get(k)} == {
+        "area",
+        "train_prefix",
+        "overlap",
+        "ppo",
+    }
+    assert {k: v for k, v in v6["ppo"].items() if v5["ppo"].get(k) != v} == {
+        "decoupled": True,
+        "stale_weight_cap": 2.0,
+    }
+    Settings(**v6["ppo"])
+
+
+def fake_trainer(tmp_path: Any, monkeypatch: Any, rounds: int, overlap: bool) -> Any:
+    """A Trainer whose games are played by the offline test player in threads."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from spireshift import entity_game, entity_training
+    from spireshift.entity_model import EntityPolicy
+
+    plan = {
+        **entity_training.PLANS["control"],
+        "area": "area",
+        "rounds": rounds,
+        "runs_per_round": 3,
+        "fight_starts": {},
+        "fight_attempts": {},
+        "development_every": 1000,
+        "model": {"width": 32, "layers": 2, "heads": 4, "feedforward": 64},
+        "ppo": {"minibatch_steps": 8, "decoupled": overlap},
+        "overlap": overlap,
+    }
+    monkeypatch.setitem(entity_training.PLANS, "fake", plan)
+
+    def game(job: dict[str, Any]) -> dict[str, Any]:
+        saved = torch.load(job["model_path"], weights_only=False)
+        module = EntityPolicy(ModelConfig(**saved["config"]))
+        module.load_state_dict(saved["weights"])
+        answer = play(Player(module), 3, seed=job["stream"])
+        played = shipped(answer, "died")
+        return {
+            **played,
+            "tag": job["tag"],
+            "seed": job["seed"],
+            "model_id": saved["model_id"],
+            "fights": [],
+            "rest_sites": {},
+            "decisions": len(answer.steps),
+            "completed_acts": 0,
+            "seconds": 0.1,
+            "timing": {},
+            "prefix_decisions": 0,
+        }
+
+    monkeypatch.setattr(entity_game, "episode", game)
+    trainer = entity_training.Trainer(tmp_path, "fake")
+    monkeypatch.setattr(trainer, "guards", lambda: (None, None, None))
+    monkeypatch.setattr(trainer, "check_guards", lambda *a: None)
+    monkeypatch.setattr(trainer, "starts", lambda: [])
+    monkeypatch.setattr(trainer, "pool", lambda: ThreadPoolExecutor(2))
+    trainer.source_path = tmp_path / "unused"
+    return trainer
+
+
+def test_overlapped_rounds_play_exactly_one_update_behind(tmp_path: Any, monkeypatch: Any) -> None:
+    import json
+
+    from spireshift import entity_training
+
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=4, overlap=True)
+    starts: list[str] = []
+    real_fit = entity_training.fit
+
+    def recording_fit(model: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        starts.append(model_identity(model))
+        return real_fit(model, *args, **kwargs)
+
+    monkeypatch.setattr(entity_training, "fit", recording_fit)
+    progress = trainer.train()
+    played = [r["play_model_id"] for r in progress["rounds"]]
+    assert len(played) == 4 and len(starts) == 4
+    assert played[0] == played[1] == starts[0]  # round 2 starts before round 1's update
+    for r in range(2, 4):  # round r+1 plays the weights round r-1's update started from
+        assert played[r] == starts[r - 1]
+    assert all(r["overlapped"] and "staleness" in r["fit"] for r in progress["rounds"])
+    saved = json.loads((tmp_path / "area/progress.json").read_text())
+    assert "round_in_progress" not in saved and "round_ahead" not in saved
+    assert saved["next_world"] == 1 + 4 * 3
+
+
+def test_interrupted_overlap_retires_both_rounds(tmp_path: Any, monkeypatch: Any) -> None:
+    import json
+
+    from spireshift import entity_training
+
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=3, overlap=True)
+    real_fit = entity_training.fit
+    calls = [0]
+
+    def failing_fit(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls[0] += 1
+        if calls[0] == 2:
+            raise KeyboardInterrupt
+        return real_fit(*args, **kwargs)
+
+    monkeypatch.setattr(entity_training, "fit", failing_fit)
+    with pytest.raises(KeyboardInterrupt):
+        trainer.train()
+    saved = json.loads((tmp_path / "area/progress.json").read_text())
+    assert saved["round_in_progress"]["round"] == 2 and saved["round_ahead"]["round"] == 3
+    monkeypatch.setattr(entity_training, "fit", real_fit)
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=3, overlap=True)
+    progress = trainer.train()
+    assert [x["round"] for x in progress["interrupted_rounds"]] == [2, 3]
+    assert [r["round"] for r in progress["rounds"]] == [1, 2, 3]
+    assert progress["next_world"] == 1 + 5 * 3  # interrupted worlds are never played again
+    tags = sorted(p.name for p in (tmp_path / "area/weights").iterdir())
+    assert "play-r0003.pt" in tags
+
+
+def test_rounds_without_overlap_still_play_the_latest_weights(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    from spireshift import entity_training
+
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=3, overlap=False)
+    starts: list[str] = []
+    real_fit = entity_training.fit
+
+    def recording_fit(model: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        starts.append(model_identity(model))
+        return real_fit(model, *args, **kwargs)
+
+    monkeypatch.setattr(entity_training, "fit", recording_fit)
+    progress = trainer.train()
+    assert [r["play_model_id"] for r in progress["rounds"]] == starts
+    assert not any(r["overlapped"] or "staleness" in r["fit"] for r in progress["rounds"])

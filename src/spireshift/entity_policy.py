@@ -170,6 +170,9 @@ class Step:
     log_probability: float
     value: float
     facts: dict[str, Any]
+    # The encoding the player scored for each factor's menu, shipped so the learner
+    # need not rebuild it (it re-encodes a fixed sample to prove they are identical).
+    encoded: list[Encoded] = field(default_factory=list)
 
 
 class EntityAnswer(AnswerPolicy):
@@ -179,6 +182,7 @@ class EntityAnswer(AnswerPolicy):
         super().__init__(core)  # type: ignore[arg-type]
         self.steps: list[Step] = []
         self.factors: list[tuple[bytes, int]] = []
+        self.encodings: list[Encoded] = []
         self.logp = 0.0
         self.first_value = 0.0
         self.facts: dict[str, Any] = {}
@@ -208,10 +212,13 @@ class EntityAnswer(AnswerPolicy):
         last, self.last = self.last, None
         assert last is not None
         self.factors.append((last.effective, last.action))
+        self.encodings.append(last.encoded)
         self.logp += last.log_probability
         if receipt["delivery_domain"] == "native":
-            self.steps.append(Step(self.factors, self.logp, self.first_value, self.facts))
-            self.factors, self.logp = [], 0.0
+            self.steps.append(
+                Step(self.factors, self.logp, self.first_value, self.facts, self.encodings)
+            )
+            self.factors, self.encodings, self.logp = [], [], 0.0
 
     @property
     def unfinished(self) -> bool:

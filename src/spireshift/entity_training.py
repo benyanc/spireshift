@@ -33,7 +33,8 @@ import os
 import random
 import statistics
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +142,20 @@ PLANS["main-v5"] = {
         "run_lam": 0.99,
         "run_share": 0.5,
     },
+}
+# main-v5 with overlapped rounds: the next round's games start as soon as this round's
+# games end, with the weights from before this round's update, so the game processes
+# never wait for the learner. Play is always exactly one update behind (never more,
+# whatever the timing), and decoupled PPO corrects for it: the clip uses the weights at
+# the start of each update, and each step is weighted by how much likelier those weights
+# make its answer than the weights that played it (capped at 2). Everything else is
+# main-v5, from the same copy of main-v2's round-221 player; training worlds are new.
+PLANS["main-v6"] = {
+    **PLANS["main-v5"],
+    "area": "artifacts/entity-learning/main-v6",
+    "train_prefix": "SP1RESH1FTA8EZ",
+    "overlap": True,
+    "ppo": {**PLANS["main-v5"]["ppo"], "decoupled": True, "stale_weight_cap": 2.0},
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -346,6 +361,23 @@ def filter_starts(
     return kept, record
 
 
+@dataclass
+class Launched:
+    """A round whose episodes are submitted to the game processes."""
+
+    round: int
+    label: str
+    play_id: str
+    first: int
+    count: int
+    kinds: list[str]
+    futures: list[Future[dict[str, Any]]]
+    began: float
+
+    def results(self) -> list[dict[str, Any]]:
+        return [f.result() for f in self.futures]
+
+
 class Trainer:
     def __init__(self, root: Path, name: str) -> None:
         self.root, self.name = root, name
@@ -404,8 +436,6 @@ class Trainer:
         )
 
     def train(self) -> dict[str, Any]:
-        from spireshift.entity_game import episode
-
         before, profile, tools = self.guards()
         starts = self.starts()
         pools = {k: [s for s in starts if s["type"] == k] for k in ("boss", "elite")}
@@ -481,72 +511,37 @@ class Trainer:
             optimizer.load_state_dict(saved["optimizer"])
         for group in optimizer.param_groups:
             group["lr"] = progress["schedule"]["learning_rate"]
-        if progress.get("round_in_progress"):
-            # The interrupted round's worlds stay used; its episodes never become experience.
-            progress["interrupted_rounds"].append(progress.pop("round_in_progress"))
+        for key in ("round_in_progress", "round_ahead"):
+            if progress.get(key):
+                # An interrupted round's worlds stay used; its episodes never become experience.
+                progress["interrupted_rounds"].append(progress.pop(key))
         atomic_json(progress_path, progress)
+        overlap = bool(self.plan.get("overlap"))
+        if overlap and not self.settings.decoupled:
+            raise ValueError("Overlapped rounds need decoupled PPO")
         pool = self.pool()
+        last_end: float | None = None
         try:
+            ahead: Launched | None = None
             while len(progress["rounds"]) < self.plan["rounds"]:
                 r = len(progress["rounds"]) + 1
-                began = time.monotonic()
-                play_path = self.out / "weights" / f"play-r{r:04d}.pt"
-                play_id = save_weights(play_path, model)
+                launched = ahead or self.launch(pool, progress, progress_path, model, pools, r)
+                ahead = None
+                if launched.round != r:
+                    raise ValueError("Rounds launched out of order")
+                results = launched.results()
+                played = time.monotonic() - launched.began
+                if overlap and r < self.plan["rounds"]:
+                    # The next round starts now with the weights from before this update:
+                    # always exactly one update behind, however long either side takes.
+                    ahead = self.launch(pool, progress, progress_path, model, pools, r + 1, True)
+                began, play_id, kinds = launched.began, launched.play_id, launched.kinds
                 schedule = progress["schedule"]
-                count = schedule["runs_per_round"]
-                first = progress["next_world"]
-                train_worlds = worlds(self.plan["train_prefix"], first, count, 5)
-                progress["next_world"] = first + count
-                progress["round_in_progress"] = {"round": r, "worlds": [first, first + count - 1]}
-                atomic_json(progress_path, progress)
-                # A round retried after an interruption gets its own label, so no stream,
-                # sample or probe folder of the interrupted try is ever played again.
-                retry = 1 + sum(x["round"] == r for x in progress["interrupted_rounds"])
-                label = f"r{r:04d}" if retry == 1 else f"r{r:04d}t{retry}"
-                progress["round_in_progress"]["label"] = label
-                atomic_json(progress_path, progress)
-                rng = random.Random(f"entity-{self.name}-round-{label}")
-                jobs: list[dict[str, Any]] = []
-                kinds: list[str] = []
-                for i, seed in enumerate(train_worlds):
-                    jobs.append(
-                        {
-                            "kind": "run",
-                            "seed": seed,
-                            "stream": f"{seed}|entity-{label}",
-                            "tag": f"{label}-run-{i:03d}",
-                            "model_path": str(play_path),
-                            "out": str(self.out),
-                            "maximum_decisions": self.plan["run_maximum_decisions"],
-                        }
-                    )
-                    kinds.append("run")
-                for kind, wanted in self.plan["fight_starts"].items():
-                    chosen = rng.sample(pools[kind], min(wanted, len(pools[kind])))
-                    for s in chosen:
-                        for a in range(self.plan["fight_attempts"][kind]):
-                            jobs.append(
-                                {
-                                    "kind": "fight",
-                                    "seed": s["seed"],
-                                    "start": s,
-                                    "source_path": str(self.source_path),
-                                    "stream": f"{s['seed']}#{s['index']}|entity-{label}-a{a:02d}",
-                                    "tag": f"{label}-{kind}-{s['seed'][-4:]}-{s['index']}-{a:02d}",
-                                    "model_path": str(play_path),
-                                    "out": str(self.out),
-                                }
-                            )
-                            kinds.append(kind)
-                taken = [j["tag"] for j in jobs if (self.out / "probes" / j["tag"]).exists()]
-                if taken:
-                    raise ValueError(f"Probe folders already exist, refusing to reuse: {taken[:3]}")
-                results = list(pool.map(episode, jobs))
+                first, count = launched.first, launched.count
                 failed = check_failures(results, f"round {r}")
                 if any(x["status"] != "failed" and x["model_id"] != play_id for x in results):
                     raise ValueError("An episode was played by different weights")
                 clean = [x for x in results if x["status"] != "failed"]
-                played = time.monotonic() - began
                 t = time.monotonic()
                 steps = prepare(clean, value_function(model, device), self.settings)
                 del clean
@@ -573,6 +568,10 @@ class Trainer:
                     "fit_seconds": round(fit_seconds, 1),
                     "memory": memory(device),
                     "round_seconds": round(time.monotonic() - began, 1),
+                    "round_interval_seconds": None
+                    if last_end is None
+                    else round(time.monotonic() - last_end, 1),
+                    "overlapped": overlap,
                     "failed": failed,
                     "device": str(device),
                 }
@@ -580,6 +579,9 @@ class Trainer:
                 self.update_schedule(progress, entry, optimizer)
                 progress["rounds"].append(entry)
                 progress.pop("round_in_progress", None)
+                if "round_ahead" in progress:
+                    progress["round_in_progress"] = progress.pop("round_ahead")
+                last_end = time.monotonic()
                 self.save_state(state_path, model, ema, optimizer, r)
                 self.prune(r)
                 atomic_json(progress_path, progress)
@@ -598,6 +600,75 @@ class Trainer:
         self.check_guards(before, profile, tools)
         finished: dict[str, Any] = progress
         return finished
+
+    def launch(
+        self,
+        pool: ProcessPoolExecutor,
+        progress: dict[str, Any],
+        progress_path: Path,
+        model: EntityPolicy,
+        pools: dict[str, list[dict[str, Any]]],
+        r: int,
+        ahead: bool = False,
+    ) -> Launched:
+        """Save this round's play weights, declare its worlds and submit its episodes."""
+        from spireshift.entity_game import episode
+
+        began = time.monotonic()
+        key = "round_ahead" if ahead else "round_in_progress"
+        play_path = self.out / "weights" / f"play-r{r:04d}.pt"
+        play_id = save_weights(play_path, model)
+        schedule = progress["schedule"]
+        count = schedule["runs_per_round"]
+        first = progress["next_world"]
+        train_worlds = worlds(self.plan["train_prefix"], first, count, 5)
+        progress["next_world"] = first + count
+        progress[key] = {"round": r, "worlds": [first, first + count - 1]}
+        atomic_json(progress_path, progress)
+        # A round retried after an interruption gets its own label, so no stream,
+        # sample or probe folder of the interrupted try is ever played again.
+        retry = 1 + sum(x["round"] == r for x in progress["interrupted_rounds"])
+        label = f"r{r:04d}" if retry == 1 else f"r{r:04d}t{retry}"
+        progress[key]["label"] = label
+        atomic_json(progress_path, progress)
+        rng = random.Random(f"entity-{self.name}-round-{label}")
+        jobs: list[dict[str, Any]] = []
+        kinds: list[str] = []
+        for i, seed in enumerate(train_worlds):
+            jobs.append(
+                {
+                    "kind": "run",
+                    "seed": seed,
+                    "stream": f"{seed}|entity-{label}",
+                    "tag": f"{label}-run-{i:03d}",
+                    "model_path": str(play_path),
+                    "out": str(self.out),
+                    "maximum_decisions": self.plan["run_maximum_decisions"],
+                }
+            )
+            kinds.append("run")
+        for kind, wanted in self.plan["fight_starts"].items():
+            chosen = rng.sample(pools[kind], min(wanted, len(pools[kind])))
+            for s in chosen:
+                for a in range(self.plan["fight_attempts"][kind]):
+                    jobs.append(
+                        {
+                            "kind": "fight",
+                            "seed": s["seed"],
+                            "start": s,
+                            "source_path": str(self.source_path),
+                            "stream": f"{s['seed']}#{s['index']}|entity-{label}-a{a:02d}",
+                            "tag": f"{label}-{kind}-{s['seed'][-4:]}-{s['index']}-{a:02d}",
+                            "model_path": str(play_path),
+                            "out": str(self.out),
+                        }
+                    )
+                    kinds.append(kind)
+        taken = [j["tag"] for j in jobs if (self.out / "probes" / j["tag"]).exists()]
+        if taken:
+            raise ValueError(f"Probe folders already exist, refusing to reuse: {taken[:3]}")
+        futures = [pool.submit(episode, job) for job in jobs]
+        return Launched(r, label, play_id, first, count, kinds, futures, began)
 
     def panel(
         self, pool: ProcessPoolExecutor, path: Path, seeds: list[str], label: str
