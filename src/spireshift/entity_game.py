@@ -16,10 +16,12 @@ the model and the rest, so throughput limits are measured, not guessed.
 from __future__ import annotations
 
 import copy
+import fcntl
 import json
 import shutil
 import time
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,10 @@ from spireshift.native_win4_plan import AnswerPolicy
 SCHEMA = "entity-native-episode-v1"
 RUN_WALL_SECONDS = 3600
 FIGHT_WALL_SECONDS = 300
+# At most this many games start at once across all worker processes. Starting many
+# at the same moment on a memory-tight Mac stalls them past the game's own 15 s
+# start deadline; the gate only orders startups and never changes a game.
+STARTUP_SLOTS = 3
 WORKER: dict[str, Any] = {}
 
 
@@ -125,6 +131,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
     target = Path(job["out"]) / "probes" / job["tag"]
     timing = {"native": 0.0, "project": 0.0, "model": 0.0, "commit": 0.0}
     created = False
+    gate = ExitStack()
     try:
         player = load_player(job["model_path"], job.get("greedy", False))
 
@@ -142,6 +149,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         target.mkdir(parents=True)
         created = True
         limits = ctx["config"]["plan"]
+        gate.enter_context(startup_slot(Path(job["out"]) / "startup-slots"))
         with STARTUP:
             native = LearningWorker(ctx, target / "worker")
             converter = SelectorBridge(
@@ -160,6 +168,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             t = time.monotonic()
             current = native.request("mount", seed=seed, timeout=25)
             timing["native"] += time.monotonic() - t
+            gate.close()
             while True:
                 t = time.monotonic()
                 frame = converter.project(current["snapshot"], current["reads"], None, boundary)
@@ -298,6 +307,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         if created:  # never write into a folder this episode did not create
             (target / "failure.json").write_text(json.dumps(failure, indent=1) + "\n")
         return failure
+    finally:
+        gate.close()
 
 
 def deck_facts(public: dict[str, Any]) -> dict[str, Any]:
@@ -331,6 +342,27 @@ def count_rest(tally: dict[str, int], public: dict[str, Any], index: int) -> Non
             tally["smith"] = tally.get("smith", 0) + 1
         elif chosen == "Rest":
             tally["rest_over_smith"] = tally.get("rest_over_smith", 0) + 1
+
+
+@contextmanager
+def startup_slot(folder: Path) -> Iterator[None]:
+    """Hold one of ``STARTUP_SLOTS`` cross-process file locks while a game starts."""
+    folder.mkdir(parents=True, exist_ok=True)
+    while True:
+        for i in range(STARTUP_SLOTS):
+            handle = (folder / f"slot-{i}.lock").open("a")
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handle.close()
+                continue
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+                handle.close()
+            return
+        time.sleep(0.05)
 
 
 def start_key(start: dict[str, Any]) -> str:

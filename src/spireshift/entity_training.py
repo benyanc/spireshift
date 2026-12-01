@@ -709,8 +709,15 @@ def main() -> None:
     parser.add_argument("command", choices=("train", "baseline", "final"))
     parser.add_argument("plan", choices=sorted(PLANS))
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument(
+        "--processes", type=int, help="game processes (speed only; results do not depend on it)"
+    )
     args = parser.parse_args()
     trainer = Trainer(Path.cwd(), args.plan)
+    if args.processes is not None:
+        if not 1 <= args.processes <= 16:
+            raise SystemExit("Use between 1 and 16 game processes")
+        trainer.plan = {**trainer.plan, "processes": args.processes}
     if args.command == "train":
         result = trainer.train()
         print(json.dumps({"rounds": len(result["rounds"]), "area": trainer.plan["area"]}))

@@ -339,3 +339,29 @@ def test_fight_end_hp_reward_pays_hp_only_when_fights_end() -> None:
     # A death inside a fight loses the HP the fight started with.
     died = {"status": "died", "steps": [{"facts": f} for f in facts[:3]]}
     assert math.isclose(episode_rewards(died, None, "fight_end")[-1], -0.1 * 0.6)
+
+
+def test_startup_gate_limits_simultaneous_starts(tmp_path: Any) -> None:
+    import threading
+
+    from spireshift import entity_game
+
+    inside, peak, lock = [0], [0], threading.Lock()
+
+    def start() -> None:
+        with entity_game.startup_slot(tmp_path):
+            with lock:
+                inside[0] += 1
+                peak[0] = max(peak[0], inside[0])
+            import time
+
+            time.sleep(0.05)
+            with lock:
+                inside[0] -= 1
+
+    threads = [threading.Thread(target=start) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert 1 <= peak[0] <= entity_game.STARTUP_SLOTS
