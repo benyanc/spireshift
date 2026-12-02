@@ -925,3 +925,24 @@ def test_memory_watch_groups_started_processes_by_name() -> None:
     assert all(g["footprint"] > 0 and g["resident"] > 0 for g in groups.values())
     again = watch.report()  # a new window starts after each report
     assert again["learner_at"] == {} and again["samples"] == 1
+
+
+def test_a_round_stopped_by_failed_games_keeps_their_errors_and_memory(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import json
+
+    from spireshift import entity_game
+
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=2, overlap=True)
+
+    def broken(job: dict[str, Any]) -> dict[str, Any]:
+        return {"status": "failed", "tag": job["tag"], "stream": job["stream"], "error": "boom"}
+
+    monkeypatch.setattr(entity_game, "episode", broken)
+    with pytest.raises(ValueError, match="episodes failed; preserved, stop"):
+        trainer.train()
+    saved = json.loads((tmp_path / "area/progress.json").read_text())
+    stopped = saved["round_in_progress"]
+    assert stopped["round"] == 1 and stopped["failure_errors"] == {"boom": 3}
+    assert stopped["memory_detail"]["samples"] >= 1

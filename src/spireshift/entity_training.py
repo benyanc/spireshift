@@ -34,6 +34,7 @@ import os
 import random
 import statistics
 import time
+from collections import Counter
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -587,7 +588,20 @@ class Trainer:
                 began, play_id, kinds = launched.began, launched.play_id, launched.kinds
                 schedule = progress["schedule"]
                 first, count = launched.first, launched.count
-                failed = check_failures(results, f"round {r}")
+                try:
+                    failed = check_failures(results, f"round {r}")
+                except ValueError:
+                    # Keep what the machine looked like and what the failed games said, with
+                    # the stopped round, so the next resume retires it with this record.
+                    stopped = progress["round_in_progress"]
+                    stopped["memory_detail"] = watch.report()
+                    stopped["failure_errors"] = dict(
+                        Counter(
+                            str(x.get("error"))[:160] for x in results if x["status"] == "failed"
+                        ).most_common()
+                    )
+                    atomic_json(progress_path, progress)
+                    raise
                 if any(x["status"] != "failed" and x["model_id"] != play_id for x in results):
                     raise ValueError("An episode was played by different weights")
                 # Summaries first, so the raw episodes can be let go of as soon as they are
