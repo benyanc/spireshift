@@ -12,6 +12,7 @@ from spireshift import storage_guard, storage_retention
 from spireshift.storage_retention import (
     apply_plan,
     capture_reads,
+    clones_supported,
     lineage_path,
     load_policy,
     make_plan,
@@ -137,8 +138,13 @@ def test_snapshot_sharing_keeps_bytes_and_paths(tmp_path: Path) -> None:
     assert len(snaps) == 6
     assert {p.read_text() for p in snaps} == {"export const helper = 1;\n" * 200}
     live = root / "artifacts/live/chunks/train-0001/worker/source-at-launch/helper.mjs"
-    assert receipt["snapshot_sharing"]["cloned"] == 4  # five eligible copies; live excluded
     assert live.exists()
+    if not clones_supported():
+        # Without APFS clones every copy stays as it was, and the receipt says why.
+        assert receipt["snapshot_sharing"]["cloned"] == 0
+        assert "unsupported" in receipt["snapshot_sharing"]
+        return
+    assert receipt["snapshot_sharing"]["cloned"] == 4  # five eligible copies; live excluded
     again = apply_plan(root, make_plan(root)["plan_id"])
     assert again["snapshot_sharing"]["cloned"] == 0
 
