@@ -575,12 +575,14 @@ class Trainer:
                 r = len(progress["rounds"]) + 1
                 launched = ahead or self.launch(pool, progress, progress_path, model, pools, r)
                 ahead = None
+                watch.phase = "waiting_for_games"
                 if launched.round != r:
                     raise ValueError("Rounds launched out of order")
                 results = launched.results()
                 launched.futures.clear()  # the raw episodes now live only in ``results``
                 played = time.monotonic() - launched.began
                 watch.mark("results_received")
+                watch.phase = "preparing"
                 if overlap and r < self.plan["rounds"]:
                     # The next round starts now with the weights from before this update:
                     # always exactly one update behind, however long either side takes.
@@ -621,6 +623,7 @@ class Trainer:
                 del clean
                 prepared_seconds = time.monotonic() - t
                 watch.mark("prepared")
+                watch.phase = "learning"
                 t = time.monotonic()
                 work = fit(model, ema, optimizer, steps, self.settings, device, seed=r)
                 del steps
@@ -628,6 +631,7 @@ class Trainer:
                 if device.type == "mps":
                     torch.mps.empty_cache()
                 watch.mark("fitted")
+                watch.phase = "recording"
                 entry = {
                     "round": r,
                     "play_model_id": play_id,
@@ -668,6 +672,7 @@ class Trainer:
                 if r % self.plan["development_every"] == 0:
                     path = self.out / "weights" / f"ema-r{r:04d}.pt"
                     save_weights(path, ema)
+                    watch.phase = "development_panel"
                     development = self.panel(pool, path, self.plan["development_worlds"], "dev")
                     development["round"] = r
                     development["memory_detail"] = watch.report()

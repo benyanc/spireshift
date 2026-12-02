@@ -167,6 +167,7 @@ class MemoryWatch:
         self.stopping = threading.Event()
         self.thread: threading.Thread | None = None
         self.marks: dict[str, dict[str, float]] = {}
+        self.phase = "starting"  # what the learner is doing, set by the learner
         self.began = time.monotonic()
         self.reset()
 
@@ -175,6 +176,7 @@ class MemoryWatch:
         self.failed_samples = 0
         self.learner_peak = 0
         self.learner_footprint_peak = 0
+        self.learner_footprint_peak_phase: str | None = None
         self.together_peak = 0
         self.at_together_peak: dict[str, Any] = {}
         self.swap_peak = 0
@@ -222,7 +224,9 @@ class MemoryWatch:
         with self.lock:
             self.samples += 1
             self.learner_peak = max(self.learner_peak, learner)
-            self.learner_footprint_peak = max(self.learner_footprint_peak, learner_whole)
+            if learner_whole > self.learner_footprint_peak:
+                self.learner_footprint_peak = learner_whole
+                self.learner_footprint_peak_phase = self.phase
             if learner_whole + children > self.together_peak:
                 self.together_peak = learner_whole + children
                 self.at_together_peak = {
@@ -263,6 +267,7 @@ class MemoryWatch:
                 "failed_samples": self.failed_samples,
                 "learner_peak": gib(self.learner_peak),
                 "learner_footprint_peak": gib(self.learner_footprint_peak),
+                "learner_footprint_peak_phase": self.learner_footprint_peak_phase,
                 "together_peak": gib(self.together_peak),
                 "at_together_peak": self.at_together_peak,
                 "swap_peak": gib(self.swap_peak),

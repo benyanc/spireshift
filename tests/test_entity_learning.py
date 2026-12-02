@@ -857,6 +857,12 @@ def test_memory_logging_records_each_round_and_leaves_training_unchanged(
         assert set(detail["learner_at"]) == {"results_received", "prepared", "fitted"}
         assert detail["samples"] >= 1 and detail["failed_samples"] == 0
         assert detail["learner_peak"] > 0
+        assert detail["learner_footprint_peak_phase"] in {
+            "waiting_for_games",
+            "preparing",
+            "learning",
+            "recording",
+        }
         holds = detail["learner_holds"]
         assert holds["episodes"] == 3 and holds["prepared_steps"] > 0
         assert {"model", "ema", "optimizer", "allocator", "python_containers"} <= set(holds)
@@ -946,3 +952,15 @@ def test_a_round_stopped_by_failed_games_keeps_their_errors_and_memory(
     stopped = saved["round_in_progress"]
     assert stopped["round"] == 1 and stopped["failure_errors"] == {"boom": 3}
     assert stopped["memory_detail"]["samples"] >= 1
+
+
+def test_the_learner_waits_for_the_gpu_every_few_updates(monkeypatch: Any) -> None:
+    from spireshift import entity_ppo
+
+    calls: list[int] = []
+    monkeypatch.setattr(entity_ppo, "DRAIN_EVERY", 2)
+    monkeypatch.setattr(entity_ppo, "drain", lambda device, peak: calls.append(1))
+    _, work = fitted(Settings(minibatch_steps=8))
+    assert work["updates"] >= 2 and len(calls) == work["updates"] // 2
+    assert "gpu_memory_peak" not in work  # recorded only on the Mac GPU
+    entity_ppo.drain(torch.device("cpu"), [0.0])  # nothing to wait for on the CPU
