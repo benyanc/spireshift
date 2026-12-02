@@ -157,6 +157,9 @@ PLANS["main-v6"] = {
     "train_prefix": "SP1RESH1FTA8EZ",
     "overlap": True,
     "ppo": {**PLANS["main-v5"]["ppo"], "decoupled": True, "stale_weight_cap": 2.0},
+    # Rest sites have no exit control, so guard v2 never cut greedy Smith/Cancel loops
+    # (5 of 128 main-v5 r40 dev games capped); v3 cuts a proven loop while 1+ action is left.
+    "cycle_guard": "v3",
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -459,6 +462,8 @@ class Trainer:
             progress.setdefault("resumes", []).append(now())
             if progress.get("boss_start_filter") != self.start_filter:
                 raise ValueError("The practice-start filter differs from this run's record")
+            if progress.get("cycle_guard", "v2") != self.plan.get("cycle_guard", "v2"):
+                raise ValueError("The cycle guard differs from this run's record")
         else:
             model = new_model(self.config, seed=20261130)
             ema = new_model(self.config, seed=20261130)
@@ -493,6 +498,7 @@ class Trainer:
                     "changes": [],
                 },
                 "boss_start_filter": self.start_filter,
+                "cycle_guard": self.plan.get("cycle_guard", "v2"),
                 "continued_from": None
                 if origin is None
                 else {**origin, "model_id": model_identity(model), "ema_id": model_identity(ema)},
@@ -645,6 +651,7 @@ class Trainer:
                     "model_path": str(play_path),
                     "out": str(self.out),
                     "maximum_decisions": self.plan["run_maximum_decisions"],
+                    "cycle_guard": self.plan.get("cycle_guard", "v2"),
                 }
             )
             kinds.append("run")
@@ -688,6 +695,7 @@ class Trainer:
                 "greedy": True,
                 "record": False,
                 "maximum_decisions": self.plan["run_maximum_decisions"],
+                "cycle_guard": self.plan.get("cycle_guard", "v2"),
             }
             for i, seed in enumerate(seeds, 1)
         ]
@@ -811,7 +819,9 @@ class Trainer:
         atomic_json(out / "summary.json", report)
         return report
 
-    def trace(self, checkpoint: Path, games: int, dev_capped: bool = False) -> dict[str, Any]:
+    def trace(
+        self, checkpoint: Path, games: int, dev_capped: bool = False, guard: str | None = None
+    ) -> dict[str, Any]:
         """Greedy diagnostic games with a per-choice trace (never experience, never a panel).
 
         Plays ``games`` fresh trace worlds with the named weights, exactly as the
@@ -820,12 +830,16 @@ class Trainer:
         With ``dev_capped`` it instead replays, with the same weights, the development
         worlds that this checkpoint's own panel left capped: greedy play is
         deterministic, so the same games and their stuck menus come back. Results
-        are reports only; the recorded panel is not changed.
+        are reports only; the recorded panel is not changed. ``guard`` replaces the
+        plan's cycle guard for this trace only (to check a guard change on the same games).
         """
         from spireshift.entity_game import episode
 
         before, profile, tools = self.guards()
-        suffix = "-dev-capped" if dev_capped else ""
+        guard = guard or self.plan.get("cycle_guard", "v2")
+        suffix = ("-dev-capped" if dev_capped else "") + (
+            "" if guard == self.plan.get("cycle_guard", "v2") else f"-guard-{guard}"
+        )
         # A finished trace is never replayed. An attempt that stopped before its
         # summary is kept as it is, and the next attempt gets its own folder and tags.
         attempt = 1
@@ -862,6 +876,7 @@ class Trainer:
                 "record": False,
                 "trace": True,
                 "maximum_decisions": self.plan["run_maximum_decisions"],
+                "cycle_guard": guard,
             }
             for i, seed in enumerate(seeds, 1)
         ]
@@ -878,6 +893,7 @@ class Trainer:
             atomic_json(target / f"game-{i:04d}.json", result)
         report = {
             "weights": str(checkpoint),
+            "cycle_guard": guard,
             "model_id": weights["model_id"],
             **run_summary(results),
             "trace": trace_summary(results),
@@ -954,6 +970,11 @@ def main() -> None:
     )
     parser.add_argument("--games", type=int, default=16, help="trace: diagnostic games to play")
     parser.add_argument(
+        "--cycle-guard",
+        choices=("v2", "v3"),
+        help="trace: play with this cycle guard instead of the plan's (reports only)",
+    )
+    parser.add_argument(
         "--dev-capped",
         action="store_true",
         help="trace: replay the development worlds this checkpoint's panel left capped",
@@ -972,7 +993,7 @@ def main() -> None:
     elif args.command == "trace":
         if args.checkpoint is None or not 1 <= args.games <= 64:
             raise SystemExit("Name the weights to trace and between 1 and 64 games")
-        report = trainer.trace(args.checkpoint, args.games, args.dev_capped)
+        report = trainer.trace(args.checkpoint, args.games, args.dev_capped, args.cycle_guard)
         print(json.dumps({"deck": report["deck"], "trace": report["trace"]}, indent=1))
     else:
         if args.checkpoint is None:

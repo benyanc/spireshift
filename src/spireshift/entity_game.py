@@ -33,6 +33,7 @@ from spireshift.core.manifest import manifest_identifier
 from spireshift.entity_model import EntityPolicy, ModelConfig
 from spireshift.entity_policy import Core, EntityAnswer, Player, Step, pack
 from spireshift.native_cycle_guard_v2 import CycleGuard, using_cycle_guard
+from spireshift.native_cycle_guard_v3 import new_guard
 from spireshift.native_win4_plan import AnswerPolicy
 
 SCHEMA = "entity-native-episode-v1"
@@ -139,7 +140,9 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         player = load_player(job["model_path"], job.get("greedy", False))
 
         def entity(guard: CycleGuard | None) -> EntityAnswer:
-            return EntityAnswer(Core(player, stream, guard))
+            # Runs start with the declared guard; a practice fight keeps the source's copy.
+            own = guard if guard is not None else new_guard(job.get("cycle_guard", "v2"))
+            return EntityAnswer(Core(player, stream, own))
 
         if kind == "fight":
             game = {"kind": "natural_training", "save_path": None, "seed": seed}
@@ -296,6 +299,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "seconds": time.monotonic() - began,
             "timing": timing,
             "prefix_decisions": policy.rows - sum(len(s.factors) for s in steps),
+            "cycle_guard": job.get("cycle_guard", "v2"),
             **({} if tracer is None else {"trace": tracer.rows}),
         }
     except Exception as error:  # noqa: BLE001 - one stuck episode must not end the run

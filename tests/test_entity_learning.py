@@ -600,6 +600,7 @@ def test_main_v6_is_main_v5_with_overlapped_rounds() -> None:
         "train_prefix",
         "overlap",
         "ppo",
+        "cycle_guard",
     }
     assert {k: v for k, v in v6["ppo"].items() if v5["ppo"].get(k) != v} == {
         "decoupled": True,
@@ -772,3 +773,10 @@ def test_trace_explains_menus_that_come_back_changed() -> None:
         "rest_site: /context/interaction/content/surface/opened": 1
     }
     assert changed_paths({"a": [1, 2]}, {"a": [1, 2, 3]}) == ["/a"]
+
+
+def test_only_main_v6_declares_cycle_guard_v3() -> None:
+    from spireshift.entity_training import PLANS
+
+    assert PLANS["main-v6"]["cycle_guard"] == "v3"
+    assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n != "main-v6")
