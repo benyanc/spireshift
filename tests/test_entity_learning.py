@@ -609,7 +609,7 @@ def test_main_v6_is_main_v5_with_overlapped_rounds() -> None:
     }
     assert v6["continue_from"] == {
         "area": v5["area"],
-        "round": 50,
+        "round": "latest",
         "inherit_schedule": True,
     }
     prefixes = [p["train_prefix"] for p in PLANS.values()]
@@ -829,6 +829,13 @@ def test_a_continued_run_inherits_the_schedule_where_the_copy_was_taken(
     assert progress["schedule"]["changes"][0]["inherited_from"] == "area"
     assert progress["rounds"][0]["worlds"] == [1, 4]  # the inherited games per round
     assert progress["rounds"][0]["learning_rate"] == 5e-5
+    assert progress["continued_from"]["round"] == 2
+    # "latest" takes the round the earlier run stopped after, and records it.
+    latest = {**origin, "round": "latest"}
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=True, area="copy3", continue_from=latest
+    )
+    assert trainer.train()["continued_from"]["round"] == 2
     # A copy declared at a round the earlier run has moved past is refused.
     later = {**origin, "round": 1}
     trainer = fake_trainer(

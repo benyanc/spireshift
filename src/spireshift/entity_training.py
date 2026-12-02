@@ -150,16 +150,16 @@ PLANS["main-v5"] = {
 # whatever the timing), and decoupled PPO corrects for it: the clip uses the weights at
 # the start of each update, and each step is weighted by how much likelier those weights
 # make its answer than the weights that played it (capped at 2). It continues from a copy
-# of main-v5's round-50 player (its best test panel so far), with main-v5's learning
-# rate and games per round at that point. Training worlds are new (the EZ prefix is the
-# trace tool's diagnostic worlds).
+# of main-v5's player at the round main-v5 was stopped after (recorded when main-v6
+# starts), with main-v5's learning rate and games per round at that point. Training
+# worlds are new (the EZ prefix is the trace tool's diagnostic worlds).
 PLANS["main-v6"] = {
     **PLANS["main-v5"],
     "area": "artifacts/entity-learning/main-v6",
     "train_prefix": "SP1RESH1FTA8EG",
     "continue_from": {
         "area": "artifacts/entity-learning/main-v5",
-        "round": 50,
+        "round": "latest",
         "inherit_schedule": True,
     },
     "overlap": True,
@@ -486,6 +486,11 @@ class Trainer:
                 saved = torch.load(
                     source_area / "trainer-state.pt", map_location="cpu", weights_only=False
                 )
+                if origin["round"] == "latest":
+                    # The round the earlier run was stopped after; recorded below.
+                    origin = {**origin, "round": saved["round"]}
+                    if len(earlier["rounds"]) != saved["round"]:
+                        raise ValueError("The earlier run's state and progress disagree")
                 if saved["round"] != origin["round"] or len(earlier["rounds"]) < origin["round"]:
                     raise ValueError("The earlier run is not at the declared round")
                 model.load_state_dict(saved["model"])
