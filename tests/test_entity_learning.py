@@ -916,9 +916,12 @@ def test_memory_watch_groups_started_processes_by_name() -> None:
     assert report["learner_at"] == {"started": report["learner_at"]["started"]}
     groups = report["at_together_peak"]["processes"]
     assert sum(g["count"] for g in groups.values()) >= 1
-    assert report["together_peak"] >= report["learner_peak"] > 0
+    # Footprint leaves out shared pages that resident memory counts, so on macOS it can be
+    # smaller than resident: compare footprints with footprints only.
+    assert report["together_peak"] >= report["learner_footprint_peak"] > 0
+    assert report["learner_peak"] > 0
     assert report["swap_peak"] >= 0 and report["system_available_least"] > 0
     assert report["learner_footprint_peak"] > 0 and report["system_total"] > 0
-    assert all(g["footprint"] >= g["resident"] > 0 for g in groups.values())
+    assert all(g["footprint"] > 0 and g["resident"] > 0 for g in groups.values())
     again = watch.report()  # a new window starts after each report
     assert again["learner_at"] == {} and again["samples"] == 1
