@@ -601,15 +601,26 @@ def test_main_v6_is_main_v5_with_overlapped_rounds() -> None:
         "overlap",
         "ppo",
         "cycle_guard",
+        "continue_from",
     }
     assert {k: v for k, v in v6["ppo"].items() if v5["ppo"].get(k) != v} == {
         "decoupled": True,
         "stale_weight_cap": 2.0,
     }
+    assert v6["continue_from"] == {
+        "area": v5["area"],
+        "round": 50,
+        "inherit_schedule": True,
+    }
+    prefixes = [p["train_prefix"] for p in PLANS.values()]
+    assert len(set(prefixes)) == len(prefixes)
+    from spireshift.entity_training import TRACE_PREFIX
+
+    assert TRACE_PREFIX not in prefixes
     Settings(**v6["ppo"])
 
 
-def fake_trainer(tmp_path: Any, monkeypatch: Any, rounds: int, overlap: bool) -> Any:
+def fake_trainer(tmp_path: Any, monkeypatch: Any, rounds: int, overlap: bool, **extra: Any) -> Any:
     """A Trainer whose games are played by the offline test player in threads."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -627,6 +638,7 @@ def fake_trainer(tmp_path: Any, monkeypatch: Any, rounds: int, overlap: bool) ->
         "model": {"width": 32, "layers": 2, "heads": 4, "feedforward": 64},
         "ppo": {"minibatch_steps": 8, "decoupled": overlap},
         "overlap": overlap,
+        **extra,
     }
     monkeypatch.setitem(entity_training.PLANS, "fake", plan)
 
@@ -794,3 +806,33 @@ def test_smith_outcome_counts_upgrades_and_cancels() -> None:
     assert count_upgrade(tally, grid, 0) is False
     summary = deck_summary([{"fights": [], "rest_sites": tally}])
     assert (summary["smith_upgraded"], summary["smith_cancelled"]) == (1, 2)
+
+
+def test_a_continued_run_inherits_the_schedule_where_the_copy_was_taken(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import json
+
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=2, overlap=False)
+    trainer.train()
+    source = tmp_path / "area/progress.json"
+    earlier = json.loads(source.read_text())
+    earlier["schedule"].update(learning_rate=5e-5, runs_per_round=4, best_floor=3.5)
+    earlier["rounds"][-1]["learning_rate"] = 5e-5
+    source.write_text(json.dumps(earlier))
+    origin = {"area": "area", "round": 2, "inherit_schedule": True}
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=True, area="copy", continue_from=origin
+    )
+    progress = trainer.train()
+    assert progress["schedule"]["learning_rate"] == 5e-5
+    assert progress["schedule"]["changes"][0]["inherited_from"] == "area"
+    assert progress["rounds"][0]["worlds"] == [1, 4]  # the inherited games per round
+    assert progress["rounds"][0]["learning_rate"] == 5e-5
+    # A copy declared at a round the earlier run has moved past is refused.
+    later = {**origin, "round": 1}
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=True, area="copy2", continue_from=later
+    )
+    with pytest.raises(ValueError, match="not at the declared round"):
+        trainer.train()

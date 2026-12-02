@@ -149,12 +149,19 @@ PLANS["main-v5"] = {
 # never wait for the learner. Play is always exactly one update behind (never more,
 # whatever the timing), and decoupled PPO corrects for it: the clip uses the weights at
 # the start of each update, and each step is weighted by how much likelier those weights
-# make its answer than the weights that played it (capped at 2). Everything else is
-# main-v5, from the same copy of main-v2's round-221 player; training worlds are new.
+# make its answer than the weights that played it (capped at 2). It continues from a copy
+# of main-v5's round-50 player (its best test panel so far), with main-v5's learning
+# rate and games per round at that point. Training worlds are new (the EZ prefix is the
+# trace tool's diagnostic worlds).
 PLANS["main-v6"] = {
     **PLANS["main-v5"],
     "area": "artifacts/entity-learning/main-v6",
-    "train_prefix": "SP1RESH1FTA8EZ",
+    "train_prefix": "SP1RESH1FTA8EG",
+    "continue_from": {
+        "area": "artifacts/entity-learning/main-v5",
+        "round": 50,
+        "inherit_schedule": True,
+    },
     "overlap": True,
     "ppo": {**PLANS["main-v5"]["ppo"], "decoupled": True, "stale_weight_cap": 2.0},
     # Rest sites have no exit control, so guard v2 never cut greedy Smith/Cancel loops
@@ -483,6 +490,36 @@ class Trainer:
                     raise ValueError("The earlier run is not at the declared round")
                 model.load_state_dict(saved["model"])
                 ema.load_state_dict(saved["ema"])
+            schedule = {
+                "learning_rate": self.settings.learning_rate,
+                "runs_per_round": self.plan["runs_per_round"],
+                "best_floor": None,
+                "best_round": 0,
+                "changes": [],
+            }
+            if origin is not None and origin.get("inherit_schedule"):
+                # Continue the earlier run's declared schedule where it stood at that round.
+                inherited = earlier["schedule"]
+                if (
+                    earlier["rounds"][origin["round"] - 1]["learning_rate"]
+                    != (inherited["learning_rate"])
+                    or len(earlier["rounds"]) != origin["round"]
+                ):
+                    raise ValueError("The earlier run's schedule moved past the declared round")
+                schedule.update(
+                    learning_rate=inherited["learning_rate"],
+                    runs_per_round=inherited["runs_per_round"],
+                    best_floor=inherited["best_floor"],
+                )
+                schedule["changes"].append(
+                    {
+                        "after_round": 0,
+                        "inherited_from": origin["area"],
+                        "learning_rate": inherited["learning_rate"],
+                        "runs_per_round": inherited["runs_per_round"],
+                        "level": inherited["best_floor"],
+                    }
+                )
             progress = {
                 "schema_version": SCHEMA,
                 "plan": self.name,
@@ -492,13 +529,7 @@ class Trainer:
                 "model_config": self.config.as_dict(),
                 "parameters": model.parameter_count(),
                 "settings": self.settings.__dict__,
-                "schedule": {
-                    "learning_rate": self.settings.learning_rate,
-                    "runs_per_round": self.plan["runs_per_round"],
-                    "best_floor": None,
-                    "best_round": 0,
-                    "changes": [],
-                },
+                "schedule": schedule,
                 "boss_start_filter": self.start_filter,
                 "cycle_guard": self.plan.get("cycle_guard", "v2"),
                 "continued_from": None
