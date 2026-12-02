@@ -884,6 +884,13 @@ def test_memory_logging_records_each_round_and_leaves_training_unchanged(
     b = torch.load(tmp_path / "silent/area/trainer-state.pt", weights_only=False)["model"]
     assert all(torch.equal(a[k], b[k]) for k in a)
     assert memory_watch.tensor_bytes([torch.zeros(3, 4), "not a tensor"]) == 48
+    import os
+
+    import psutil
+
+    resident = psutil.Process().memory_info().rss
+    assert memory_watch.footprint(os.getpid(), resident) > 0
+    assert memory_watch.footprint(-1, 123) == 123  # unreadable: falls back to resident
 
 
 def test_memory_watch_groups_started_processes_by_name() -> None:
@@ -911,5 +918,7 @@ def test_memory_watch_groups_started_processes_by_name() -> None:
     assert sum(g["count"] for g in groups.values()) >= 1
     assert report["together_peak"] >= report["learner_peak"] > 0
     assert report["swap_peak"] >= 0 and report["system_available_least"] > 0
+    assert report["learner_footprint_peak"] > 0 and report["system_total"] > 0
+    assert all(g["footprint"] >= g["resident"] > 0 for g in groups.values())
     again = watch.report()  # a new window starts after each report
     assert again["learner_at"] == {} and again["samples"] == 1

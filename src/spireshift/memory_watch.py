@@ -1,8 +1,10 @@
 """Where a training run's memory goes, sampled in the background; it never changes training.
 
-A daemon thread samples, every few seconds, the learner's own resident memory and
-that of every process it started (game workers and the game and converter they
-start), grouped by process name, plus the machine's free memory and swap. Each
+A daemon thread samples, every few seconds, the learner's own memory and that of
+every process it started (game workers and the game and converter they
+start), grouped by process name, plus the machine's free memory and swap. Each process is
+read both as resident memory and as its whole footprint, which also counts the
+parts the system has compressed or swapped out. Each
 report covers the time since the previous one: the highest learner memory, the
 moment the learner and its processes together held the most (with the breakdown
 at that moment), the most swap and the least free memory. The learner also marks
@@ -107,6 +109,56 @@ def allocator() -> dict[str, float] | None:
     return None
 
 
+class _RusageInfoV0(ctypes.Structure):
+    _fields_ = [
+        ("uuid", ctypes.c_uint8 * 16),
+        *(
+            (name, ctypes.c_uint64)
+            for name in (
+                "user_time",
+                "system_time",
+                "pkg_idle_wkups",
+                "interrupt_wkups",
+                "pageins",
+                "wired_size",
+                "resident_size",
+                "phys_footprint",
+                "proc_start_abstime",
+                "proc_exit_abstime",
+            )
+        ),
+    ]
+
+
+_LIBPROC: Any = None
+
+
+def footprint(pid: int, resident: int) -> int:
+    """A process's whole memory, including parts compressed or swapped out.
+
+    Resident memory alone shrinks when the system squeezes a waiting process, so a
+    learner that is mostly in swap looks small. On macOS this is the footprint that
+    Activity Monitor shows as Memory; on Linux, resident plus swapped. Falls back to
+    resident when neither can be read.
+    """
+    global _LIBPROC
+    try:
+        if sys.platform == "darwin":
+            if _LIBPROC is None:
+                _LIBPROC = ctypes.CDLL(ctypes.util.find_library("proc"))
+            info = _RusageInfoV0()
+            if _LIBPROC.proc_pid_rusage(pid, 0, ctypes.byref(info)) == 0:
+                return int(info.phys_footprint)
+        elif sys.platform.startswith("linux"):
+            with open(f"/proc/{pid}/status") as status:
+                for line in status:
+                    if line.startswith("VmSwap:"):
+                        return resident + int(line.split()[1]) * 1024
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass
+    return resident
+
+
 class MemoryWatch:
     def __init__(self, every: float = SAMPLE_SECONDS) -> None:
         self.every = every
@@ -114,7 +166,7 @@ class MemoryWatch:
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.thread: threading.Thread | None = None
-        self.marks: dict[str, float] = {}
+        self.marks: dict[str, dict[str, float]] = {}
         self.began = time.monotonic()
         self.reset()
 
@@ -122,6 +174,7 @@ class MemoryWatch:
         self.samples = 0
         self.failed_samples = 0
         self.learner_peak = 0
+        self.learner_footprint_peak = 0
         self.together_peak = 0
         self.at_together_peak: dict[str, Any] = {}
         self.swap_peak = 0
@@ -144,6 +197,7 @@ class MemoryWatch:
     def sample(self) -> None:
         try:
             learner = self.process.memory_info().rss
+            learner_whole = footprint(self.process.pid, learner)
             groups: dict[str, dict[str, int]] = {}
             for child in self.process.children(recursive=True):
                 try:
@@ -151,30 +205,37 @@ class MemoryWatch:
                     resident = child.memory_info().rss
                 except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                     continue  # a game ending between listing and reading
-                group = groups.setdefault(name, {"count": 0, "resident": 0, "largest": 0})
+                whole = footprint(child.pid, resident)
+                group = groups.setdefault(
+                    name, {"count": 0, "resident": 0, "footprint": 0, "largest": 0}
+                )
                 group["count"] += 1
                 group["resident"] += resident
-                group["largest"] = max(group["largest"], resident)
+                group["footprint"] += whole
+                group["largest"] = max(group["largest"], whole)
             system, swap = psutil.virtual_memory(), psutil.swap_memory()
         except Exception:  # noqa: BLE001 - logging must never stop training
             with self.lock:
                 self.failed_samples += 1
             return
-        children = sum(g["resident"] for g in groups.values())
+        children = sum(g["footprint"] for g in groups.values())
         with self.lock:
             self.samples += 1
             self.learner_peak = max(self.learner_peak, learner)
-            if learner + children > self.together_peak:
-                self.together_peak = learner + children
+            self.learner_footprint_peak = max(self.learner_footprint_peak, learner_whole)
+            if learner_whole + children > self.together_peak:
+                self.together_peak = learner_whole + children
                 self.at_together_peak = {
                     "learner": gib(learner),
+                    "learner_footprint": gib(learner_whole),
                     "processes": {
                         name: {
                             "count": g["count"],
                             "resident": gib(g["resident"]),
+                            "footprint": gib(g["footprint"]),
                             "largest": gib(g["largest"]),
                         }
-                        for name, g in sorted(groups.items(), key=lambda x: -x[1]["resident"])
+                        for name, g in sorted(groups.items(), key=lambda x: -x[1]["footprint"])
                     },
                     "swap_used": gib(swap.used),
                     "system_available": gib(system.available),
@@ -184,9 +245,13 @@ class MemoryWatch:
                 self.available_least = system.available
 
     def mark(self, point: str) -> None:
-        """The learner's resident memory right now, under a name for this point of the round."""
+        """The learner's memory right now, under a name for this point of the round."""
         with contextlib.suppress(psutil.Error):
-            self.marks[point] = gib(self.process.memory_info().rss)
+            resident = self.process.memory_info().rss
+            self.marks[point] = {
+                "resident": gib(resident),
+                "footprint": gib(footprint(self.process.pid, resident)),
+            }
 
     def report(self, holdings: dict[str, Any] | None = None) -> dict[str, Any]:
         """Everything since the previous report, then start a new window."""
@@ -197,12 +262,14 @@ class MemoryWatch:
                 "samples": self.samples,
                 "failed_samples": self.failed_samples,
                 "learner_peak": gib(self.learner_peak),
+                "learner_footprint_peak": gib(self.learner_footprint_peak),
                 "together_peak": gib(self.together_peak),
                 "at_together_peak": self.at_together_peak,
                 "swap_peak": gib(self.swap_peak),
                 "system_available_least": None
                 if self.available_least is None
                 else gib(self.available_least),
+                "system_total": gib(psutil.virtual_memory().total),
             }
             self.reset()
         out["learner_at"] = self.marks

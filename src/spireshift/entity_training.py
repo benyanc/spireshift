@@ -577,6 +577,7 @@ class Trainer:
                 if launched.round != r:
                     raise ValueError("Rounds launched out of order")
                 results = launched.results()
+                launched.futures.clear()  # the raw episodes now live only in ``results``
                 played = time.monotonic() - launched.began
                 watch.mark("results_received")
                 if overlap and r < self.plan["rounds"]:
@@ -589,7 +590,17 @@ class Trainer:
                 failed = check_failures(results, f"round {r}")
                 if any(x["status"] != "failed" and x["model_id"] != play_id for x in results):
                     raise ValueError("An episode was played by different weights")
+                # Summaries first, so the raw episodes can be let go of as soon as they are
+                # prepared rather than being held through the update.
+                runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
+                fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
+                summaries = {
+                    "runs": run_summary(runs),
+                    "fights": fight_summary([x for x, _ in fights], [k for _, k in fights]),
+                    "timing": timing(results),
+                }
                 clean = [x for x in results if x["status"] != "failed"]
+                del runs, fights, results
                 t = time.monotonic()
                 steps = prepare(clean, value_function(model, device), self.settings)
                 episodes, prepared_steps = len(clean), len(steps)
@@ -603,16 +614,14 @@ class Trainer:
                 if device.type == "mps":
                     torch.mps.empty_cache()
                 watch.mark("fitted")
-                runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
-                fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
                 entry = {
                     "round": r,
                     "play_model_id": play_id,
                     "worlds": [first, first + count - 1],
-                    "runs": run_summary(runs),
-                    "fights": fight_summary([x for x, _ in fights], [k for _, k in fights]),
+                    "runs": summaries["runs"],
+                    "fights": summaries["fights"],
                     "fit": work,
-                    "timing": timing(results),
+                    "timing": summaries["timing"],
                     "learning_rate": schedule["learning_rate"],
                     "play_seconds": round(played, 1),
                     "prepare_seconds": round(prepared_seconds, 1),
@@ -631,7 +640,6 @@ class Trainer:
                     "failed": failed,
                     "device": str(device),
                 }
-                del results
                 self.update_schedule(progress, entry, optimizer)
                 progress["rounds"].append(entry)
                 progress.pop("round_in_progress", None)
