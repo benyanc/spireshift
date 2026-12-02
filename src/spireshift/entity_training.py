@@ -273,6 +273,8 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "smith_offered": offered,
         "smith_chosen": sum(x.get("smith", 0) for x in rest),
         "rest_chosen_when_smith_offered": sum(x.get("rest_over_smith", 0) for x in rest),
+        "smith_upgraded": sum(x.get("smith_upgraded", 0) for x in rest),
+        "smith_cancelled": sum(x.get("smith_cancelled", 0) for x in rest),
         "smith_rate": round(sum(x.get("smith", 0) for x in rest) / offered, 3) if offered else None,
         "boss_arrivals": len(arrivals),
         "boss_hp_fraction": mean_of([f["hp_start"] / max(1, f["max_hp_start"]) for f in arrivals]),

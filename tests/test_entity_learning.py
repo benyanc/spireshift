@@ -780,3 +780,17 @@ def test_only_main_v6_declares_cycle_guard_v3() -> None:
 
     assert PLANS["main-v6"]["cycle_guard"] == "v3"
     assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n != "main-v6")
+
+
+def test_smith_outcome_counts_upgrades_and_cancels() -> None:
+    from spireshift.entity_game import count_upgrade
+    from spireshift.entity_training import deck_summary
+
+    grid = {"candidates": [{"verb": "cancel"}, {"verb": "select"}, {"verb": "confirm"}]}
+    tally: dict[str, int] = {}
+    assert count_upgrade(tally, grid, 1) is True  # still choosing
+    assert count_upgrade(tally, grid, 2) is False
+    assert count_upgrade(tally, grid, 0) is False
+    assert count_upgrade(tally, grid, 0) is False
+    summary = deck_summary([{"fights": [], "rest_sites": tally}])
+    assert (summary["smith_upgraded"], summary["smith_cancelled"]) == (1, 2)

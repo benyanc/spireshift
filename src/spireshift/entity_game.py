@@ -168,6 +168,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = {"status": None, "won": False}
         fights: list[dict[str, Any]] = []
         rest_sites: dict[str, int] = {}
+        after_smith = False
         inside, here, fight = False, None, None
         final_public: dict[str, Any] | None = None
         try:
@@ -238,6 +239,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     policy.player.facts.setdefault("in_fight", now)
                     if public["context"]["interaction"]["kind"] == "rest_site":
                         count_rest(rest_sites, public, choice["action_index"])
+                        chosen = public["candidates"][choice["action_index"]].get("label")
+                        after_smith = chosen == "Smith"
+                    elif after_smith:
+                        after_smith = count_upgrade(rest_sites, public, choice["action_index"])
                     if tracer is not None:
                         tracer.add(public, choice, now)
                 binding = frame["actions"][choice["action_index"]]
@@ -444,6 +449,20 @@ def count_rest(tally: dict[str, int], public: dict[str, Any], index: int) -> Non
             tally["rest_over_smith"] = tally.get("rest_over_smith", 0) + 1
             if band is not None:
                 tally[f"{band}:rest"] = tally.get(f"{band}:rest", 0) + 1
+
+
+def count_upgrade(tally: dict[str, int], public: dict[str, Any], index: int) -> bool:
+    """After Smith: count whether the card list ended in an upgrade or a cancel.
+
+    Returns True while the answer is unfinished (a card selected, not yet confirmed).
+    For reports only.
+    """
+    verb = str(public["candidates"][index].get("verb"))
+    if verb == "confirm":
+        tally["smith_upgraded"] = tally.get("smith_upgraded", 0) + 1
+    elif verb == "cancel":
+        tally["smith_cancelled"] = tally.get("smith_cancelled", 0) + 1
+    return verb == "select"
 
 
 @contextmanager
