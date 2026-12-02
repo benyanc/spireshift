@@ -20,6 +20,7 @@ import copy
 import fcntl
 import json
 import math
+import os
 import shutil
 import time
 from collections.abc import Iterator
@@ -43,6 +44,8 @@ FIGHT_WALL_SECONDS = 300
 # at the same moment on a memory-tight Mac stalls them past the game's own 15 s
 # start deadline; the gate only orders startups and never changes a game.
 STARTUP_SLOTS = 3
+# Scheduling priority only: a game's moves and results do not depend on it.
+GAME_NICENESS = 10
 WORKER: dict[str, Any] = {}
 
 
@@ -53,6 +56,9 @@ def init_worker(root: str) -> None:
     from spireshift.native_normalized_actor_v1 import using_correction_scoring
 
     torch.set_num_threads(1)
+    # Game processes (this worker and the game and converter it starts, which inherit
+    # it) run at lower CPU priority, so an overlapped learner is never starved by them.
+    os.nice(GAME_NICENESS)
     path = Path(root)
     cfg = load(path)
     base = context(path, cfg)
