@@ -328,6 +328,15 @@ def _clonefile() -> Callable[[bytes, bytes, int], int]:
     return cast(Callable[[bytes, bytes, int], int], fn)
 
 
+def clones_supported() -> bool:
+    """APFS clones (macOS ``clonefile``) back source-copy sharing; elsewhere copies stay as is."""
+    try:
+        _clonefile()
+    except AttributeError:
+        return False
+    return True
+
+
 def clone_over(canonical: Path, target: Path) -> None:
     """Replace ``target`` with an APFS clone of byte-identical ``canonical``."""
     st = target.stat()
@@ -504,8 +513,10 @@ def apply_plan(root: Path, plan_id: str, share: bool = True) -> dict[str, Any]:
             continue
         path.unlink()
         deleted.append([rel, size, mtime])
-    sharing: dict[str, int] = {}
-    if share:
+    sharing: dict[str, Any] = {}
+    if share and not clones_supported():
+        sharing = {"cloned": 0, "unsupported": "this system has no APFS clones (clonefile)"}
+    elif share:
         found = scan(root, policy, protected, time.time())
         sharing = share_snapshots(root, found.snapshots)
     free_after = shutil.disk_usage(root).free
