@@ -843,3 +843,73 @@ def test_a_continued_run_inherits_the_schedule_where_the_copy_was_taken(
     )
     with pytest.raises(ValueError, match="not at the declared round"):
         trainer.train()
+
+
+def test_memory_logging_records_each_round_and_leaves_training_unchanged(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    from spireshift import entity_training, memory_watch
+
+    trainer = fake_trainer(tmp_path / "watched", monkeypatch, rounds=3, overlap=True)
+    watched = trainer.train()
+    for entry in watched["rounds"]:
+        detail = entry["memory_detail"]
+        assert set(detail["learner_at"]) == {"results_received", "prepared", "fitted"}
+        assert detail["samples"] >= 1 and detail["failed_samples"] == 0
+        assert detail["learner_peak"] > 0
+        holds = detail["learner_holds"]
+        assert holds["episodes"] == 3 and holds["prepared_steps"] > 0
+        assert {"model", "ema", "optimizer", "allocator", "python_containers"} <= set(holds)
+
+    class Silent:
+        def start(self) -> Any:
+            return self
+
+        def mark(self, point: str) -> None:
+            pass
+
+        def report(self, holdings: Any = None) -> dict[str, Any]:
+            return {}
+
+        def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(entity_training, "MemoryWatch", Silent)
+    trainer = fake_trainer(tmp_path / "silent", monkeypatch, rounds=3, overlap=True)
+    silent = trainer.train()
+    assert [r["play_model_id"] for r in silent["rounds"]] == [
+        r["play_model_id"] for r in watched["rounds"]
+    ]
+    a = torch.load(tmp_path / "watched/area/trainer-state.pt", weights_only=False)["model"]
+    b = torch.load(tmp_path / "silent/area/trainer-state.pt", weights_only=False)["model"]
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    assert memory_watch.tensor_bytes([torch.zeros(3, 4), "not a tensor"]) == 48
+
+
+def test_memory_watch_groups_started_processes_by_name() -> None:
+    import subprocess
+    import sys
+
+    from spireshift.memory_watch import MemoryWatch
+
+    watch = MemoryWatch(every=0.05)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        watch.start()
+        watch.mark("started")
+        import time
+
+        time.sleep(0.3)
+        report = watch.report()
+    finally:
+        watch.stop()
+        child.kill()
+        child.wait()
+    assert report["samples"] >= 2
+    assert report["learner_at"] == {"started": report["learner_at"]["started"]}
+    groups = report["at_together_peak"]["processes"]
+    assert sum(g["count"] for g in groups.values()) >= 1
+    assert report["together_peak"] >= report["learner_peak"] > 0
+    assert report["swap_peak"] >= 0 and report["system_available_least"] > 0
+    again = watch.report()  # a new window starts after each report
+    assert again["learner_at"] == {} and again["samples"] == 1

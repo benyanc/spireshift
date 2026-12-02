@@ -45,6 +45,7 @@ from spireshift.entity_encoder import ENCODER_ID
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
 from spireshift.entity_ppo import Settings, fit, prepare, reward_id, value_function
+from spireshift.memory_watch import MemoryWatch, learner_holdings
 
 SCHEMA = "entity-learning-v1"
 SOURCE_STARTS = "artifacts/native-fight-curriculum/panel-v2-p3/p3-train-starts.json"
@@ -565,6 +566,7 @@ class Trainer:
         if overlap and not self.settings.decoupled:
             raise ValueError("Overlapped rounds need decoupled PPO")
         pool = self.pool()
+        watch = MemoryWatch().start()
         last_end: float | None = None
         try:
             ahead: Launched | None = None
@@ -576,6 +578,7 @@ class Trainer:
                     raise ValueError("Rounds launched out of order")
                 results = launched.results()
                 played = time.monotonic() - launched.began
+                watch.mark("results_received")
                 if overlap and r < self.plan["rounds"]:
                     # The next round starts now with the weights from before this update:
                     # always exactly one update behind, however long either side takes.
@@ -589,14 +592,17 @@ class Trainer:
                 clean = [x for x in results if x["status"] != "failed"]
                 t = time.monotonic()
                 steps = prepare(clean, value_function(model, device), self.settings)
+                episodes, prepared_steps = len(clean), len(steps)
                 del clean
                 prepared_seconds = time.monotonic() - t
+                watch.mark("prepared")
                 t = time.monotonic()
                 work = fit(model, ema, optimizer, steps, self.settings, device, seed=r)
                 del steps
                 fit_seconds = time.monotonic() - t
                 if device.type == "mps":
                     torch.mps.empty_cache()
+                watch.mark("fitted")
                 runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
                 fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
                 entry = {
@@ -612,6 +618,11 @@ class Trainer:
                     "prepare_seconds": round(prepared_seconds, 1),
                     "fit_seconds": round(fit_seconds, 1),
                     "memory": memory(device),
+                    "memory_detail": watch.report(
+                        learner_holdings(
+                            model, ema, optimizer, episodes=episodes, prepared_steps=prepared_steps
+                        )
+                    ),
                     "round_seconds": round(time.monotonic() - began, 1),
                     "round_interval_seconds": None
                     if last_end is None
@@ -630,17 +641,20 @@ class Trainer:
                 self.save_state(state_path, model, ema, optimizer, r)
                 self.prune(r)
                 atomic_json(progress_path, progress)
-                print(json.dumps({k: v for k, v in entry.items() if k != "failed"}), flush=True)
+                shown = {k: v for k, v in entry.items() if k not in {"failed", "memory_detail"}}
+                print(json.dumps(shown), flush=True)
                 if r % self.plan["development_every"] == 0:
                     path = self.out / "weights" / f"ema-r{r:04d}.pt"
                     save_weights(path, ema)
                     development = self.panel(pool, path, self.plan["development_worlds"], "dev")
                     development["round"] = r
+                    development["memory_detail"] = watch.report()
                     progress["development"].append(development)
                     self.prune_ema(progress)
                     atomic_json(progress_path, progress)
                     print(json.dumps({"development": development}), flush=True)
         finally:
+            watch.stop()
             pool.shutdown(wait=True, cancel_futures=True)
         self.check_guards(before, profile, tools)
         finished: dict[str, Any] = progress
