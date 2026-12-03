@@ -1127,7 +1127,7 @@ class Trainer:
         the model is never trained on these games.
         """
         from spireshift.entity_game import episode
-        from spireshift.entity_host_build import VARIANTS
+        from spireshift.entity_host_build import finished
 
         if self.plan.get("host") is None:
             raise ValueError("This plan declares no repaired host")
@@ -1139,8 +1139,8 @@ class Trainer:
         hosts: dict[str, tuple[str | None, str | None]] = {
             "v60": (None, None),
             "v61": (self.plan["host"], None),
-            "v60-slow": (None, VARIANTS["test-v60-slow"]["workspace"] + "/report.json"),
-            "v61-slow": (None, VARIANTS["test-v61-slow"]["workspace"] + "/report.json"),
+            "v60-slow": (None, finished(self.root, "test-v60-slow")),
+            "v61-slow": (None, finished(self.root, "test-v61-slow")),
         }
         seeds = worlds(TRACE_PREFIX, 201, games, 4)
         report: dict[str, Any] = {

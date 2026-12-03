@@ -63,6 +63,27 @@ VARIANTS: dict[str, dict[str, Any]] = {
 }
 
 
+def attempts(root: Path, variant: str) -> list[Path]:
+    """This variant's workspaces in attempt order: the plain name, then -t2, -t3, ..."""
+    base = root / VARIANTS[variant]["workspace"]
+    found: list[Path] = []
+    n = 1
+    while True:
+        folder = base if n == 1 else base.with_name(f"{base.name}-t{n}")
+        if not folder.exists():
+            return found
+        found.append(folder)
+        n += 1
+
+
+def finished(root: Path, variant: str) -> str:
+    """The one attempt of a variant that finished (wrote its report), as a root path."""
+    done = [f for f in attempts(root, variant) if (f / "report.json").exists()]
+    if len(done) != 1:
+        raise ValueError(f"Expected exactly one finished {variant} host build, found {len(done)}")
+    return str((done[0] / "report.json").relative_to(root))
+
+
 def parent_build(root: Path) -> tuple[dict[str, Any], dict[str, Any], Path]:
     """Build 60's report, its single agreed build, and its unchanged candidate."""
     report = identified(root / PARENT / "report.json")
@@ -101,7 +122,13 @@ def build(root: Path, variant: str, source: Path | None = None) -> dict[str, Any
     """
     spec = VARIANTS[variant]
     source = root if source is None else source
+    # A stopped attempt is kept as it is; the next one gets its own -tN folder.
+    if any((f / "report.json").exists() for f in attempts(root, variant)):
+        raise ValueError(f"The {variant} host is already built; preserved, not rebuilt")
+    tried = len(attempts(root, variant))
     out = root / spec["workspace"]
+    if tried:
+        out = out.with_name(f"{out.name}-t{tried + 1}")
     parent, parent_artifact, old = parent_build(root)
     ctx = played_context(root)
     expected_game = parent_artifact["runtime_sts2_sha256"]
@@ -254,6 +281,7 @@ if __name__ == "__main__":
             json.dumps(
                 {
                     "variant": v,
+                    "report": finished(Path.cwd(), v),
                     "status": result["status"],
                     "report_id": result["report_id"],
                     "artifact_sha256": result["builds"][0]["artifact_sha256"],

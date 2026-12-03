@@ -228,3 +228,17 @@ def test_the_check_verdict_reads_failures_and_identical_play() -> None:
     assert verdict["failed"] == {"v60": 0, "v61": 0, "v60-slow": 2, "v61-slow": 0}
     assert verdict["v61_plays_as_v60"] == 1  # world 2 chose differently
     assert verdict["v61_slow_plays_as_v61"] == 2
+
+
+def test_a_stopped_build_attempt_is_kept_and_the_next_gets_its_own_folder(tmp_path: Path) -> None:
+    from spireshift.entity_host_build import VARIANTS, attempts, finished
+
+    base = tmp_path / VARIANTS["production"]["workspace"]
+    assert attempts(tmp_path, "production") == []
+    base.mkdir(parents=True)  # stopped before its report
+    (base.with_name(base.name + "-t2")).mkdir()
+    (base.with_name(base.name + "-t2") / "report.json").write_text("{}")
+    assert [f.name for f in attempts(tmp_path, "production")] == [base.name, base.name + "-t2"]
+    assert finished(tmp_path, "production").endswith("card-reward-handoff-build-v61-t2/report.json")
+    with pytest.raises(ValueError, match="exactly one finished"):
+        finished(tmp_path, "test-v60-slow")
