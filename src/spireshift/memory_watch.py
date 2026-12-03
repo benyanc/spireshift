@@ -109,6 +109,26 @@ def allocator() -> dict[str, float] | None:
     return None
 
 
+def release_free_memory() -> float | None:
+    """Hand memory the C allocator holds but no longer uses back to the system (GiB).
+
+    Freed memory otherwise stays with the process and counts against the Mac's
+    memory until it is reused. Nothing in use is touched.
+    """
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"))
+        if sys.platform == "darwin":
+            libc.malloc_zone_pressure_relief.restype = ctypes.c_size_t
+            released = libc.malloc_zone_pressure_relief(None, ctypes.c_size_t(0))
+            return gib(released)
+        if sys.platform.startswith("linux") and hasattr(libc, "malloc_trim"):
+            libc.malloc_trim(ctypes.c_size_t(0))
+            return None  # glibc reports only whether something was released
+    except (OSError, AttributeError, TypeError):
+        return None
+    return None
+
+
 class _RusageInfoV0(ctypes.Structure):
     _fields_ = [
         ("uuid", ctypes.c_uint8 * 16),
@@ -248,7 +268,7 @@ class MemoryWatch:
             if self.available_least is None or system.available < self.available_least:
                 self.available_least = system.available
 
-    def mark(self, point: str) -> None:
+    def mark(self, point: str, released: float | None = None) -> None:
         """The learner's memory right now, under a name for this point of the round."""
         with contextlib.suppress(psutil.Error):
             resident = self.process.memory_info().rss
@@ -256,6 +276,8 @@ class MemoryWatch:
                 "resident": gib(resident),
                 "footprint": gib(footprint(self.process.pid, resident)),
             }
+            if released is not None:
+                self.marks[point]["released"] = released
 
     def report(self, holdings: dict[str, Any] | None = None) -> dict[str, Any]:
         """Everything since the previous report, then start a new window."""

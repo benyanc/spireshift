@@ -52,7 +52,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from spireshift.entity_encoder import Encoded, encode
+from spireshift.entity_encoder import Encoded, Packed, encode, pack_encoded
 from spireshift.entity_model import VALUE_HEADS, Batch, EntityPolicy, chunks, collate, forward_all
 from spireshift.entity_policy import unpack
 
@@ -99,7 +99,7 @@ def reward_id(settings: Settings) -> str:
 
 @dataclass
 class Prepared:
-    factors: list[tuple[Encoded, int]]
+    factors: list[tuple[Packed, int]]  # compact; unpacked per minibatch
     old_log_probability: float
     behavior_value: float
     advantage: float = 0.0
@@ -157,20 +157,22 @@ class EncodingCheck:
         self.shipped = 0
         self.checked = 0
 
-    def factors(self, step: dict[str, Any]) -> list[tuple[Encoded, int]]:
+    def factors(self, step: dict[str, Any]) -> list[tuple[Packed, int]]:
         shipped = step.get("encoded")
         if not shipped:
-            return [(encode(unpack(blob)), action) for blob, action in step["factors"]]
+            return [
+                (pack_encoded(encode(unpack(blob))), action) for blob, action in step["factors"]
+            ]
         if len(shipped) != len(step["factors"]):
             raise ValueError("Shipped encodings do not match the recorded menus")
         out = []
         for (blob, action), encoded in zip(step["factors"], shipped, strict=True):
             if self.shipped % ENCODING_CHECK_EVERY == 0:
-                if not encode(unpack(blob)).same(encoded):
+                if not pack_encoded(encoded).same(encode(unpack(blob))):
                     raise ValueError("A shipped encoding differs from its recorded menu")
                 self.checked += 1
             self.shipped += 1
-            out.append((encoded, action))
+            out.append((pack_encoded(encoded), action))
         return out
 
 
@@ -375,7 +377,7 @@ class Planned:
 
 
 def plan(steps: Sequence[Prepared]) -> Planned:
-    flat = [e for s in steps for e, _ in s.factors]
+    flat = [e.encoded() for s in steps for e, _ in s.factors]
     groups = chunks(flat)
     return Planned(
         groups,

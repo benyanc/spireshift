@@ -871,7 +871,7 @@ def test_memory_logging_records_each_round_and_leaves_training_unchanged(
         def start(self) -> Any:
             return self
 
-        def mark(self, point: str) -> None:
+        def mark(self, point: str, released: float | None = None) -> None:
             pass
 
         def report(self, holdings: Any = None) -> dict[str, Any]:
@@ -992,3 +992,56 @@ def test_printed_lines_lead_with_floor_and_clears() -> None:
     test = test_line({**runs, "round": 10, "games_detail": [1, 2], "model_id": "m"})
     assert list(test)[:2] == ["test_round", "mean_floor"]
     assert "games_detail" not in test["development"]
+
+
+def test_packed_encodings_rebuild_byte_for_byte_in_a_third_of_the_space() -> None:
+    import dataclasses
+    import pickle
+
+    from spireshift.entity_encoder import ENCODED_ARRAYS, Packed, pack_encoded
+
+    answers = [play(Player(new_model(SMALL, 7)), 5, seed=str(i)) for i in range(3)]
+    encodings = [e for a in answers for s in a.steps for e in s.encoded]
+    raw = packed = 0
+    for e in encodings:
+        p = pack_encoded(e)
+        assert p.raw is None and pack_encoded(p) is p and p.same(e)
+        back = p.encoded()
+        for name in ENCODED_ARRAYS:
+            mine, theirs = getattr(back, name), getattr(e, name)
+            assert mine.dtype == theirs.dtype and mine.tobytes() == theirs.tobytes()
+        raw, packed = raw + len(pickle.dumps(e)), packed + len(pickle.dumps(p))
+    assert packed < 0.6 * raw
+    # An encoding outside the compact layout is kept whole, never altered.
+    e = encodings[0]
+    shuffled = dataclasses.replace(e, token_index=e.token_index[::-1].copy())
+    kept = pack_encoded(shuffled)
+    assert isinstance(kept, Packed) and kept.raw is shuffled
+
+
+def test_learning_from_packed_encodings_gives_identical_weights() -> None:
+    import copy
+
+    from spireshift.entity_encoder import Packed
+
+    settings = Settings(minibatch_steps=8)
+    model = new_model(SMALL, 8)
+    episodes = [
+        shipped(play(Player(model), 4, seed=str(i)), "fight_won" if i % 2 else "died")
+        for i in range(6)
+    ]
+    packed = prepare(episodes, value_function(model, cpu()), settings)
+    assert all(p.raw is None for s in packed for p, _ in s.factors)
+    whole = copy.deepcopy(packed)
+    for s in whole:
+        s.factors = [(Packed(p.encoded()), a) for p, a in s.factors]
+    results = []
+    for steps in (packed, whole):
+        learner = new_model(SMALL, 8)
+        ema = new_model(SMALL, 8)
+        optimizer = torch.optim.AdamW(learner.parameters(), lr=1e-3)
+        work = fit(learner, ema, optimizer, steps, settings, cpu(), seed=3)
+        results.append((learner, work))
+    (a, wa), (b, wb) = results
+    assert wa["updates"] == wb["updates"] > 0
+    assert all(torch.equal(x, y) for x, y in zip(a.parameters(), b.parameters(), strict=True))

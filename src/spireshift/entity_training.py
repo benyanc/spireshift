@@ -46,7 +46,7 @@ from spireshift.entity_encoder import ENCODER_ID
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
 from spireshift.entity_ppo import Settings, fit, prepare, reward_id, value_function
-from spireshift.memory_watch import MemoryWatch, learner_holdings
+from spireshift.memory_watch import MemoryWatch, learner_holdings, release_free_memory
 
 SCHEMA = "entity-learning-v1"
 SOURCE_STARTS = "artifacts/native-fight-curriculum/panel-v2-p3/p3-train-starts.json"
@@ -647,7 +647,9 @@ class Trainer:
                 episodes, prepared_steps = len(clean), len(steps)
                 del clean
                 prepared_seconds = time.monotonic() - t
-                watch.mark("prepared")
+                # The round's raw episodes are gone; give their memory back to the Mac
+                # before learning needs the room.
+                watch.mark("prepared", release_free_memory())
                 watch.phase = "learning"
                 t = time.monotonic()
                 work = fit(model, ema, optimizer, steps, self.settings, device, seed=r)
@@ -655,7 +657,7 @@ class Trainer:
                 fit_seconds = time.monotonic() - t
                 if device.type == "mps":
                     torch.mps.empty_cache()
-                watch.mark("fitted")
+                watch.mark("fitted", release_free_memory())
                 watch.phase = "recording"
                 entry = {
                     "round": r,

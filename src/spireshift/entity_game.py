@@ -31,6 +31,7 @@ from typing import Any
 import torch
 
 from spireshift.core.manifest import manifest_identifier
+from spireshift.entity_encoder import pack_encoded
 from spireshift.entity_model import EntityPolicy, ModelConfig
 from spireshift.entity_policy import Core, EntityAnswer, Player, Step, pack
 from spireshift.native_cycle_guard_v2 import CycleGuard, using_cycle_guard
@@ -501,7 +502,7 @@ def serialize(step: Step) -> dict[str, Any]:
     # player scored; the learner re-encodes a fixed sample and requires identical arrays.
     return {
         "factors": [(blob, action) for blob, action in step.factors],
-        "encoded": step.encoded,
+        "encoded": [pack_encoded(e) for e in step.encoded],
         "log_probability": step.log_probability,
         "value": step.value,
         "facts": step.facts,
