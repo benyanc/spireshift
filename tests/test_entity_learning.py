@@ -966,3 +966,29 @@ def test_the_learner_waits_for_the_gpu_every_few_updates(monkeypatch: Any) -> No
     seen: dict[str, float] = {}
     entity_ppo.drain(torch.device("cpu"), seen)  # nothing to wait for on the CPU
     assert seen == {}
+
+
+def test_printed_lines_lead_with_floor_and_clears() -> None:
+    from spireshift.entity_training import round_line, test_line
+
+    runs: dict[str, Any] = {"games": 384, "failed": 1, "capped": 0, "wins": 2}
+    runs |= {"act1_clears": 200, "act2_clears": 20, "mean_floor": 21.5, "deck": {}}
+    entry: dict[str, Any] = {"round": 7, "runs": runs, "round_interval_seconds": 900.0}
+    entry |= {"fit": {}, "failed": [{"tag": "x"}], "memory_detail": {"samples": 3}}
+    line = round_line(entry)
+    assert list(line)[:9] == [
+        "round",
+        "mean_floor",
+        "act1_clears",
+        "act2_clears",
+        "wins",
+        "failed",
+        "games",
+        "minutes",
+        "runs",
+    ]
+    assert line["mean_floor"] == 21.5 and line["minutes"] == 15.0
+    assert "memory_detail" not in line and line["failed"] == 1
+    test = test_line({**runs, "round": 10, "games_detail": [1, 2], "model_id": "m"})
+    assert list(test)[:2] == ["test_round", "mean_floor"]
+    assert "games_detail" not in test["development"]

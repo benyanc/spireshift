@@ -264,6 +264,31 @@ def run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+HEADLINE = ("mean_floor", "act1_clears", "act2_clears", "wins", "failed", "games")
+
+
+def headline(summary: dict[str, Any]) -> dict[str, Any]:
+    return {k: summary.get(k) for k in HEADLINE}
+
+
+def round_line(entry: dict[str, Any]) -> dict[str, Any]:
+    """A round as printed: the floors and clears first, in the same place every round."""
+    interval = entry.get("round_interval_seconds")
+    rest = {k: v for k, v in entry.items() if k not in {"round", "failed", "memory_detail"}}
+    return {
+        "round": entry["round"],
+        **headline(entry["runs"]),
+        "minutes": None if interval is None else round(interval / 60, 1),
+        **rest,
+    }
+
+
+def test_line(development: dict[str, Any]) -> dict[str, Any]:
+    """A development test as printed: the same headline first, without the per-game list."""
+    rest = {k: v for k, v in development.items() if k not in {"round", "games_detail"}}
+    return {"test_round": development["round"], **headline(development), "development": rest}
+
+
 def mean_of(values: list[float]) -> float | None:
     return round(statistics.fmean(values), 2) if values else None
 
@@ -667,8 +692,7 @@ class Trainer:
                 self.save_state(state_path, model, ema, optimizer, r)
                 self.prune(r)
                 atomic_json(progress_path, progress)
-                shown = {k: v for k, v in entry.items() if k not in {"failed", "memory_detail"}}
-                print(json.dumps(shown), flush=True)
+                print(json.dumps(round_line(entry)), flush=True)
                 if r % self.plan["development_every"] == 0:
                     path = self.out / "weights" / f"ema-r{r:04d}.pt"
                     save_weights(path, ema)
@@ -679,7 +703,7 @@ class Trainer:
                     progress["development"].append(development)
                     self.prune_ema(progress)
                     atomic_json(progress_path, progress)
-                    print(json.dumps({"development": development}), flush=True)
+                    print(json.dumps(test_line(development)), flush=True)
         finally:
             watch.stop()
             pool.shutdown(wait=True, cancel_futures=True)
