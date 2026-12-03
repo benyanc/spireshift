@@ -969,7 +969,7 @@ def test_the_learner_waits_for_the_gpu_every_few_updates(monkeypatch: Any) -> No
 
 
 def test_printed_lines_lead_with_floor_and_clears() -> None:
-    from spireshift.entity_training import round_line, test_line
+    from spireshift.entity_training import round_line, test_banner, test_line
 
     runs: dict[str, Any] = {"games": 384, "failed": 1, "capped": 0, "wins": 2}
     runs |= {"act1_clears": 200, "act2_clears": 20, "mean_floor": 21.5, "deck": {}}
@@ -992,6 +992,8 @@ def test_printed_lines_lead_with_floor_and_clears() -> None:
     test = test_line({**runs, "round": 10, "games_detail": [1, 2], "model_id": "m"})
     assert list(test)[:2] == ["test_round", "mean_floor"]
     assert "games_detail" not in test["development"]
+    banner = test_banner({**runs, "round": 10})
+    assert banner.startswith("=== TEST round 10 (384 fixed games): mean floor 21.5 |")
 
 
 def test_packed_encodings_rebuild_byte_for_byte_in_a_third_of_the_space() -> None:

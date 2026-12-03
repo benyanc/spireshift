@@ -285,8 +285,20 @@ def round_line(entry: dict[str, Any]) -> dict[str, Any]:
 
 def test_line(development: dict[str, Any]) -> dict[str, Any]:
     """A development test as printed: the same headline first, without the per-game list."""
-    rest = {k: v for k, v in development.items() if k not in {"round", "games_detail"}}
+    hidden = {"round", "games_detail", "memory_detail"}
+    rest = {k: v for k, v in development.items() if k not in hidden}
     return {"test_round": development["round"], **headline(development), "development": rest}
+
+
+def test_banner(development: dict[str, Any]) -> str:
+    """A plain-text line that makes a development test easy to spot among the rounds."""
+    d = development
+    return (
+        f"=== TEST round {d['round']} ({d.get('games')} fixed games): "
+        f"mean floor {d.get('mean_floor')} | Act 1 clears {d.get('act1_clears')} | "
+        f"Act 2 clears {d.get('act2_clears')} | wins {d.get('wins')} | "
+        f"failed {d.get('failed')} ==="
+    )
 
 
 def mean_of(values: list[float]) -> float | None:
@@ -705,7 +717,8 @@ class Trainer:
                     progress["development"].append(development)
                     self.prune_ema(progress)
                     atomic_json(progress_path, progress)
-                    print(json.dumps(test_line(development)), flush=True)
+                    print(f"\n{test_banner(development)}", flush=True)
+                    print(f"{json.dumps(test_line(development))}\n", flush=True)
         finally:
             watch.stop()
             pool.shutdown(wait=True, cancel_futures=True)
