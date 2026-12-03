@@ -124,6 +124,18 @@ DRAIN_EVERY = 8
 GPU_CACHE_LIMIT = 3.0
 
 
+def note_forward(device: torch.device, seen: dict[str, float]) -> None:
+    """GPU memory in tensors right after a forward pass, when the update holds the most.
+
+    Only a counter is read; nothing waits for the GPU.
+    """
+    if device.type == "mps":
+        held = torch.mps.current_allocated_memory() / 1024**3
+        seen["gpu_in_use_after_forward_peak"] = max(
+            seen.get("gpu_in_use_after_forward_peak", 0.0), held
+        )
+
+
 def drain(device: torch.device, seen: dict[str, float]) -> None:
     """Wait for the queued GPU work; release the GPU cache when it has grown too big."""
     if device.type != "mps":
@@ -615,6 +627,8 @@ def fit(
                 return x.mean() if w is None else (x * w).sum()
 
             joint, entropy, values = evaluate_planned(model, item.planned, device)
+            if (updates + 1) % DRAIN_EVERY == 0:
+                note_forward(device, device_seen)
             old = item.old.to(device)
             adv = item.advantage.to(device)
             if item.proximal is None:
