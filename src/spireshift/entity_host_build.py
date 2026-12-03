@@ -129,7 +129,10 @@ def build(root: Path, variant: str, source: Path | None = None) -> dict[str, Any
             capture_output=True,
             text=True,
             timeout=170,
-            env={**os.environ, "DOTNET_ROLL_FORWARD": "Major"},
+            # The workspace sits inside this repository's ignored artifacts/ tree. Without
+            # a ceiling, `git apply` in a candidate finds the outer repository, treats the
+            # patch paths as relative to its root and skips them while exiting 0.
+            env={**os.environ, "DOTNET_ROLL_FORWARD": "Major", "GIT_CEILING_DIRECTORIES": str(out)},
             check=False,
         )
         (out / f"step-{step:02d}.log").write_text(result.stdout + result.stderr)
@@ -153,7 +156,7 @@ def build(root: Path, variant: str, source: Path | None = None) -> dict[str, Any
         shutil.copytree(old, candidate, ignore=shutil.ignore_patterns(".git", "bin", "obj"))
         for patch in spec["patches"]:
             run(
-                ["git", "apply", "--no-index", "--whitespace=error-all", str(source / patch)],
+                ["git", "apply", "-v", "--no-index", "--whitespace=error-all", str(source / patch)],
                 candidate,
             )
         sources = source_inventory(candidate)

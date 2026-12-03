@@ -11,6 +11,7 @@
 #   scripts/run-entity-learning-v1.sh train main-v7 --processes 8    # main-v6 + deck-card numbers (projection v4)
 #   scripts/run-entity-learning-v1.sh trace main-v5 --checkpoint PATH --games 16 --processes 8   # greedy menu trace
 #   scripts/run-entity-learning-v1.sh screens main-v7 --checkpoint PATH --games 2   # keep every screen, count card numbers
+#   scripts/run-entity-learning-v1.sh handoff main-v7 --checkpoint PATH --games 4   # card-reward hand-off check (host v61)
 #   scripts/run-entity-learning-v1.sh final main --checkpoint PATH   # sealed final test, once
 # Needs PyTorch in the project environment: uv pip install torch==2.15.0
 # (kept out of pyproject.toml and uv.lock, which frozen recipes fingerprint). Close STS2 first.
