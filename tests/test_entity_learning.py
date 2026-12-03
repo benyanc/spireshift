@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import Any
 
@@ -1047,3 +1048,51 @@ def test_learning_from_packed_encodings_gives_identical_weights() -> None:
     (a, wa), (b, wb) = results
     assert wa["updates"] == wb["updates"] > 0
     assert all(torch.equal(x, y) for x, y in zip(a.parameters(), b.parameters(), strict=True))
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        Settings(minibatch_steps=16),
+        Settings(minibatch_steps=16, credit="two_level", decoupled=True),
+    ],
+)
+def test_learning_in_pieces_gives_the_same_weights(settings: Settings) -> None:
+    from spireshift.entity_model import PASS_BUDGET
+    from spireshift.entity_ppo import minibatch, pieces, step_length
+
+    model = new_model(SMALL, 8)
+    episodes = [
+        shipped(play(Player(model), 5, seed=str(i)), "fight_won" if i % 2 else "died")
+        for i in range(6)
+    ]
+    steps = prepare(episodes, value_function(model, cpu()), settings)
+    for budget in (1, PASS_BUDGET // 64, 10**12):
+        cut = pieces(steps, budget)
+        assert sorted(i for piece in cut for i in piece) == list(range(len(steps)))
+    assert len(pieces(steps, budget=1)) == len(steps)  # one step per piece
+    assert pieces(steps, budget=10**12) == [
+        sorted(range(len(steps)), key=lambda i: step_length(steps[i]))
+    ]
+    scale = {True: (0.0, 1.0), False: (0.0, 1.0)}
+    split = minibatch(steps[:16], Settings(minibatch_steps=16), scale, False, budget=1)
+    assert sorted(int(p[0]) for p, _ in split.pieces) == list(range(16))
+    # One update over every step with a frozen optimizer: the summed gradient of the
+    # pieces must equal the whole minibatch's gradient. (Adam then turns rounding-sized
+    # differences in near-zero gradients into small weight differences, as any change
+    # of float order would.)
+    whole = dataclasses.replace(settings, minibatch_steps=len(steps), epochs=1)
+    results = []
+    for budget in (10**12, 1):
+        learner = new_model(SMALL, 8)
+        ema = new_model(SMALL, 8)
+        optimizer = torch.optim.SGD(learner.parameters(), lr=0.0)
+        work = fit(learner, ema, optimizer, steps, whole, cpu(), seed=3, piece_budget=budget)
+        grads = [p.grad.clone() for p in learner.parameters() if p.grad is not None]
+        results.append((grads, work))
+    (ga, wa), (gb, wb) = results
+    assert wa["updates"] == wb["updates"] == 1 and len(ga) == len(gb) > 0
+    for x, y in zip(ga, gb, strict=True):
+        assert torch.allclose(x, y, rtol=1e-4, atol=1e-7)
+    for key in ("mean_policy_loss", "mean_value_loss", "mean_auxiliary_loss", "approximate_kl"):
+        assert wa[key] == pytest.approx(wb[key], rel=1e-5, abs=1e-6)

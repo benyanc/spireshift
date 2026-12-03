@@ -53,7 +53,17 @@ import torch
 from torch import Tensor, nn
 
 from spireshift.entity_encoder import Encoded, Packed, encode, pack_encoded
-from spireshift.entity_model import VALUE_HEADS, Batch, EntityPolicy, chunks, collate, forward_all
+from spireshift.entity_model import (
+    LENGTH_STEP,
+    PASS_BUDGET,
+    VALUE_HEADS,
+    Batch,
+    EntityPolicy,
+    chunks,
+    collate,
+    forward_all,
+    step_up,
+)
 from spireshift.entity_policy import unpack
 
 REWARD_ID = "entity-progress-reward-v1"
@@ -122,6 +132,47 @@ ENCODING_CHECK_EVERY = 64
 # wait nor the release changes any arithmetic: the same operations run in the same order.
 DRAIN_EVERY = 8
 GPU_CACHE_LIMIT = 3.0
+
+# Each update learns from its minibatch in pieces of about one forward pass, running
+# each piece's backward pass before the next piece's forward pass and adding the
+# gradients up before the optimizer step. The loss is a sum over steps with
+# whole-minibatch normalizers, so the gradient is the same sum taken in a different
+# order (equal up to float rounding), while only one piece's activations are held at
+# a time: main-v6 held about 5.9 GB of activations for a whole minibatch on the Mac
+# GPU. Steps are sorted by size before cutting, as ``chunks`` sorts decisions, so the
+# forward passes are padded about as much as before.
+PIECE_BUDGET = PASS_BUDGET
+
+
+def step_length(step: Prepared) -> int:
+    """Padded positions of a step's largest decision, as ``padded_length`` counts them."""
+    longest = 0
+    for packed, _ in step.factors:
+        shape = packed.raw if packed.raw is not None else packed
+        longest = max(longest, step_up(2 + shape.state_tokens + shape.action_tokens, LENGTH_STEP))
+    return longest
+
+
+def pieces(chunk: Sequence[Prepared], budget: int = PIECE_BUDGET) -> list[list[int]]:
+    """Positions in the minibatch, split into pieces of similar size within the budget.
+
+    Every position appears in exactly one piece.
+    """
+    order = sorted(range(len(chunk)), key=lambda i: step_length(chunk[i]))
+    out: list[list[int]] = []
+    current: list[int] = []
+    decisions = 0
+    for i in order:
+        length = step_length(chunk[i])
+        more = len(chunk[i].factors)
+        if current and (decisions + more) * length * max(length, 256) > budget:
+            out.append(current)
+            current, decisions = [], 0
+        current.append(i)
+        decisions += more
+    if current:
+        out.append(current)
+    return out
 
 
 def note_forward(device: torch.device, seen: dict[str, float]) -> None:
@@ -452,7 +503,7 @@ class Minibatch:
     """Everything one update needs, built on the CPU by the padding thread."""
 
     chunk: list[Prepared]
-    planned: Planned
+    pieces: list[tuple[Tensor, Planned]]  # positions in chunk, learned one piece at a time
     weights: Tensor | None
     old: Tensor
     proximal: Tensor | None
@@ -468,11 +519,12 @@ def minibatch(
     settings: Settings,
     scale: dict[bool, tuple[float, float]],
     two_level: bool,
+    budget: int = PIECE_BUDGET,
 ) -> Minibatch:
     weights = level_weights(chunk, settings)
     return Minibatch(
         chunk,
-        plan(chunk),
+        [(torch.tensor(piece), plan([chunk[i] for i in piece])) for piece in pieces(chunk, budget)],
         None if weights is None else torch.tensor(weights),
         torch.tensor([s.old_log_probability for s in chunk]),
         torch.tensor([s.proximal_log_probability for s in chunk]) if settings.decoupled else None,
@@ -546,6 +598,7 @@ def fit(
     settings: Settings,
     device: torch.device,
     seed: int,
+    piece_budget: int = PIECE_BUDGET,
 ) -> dict[str, Any]:
     """PPO epochs over one round of steps; stop early if the policy moves too far.
 
@@ -594,7 +647,7 @@ def fit(
     device_seen: dict[str, float] = {}
 
     def make(batch: list[int]) -> Minibatch:
-        return minibatch([steps[i] for i in batch], settings, scale, two_level)
+        return minibatch([steps[i] for i in batch], settings, scale, two_level, piece_budget)
 
     for epoch in range(settings.epochs):
         if two_level:
@@ -624,49 +677,68 @@ def fit(
             if item is None:
                 break
             w = None if item.weights is None else item.weights.to(device)
-
-            def average(x: Tensor, w: Tensor | None = w) -> Tensor:
-                return x.mean() if w is None else (x * w).sum()
-
-            joint, entropy, values = evaluate_planned(model, item.planned, device)
-            if (updates + 1) % DRAIN_EVERY == 0:
-                note_forward(device, device_seen)
-            old = item.old.to(device)
-            adv = item.advantage.to(device)
-            if item.proximal is None:
-                ratio = torch.exp(joint - old)
-                surrogate = torch.min(
-                    ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
-                )
-                reference = old
-            else:
-                reference = item.proximal.to(device)
-                ratio = torch.exp(joint - reference)
-                behavior = torch.exp(reference - old).clamp(max=settings.stale_weight_cap)
-                surrogate = behavior * torch.min(
-                    ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
-                )
-            policy_loss = -average(surrogate)
-            target = item.target.to(device)
-            if w is None:
-                value_loss = nn.functional.mse_loss(values[:, 0], target)
-            else:
-                value_loss = average((values[:, 0] - target) ** 2)
-            aux_target = item.auxiliary.to(device)
-            aux_mask = item.auxiliary_mask.to(device)
-            aux = nn.functional.binary_cross_entropy_with_logits(
-                values[:, 1:], aux_target, reduction="none"
-            )
-            aux_loss = (aux * aux_mask).sum() / aux_mask.sum().clamp(min=1)
-            entropy_mean = average(entropy)
-            loss = (
-                policy_loss
-                + settings.value_coefficient * value_loss
-                + settings.auxiliary_coefficient * aux_loss
-                - settings.entropy * entropy_mean
-            )
+            count = len(item.chunk)
+            old_all = item.old.to(device)
+            adv_all = item.advantage.to(device)
+            proximal_all = None if item.proximal is None else item.proximal.to(device)
+            target_all = item.target.to(device)
+            aux_target_all = item.auxiliary.to(device)
+            aux_mask_all = item.auxiliary_mask.to(device)
+            aux_total = aux_mask_all.sum().clamp(min=1)
             optimizer.zero_grad(set_to_none=True)
-            loss.backward()
+            joint_all = torch.zeros(count, device=device)
+            terms: dict[str, Tensor] = {}
+            for positions, planned in item.pieces:
+                at = positions.to(device)
+                piece_w = None if w is None else w[at]
+
+                def share(x: Tensor, piece_w: Tensor | None = piece_w, n: int = count) -> Tensor:
+                    """This piece's part of a whole-minibatch average."""
+                    return x.sum() / n if piece_w is None else (x * piece_w).sum()
+
+                joint, entropy, values = evaluate_planned(model, planned, device)
+                if (updates + 1) % DRAIN_EVERY == 0:
+                    note_forward(device, device_seen)
+                old, adv = old_all[at], adv_all[at]
+                if proximal_all is None:
+                    ratio = torch.exp(joint - old)
+                    surrogate = torch.min(
+                        ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
+                    )
+                else:
+                    ratio = torch.exp(joint - proximal_all[at])
+                    behavior = torch.exp(proximal_all[at] - old).clamp(
+                        max=settings.stale_weight_cap
+                    )
+                    surrogate = behavior * torch.min(
+                        ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
+                    )
+                policy_loss = -share(surrogate)
+                value_loss = share((values[:, 0] - target_all[at]) ** 2)
+                aux = nn.functional.binary_cross_entropy_with_logits(
+                    values[:, 1:], aux_target_all[at], reduction="none"
+                )
+                aux_loss = (aux * aux_mask_all[at]).sum() / aux_total
+                entropy_mean = share(entropy)
+                loss = (
+                    policy_loss
+                    + settings.value_coefficient * value_loss
+                    + settings.auxiliary_coefficient * aux_loss
+                    - settings.entropy * entropy_mean
+                )
+                loss.backward()
+                joint_all[at] = joint.detach()
+                for name, value in (
+                    ("policy", policy_loss),
+                    ("value", value_loss),
+                    ("auxiliary", aux_loss),
+                    ("entropy", entropy_mean),
+                ):
+                    part = value.detach()
+                    terms[name] = part if name not in terms else terms[name] + part
+                del joint, entropy, values, ratio, surrogate, aux, loss
+            reference = old_all if proximal_all is None else proximal_all
+            joint = joint_all
             nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)
             optimizer.step()
             ema_update(ema, model, settings.ema_decay)
@@ -675,17 +747,12 @@ def fit(
                 drain(device, device_seen)
             with torch.no_grad():
                 moved = reference - joint
-                kls.append(average(moved))
+                kls.append(moved.mean() if w is None else (moved * w).sum())
                 for flag, mine in item.levels.items():
                     if mine:
                         split_kls[flag].append(moved[mine].mean())
-            for name, value in (
-                ("policy", policy_loss),
-                ("value", value_loss),
-                ("auxiliary", aux_loss),
-                ("entropy", entropy_mean),
-            ):
-                totals[name].append(value.detach())
+            for name, value in terms.items():
+                totals[name].append(value)
         kl_values = [float(x) for x in kls]
         kl = sum(kl_values) / max(1, len(kl_values))
         if two_level:
