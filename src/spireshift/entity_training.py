@@ -46,6 +46,7 @@ from spireshift.entity_encoder import ENCODER_ID
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
 from spireshift.entity_ppo import Settings, fit, prepare, reward_id, value_function
+from spireshift.entity_projection import identity as projection_identity
 from spireshift.memory_watch import MemoryWatch, learner_holdings, release_free_memory
 
 SCHEMA = "entity-learning-v1"
@@ -53,6 +54,7 @@ SOURCE_STARTS = "artifacts/native-fight-curriculum/panel-v2-p3/p3-train-starts.j
 SOURCE_REPORT = "artifacts/native-fight-curriculum/panel-v2-p3/report.json"
 SOURCE_PLAYER = 3
 MAX_FAILED_FRACTION = 0.05
+PROJECTION_V4 = "configs/entity-learning/sts2-headless-public-card-projection-v4.json"
 
 
 def worlds(prefix: str, first: int, count: int, digits: int) -> list[str]:
@@ -169,6 +171,24 @@ PLANS["main-v6"] = {
     # Rest sites have no exit control, so guard v2 never cut greedy Smith/Cancel loops
     # (5 of 128 main-v5 r40 dev games capped); v3 cuts a proven loop while 1+ action is left.
     "cycle_guard": "v3",
+}
+# main-v6 with deck-card numbers: the game already sends each deck card's number block
+# (damage, block, ...) and upgrade preview, but the frozen projection (public-card v3)
+# dropped them for the run deck, so the model saw "stats=null" on every deck card and
+# numbers only on offered and hand cards. Projection v4 keeps them (declared and checked
+# in configs/entity-learning/, evidence in docs/entity-card-numbers-v4.md). Everything
+# else is main-v6: it continues from a copy of main-v6's player at the round main-v6 was
+# stopped after, with main-v6's schedule at that point. Training worlds are new.
+PLANS["main-v7"] = {
+    **PLANS["main-v6"],
+    "area": "artifacts/entity-learning/main-v7",
+    "train_prefix": "SP1RESH1FTA8EH",
+    "continue_from": {
+        "area": "artifacts/entity-learning/main-v6",
+        "round": "latest",
+        "inherit_schedule": True,
+    },
+    "projection": PROJECTION_V4,
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -484,7 +504,7 @@ class Trainer:
             self.plan["processes"],
             mp_context=multiprocessing.get_context("spawn"),
             initializer=init_worker,
-            initargs=(str(self.root),),
+            initargs=(str(self.root), self.plan.get("projection")),
         )
 
     def train(self) -> dict[str, Any]:
@@ -512,6 +532,10 @@ class Trainer:
                 raise ValueError("The practice-start filter differs from this run's record")
             if progress.get("cycle_guard", "v2") != self.plan.get("cycle_guard", "v2"):
                 raise ValueError("The cycle guard differs from this run's record")
+            if progress.get("projection") != projection_identity(
+                self.root, self.plan.get("projection")
+            ):
+                raise ValueError("The player projection differs from this run's record")
         else:
             model = new_model(self.config, seed=20261130)
             ema = new_model(self.config, seed=20261130)
@@ -576,6 +600,7 @@ class Trainer:
                 "schedule": schedule,
                 "boss_start_filter": self.start_filter,
                 "cycle_guard": self.plan.get("cycle_guard", "v2"),
+                "projection": projection_identity(self.root, self.plan.get("projection")),
                 "continued_from": None
                 if origin is None
                 else {**origin, "model_id": model_identity(model), "ema_id": model_identity(ema)},
@@ -1019,6 +1044,61 @@ class Trainer:
         atomic_json(target / "summary.json", report)
         return report
 
+    def screens(self, checkpoint: Path, games: int) -> dict[str, Any]:
+        """Greedy diagnostic games that keep every screen whole, then count card numbers.
+
+        Plays ``games`` diagnostic worlds (trace worlds from 101 on: never trained on,
+        not development or final) with this plan's projection, keeps up to
+        SCREEN_FRAMES model inputs per game, fights included, and counts, for each
+        place a card is shown (hand, run deck, draw/discard/exhaust piles, offered
+        cards), how many cards carry the game's number block. Reports only.
+        """
+        from spireshift.entity_game import episode
+
+        before, profile, tools = self.guards()
+        target = self.out / f"screens-{checkpoint.stem}"
+        if target.exists():
+            raise ValueError("These weights already have a screen check; preserved")
+        target.mkdir(parents=True)
+        jobs = [
+            {
+                "kind": "run",
+                "seed": seed,
+                "stream": f"{seed}|entity-screens",
+                "tag": f"screens-{checkpoint.stem}-{i:04d}",
+                "model_path": str(checkpoint),
+                "out": str(self.out),
+                "greedy": True,
+                "record": False,
+                "trace": "screens",
+                "maximum_decisions": self.plan["run_maximum_decisions"],
+                "cycle_guard": self.plan.get("cycle_guard", "v2"),
+            }
+            for i, seed in enumerate(worlds(TRACE_PREFIX, 101, games, 4), 1)
+        ]
+        pool = self.pool()
+        try:
+            results = list(pool.map(episode, jobs))
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+        self.check_guards(before, profile, tools)
+        for i, result in enumerate(results, 1):
+            final = result.get("final_public")
+            if isinstance(final, bytes):
+                result = {**result, "final_public": base64.b64encode(final).decode()}
+            atomic_json(target / f"game-{i:04d}.json", result)
+        report = {
+            "weights": str(checkpoint),
+            "projection": projection_identity(self.root, self.plan.get("projection")),
+            "games": [
+                {k: r.get(k) for k in ("seed", "status", "maximum_floor", "decisions", "error")}
+                for r in results
+            ],
+            "card_numbers": card_numbers(results),
+        }
+        atomic_json(target / "summary.json", report)
+        return report
+
     def final(self, checkpoint: Path) -> dict[str, Any]:
         """Sealed final-test panel for one owner-named checkpoint; never used for training."""
         if not self.plan["final_worlds"]:
@@ -1039,6 +1119,60 @@ class Trainer:
 
 
 TRACE_PREFIX = "SP1RESH1FTA8EZ"  # diagnostic worlds: never trained on, not dev or final
+
+
+def card_numbers(games: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per place a card is shown: screens, cards, and cards carrying a number block.
+
+    A card carries numbers when its own ``stats`` or any of its screen views'
+    ``stats`` is a non-empty mapping. Cards whose effect has no numbers (Havoc,
+    curses, ...) never do, so a place reaches 100% only if all its cards have numbers.
+    """
+    from spireshift.entity_policy import unpack
+
+    def numbered(card: dict[str, Any]) -> bool:
+        views = [card, *(card.get("public_card_views") or {}).values()]
+        return any(isinstance(v, dict) and bool(v.get("stats")) for v in views)
+
+    places: dict[str, Counter[str]] = {}
+    missing: Counter[str] = Counter()
+
+    def count(place: str, cards: list[Any]) -> None:
+        tally = places.setdefault(place, Counter())
+        tally["screens"] += 1
+        for card in cards:
+            if isinstance(card, dict) and "definition_id" in card:
+                tally["cards"] += 1
+                if numbered(card):
+                    tally["with_numbers"] += 1
+                else:
+                    missing[f"{place}: {card.get('name')}"] += 1
+
+    for game in games:
+        for row in game.get("trace", []):
+            if "public" not in row:
+                continue
+            public = unpack(base64.b64decode(row["public"]))
+            interaction = public["context"]["interaction"]
+            content = interaction.get("content", {})
+            if interaction["kind"] == "combat_turn":
+                count("hand", content.get("context", {}).get("player", {}).get("hand", []))
+            surface = content.get("surface") or {}
+            offered = [c.get("card", c) for c in surface.get("cards", []) if isinstance(c, dict)]
+            offered += [c for b in surface.get("bundles", []) for c in b.get("cards", [])]
+            if offered:
+                count(f"offered ({interaction['kind']})", offered)
+            for read in public["context"].get("reads", []):
+                body = read.get("content", {})
+                if body.get("kind") == "run_deck":
+                    count("run deck", body.get("cards", []))
+                elif body.get("kind") == "combat_piles":
+                    for zone in body.get("zones", []):
+                        count(f"{zone.get('zone')} pile", zone.get("cards", []))
+    return {
+        "places": {k: dict(v) for k, v in sorted(places.items())},
+        "cards_without_numbers": dict(missing.most_common(40)),
+    }
 
 
 def trace_summary(games: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1080,13 +1214,15 @@ def trace_summary(games: list[dict[str, Any]]) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("train", "baseline", "final", "trace"))
+    parser.add_argument("command", choices=("train", "baseline", "final", "trace", "screens"))
     parser.add_argument("plan", choices=sorted(PLANS))
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument(
         "--processes", type=int, help="game processes (speed only; results do not depend on it)"
     )
-    parser.add_argument("--games", type=int, default=16, help="trace: diagnostic games to play")
+    parser.add_argument(
+        "--games", type=int, default=16, help="trace/screens: diagnostic games to play"
+    )
     parser.add_argument(
         "--cycle-guard",
         choices=("v2", "v3"),
@@ -1113,6 +1249,11 @@ def main() -> None:
             raise SystemExit("Name the weights to trace and between 1 and 64 games")
         report = trainer.trace(args.checkpoint, args.games, args.dev_capped, args.cycle_guard)
         print(json.dumps({"deck": report["deck"], "trace": report["trace"]}, indent=1))
+    elif args.command == "screens":
+        if args.checkpoint is None or not 1 <= args.games <= 16:
+            raise SystemExit("Name the weights and between 1 and 16 games")
+        report = trainer.screens(args.checkpoint, args.games)
+        print(json.dumps({k: report[k] for k in ("projection", "games", "card_numbers")}, indent=1))
     else:
         if args.checkpoint is None:
             raise SystemExit("Name the checkpoint for the sealed final-test panel")

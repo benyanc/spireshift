@@ -50,8 +50,13 @@ GAME_NICENESS = 10
 WORKER: dict[str, Any] = {}
 
 
-def init_worker(root: str) -> None:
-    """Load frozen inputs once per process and bind the same contracts as the parent."""
+def init_worker(root: str, projection: str | None = None) -> None:
+    """Load frozen inputs once per process and bind the same contracts as the parent.
+
+    ``projection`` names a declared newer player projection (see entity_projection);
+    None keeps the frozen one.
+    """
+    from spireshift.entity_projection import apply
     from spireshift.native_combat_intent_model import using_intent_encoder
     from spireshift.native_normalization_inputs_v2 import context, load
     from spireshift.native_normalized_actor_v1 import using_correction_scoring
@@ -62,7 +67,7 @@ def init_worker(root: str) -> None:
     os.nice(GAME_NICENESS)
     path = Path(root)
     cfg = load(path)
-    base = context(path, cfg)
+    base = apply(path, context(path, cfg), projection)
     stack = ExitStack()
     for manager in (using_correction_scoring(), using_cycle_guard(), using_intent_encoder()):
         stack.enter_context(manager)
@@ -142,7 +147,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
     timing = {"native": 0.0, "project": 0.0, "model": 0.0, "commit": 0.0}
     created = False
     gate = ExitStack()
-    tracer = Tracer() if job.get("trace") else None
+    tracer = Tracer(job.get("trace") == "screens") if job.get("trace") else None
     try:
         player = load_player(job["model_path"], job.get("greedy", False))
 
@@ -338,6 +343,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
 
 
 TRACED_FRAMES = 64  # full rest-site and selection menus kept per traced game
+SCREEN_FRAMES = 400  # every screen (fights too) kept per game by a screen check
 
 
 class Tracer:
@@ -351,10 +357,12 @@ class Tracer:
     card-selection menus are also kept whole (compressed), as evidence for a fix.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, every_screen: bool = False) -> None:
         self.rows: list[dict[str, Any]] = []
         self.last: dict[tuple[Any, str], dict[str, Any]] = {}
         self.kept = 0
+        # A screen check keeps every screen whole, fights included (reports only).
+        self.every_screen = every_screen
 
     def add(self, public: dict[str, Any], choice: dict[str, Any], in_fight: bool) -> None:
         interaction = public["context"]["interaction"]
@@ -368,6 +376,9 @@ class Tracer:
             "withheld": choice.get("withheld_effect_free_actions"),
             "action_index": choice["action_index"],
         }
+        if self.every_screen and self.kept < SCREEN_FRAMES:
+            row["public"] = base64.b64encode(pack(public)).decode()
+            self.kept += 1
         if not in_fight:
             row["candidates"] = [[c.get("verb"), c.get("label")] for c in public["candidates"]]
             plan = choice.get("answer_plan")
@@ -379,7 +390,11 @@ class Tracer:
                 row["changed_since_last_visit"] = changed_paths(earlier, public)
             self.last[key] = public
             kind = interaction["kind"]
-            if self.kept < TRACED_FRAMES and (kind == "rest_site" or "selection" in kind):
+            if (
+                not self.every_screen
+                and self.kept < TRACED_FRAMES
+                and (kind == "rest_site" or "selection" in kind)
+            ):
                 row["public"] = base64.b64encode(pack(public)).decode()
                 self.kept += 1
         self.rows.append(row)

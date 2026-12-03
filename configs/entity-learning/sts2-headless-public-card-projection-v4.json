@@ -1,0 +1,16 @@
+{
+ "schema_version": "entity-projection-v1",
+ "label": "public-card-projection-v4",
+ "purpose": "Run-deck cards keep the game's own number block (stats) and upgrade preview (after_upgrade), as offered cards already do. Nothing else changes.",
+ "replaces": {
+  "patch": "patches/engine/sts2-headless-public-card-projection-v3.patch",
+  "patch_sha256": "45aa700a5f897596015bdf58243b2087a107b14a7afaa82528f144da6e61b999",
+  "patched_source_sha256": "42bfea2eb51d31a52dcd52e66811ce5f5f56af4b01d3dada438bfb7790d73cdf"
+ },
+ "projection": {
+  "patch": "patches/engine/sts2-headless-public-card-projection-v4.patch",
+  "patch_sha256": "63f321b6a78cdafb1755dcab3d6948a17acc739740e58103d814ceaafeb69455",
+  "patched_source_sha256": "4aea23e39beabab9911301f576eea0e33fed9b6ce9d929c896fe893765c67779"
+ },
+ "evidence": "docs/entity-card-numbers-v4.md"
+}
