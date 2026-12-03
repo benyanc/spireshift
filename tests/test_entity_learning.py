@@ -914,7 +914,9 @@ def test_memory_watch_groups_started_processes_by_name() -> None:
         import time
 
         time.sleep(0.3)
+        watch.stop()  # no background samples between the two reports below
         report = watch.report()
+        again = watch.report()  # a new window starts after each report
     finally:
         watch.stop()
         child.kill()
@@ -930,7 +932,6 @@ def test_memory_watch_groups_started_processes_by_name() -> None:
     assert report["swap_peak"] >= 0 and report["system_available_least"] > 0
     assert report["learner_footprint_peak"] > 0 and report["system_total"] > 0
     assert all(g["footprint"] > 0 and g["resident"] > 0 for g in groups.values())
-    again = watch.report()  # a new window starts after each report
     assert again["learner_at"] == {} and again["samples"] == 1
 
 
