@@ -963,4 +963,6 @@ def test_the_learner_waits_for_the_gpu_every_few_updates(monkeypatch: Any) -> No
     _, work = fitted(Settings(minibatch_steps=8))
     assert work["updates"] >= 2 and len(calls) == work["updates"] // 2
     assert "gpu_memory_peak" not in work  # recorded only on the Mac GPU
-    entity_ppo.drain(torch.device("cpu"), [0.0])  # nothing to wait for on the CPU
+    seen: dict[str, float] = {}
+    entity_ppo.drain(torch.device("cpu"), seen)  # nothing to wait for on the CPU
+    assert seen == {}

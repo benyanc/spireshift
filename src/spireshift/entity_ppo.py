@@ -114,19 +114,30 @@ class Prepared:
 # requires an identical result (the workers' encodings are otherwise used as sent).
 ENCODING_CHECK_EVERY = 64
 
-# The learner reads losses back once per epoch, so nothing else makes the CPU wait for
-# the Mac GPU: it can queue many updates ahead, and the GPU allocator cannot reuse a
-# queued update's buffers until the GPU has run it (main-v6's learner briefly reached
-# 18-21 GB on a 24 GB Mac). Waiting for the GPU every this-many updates bounds that
-# queue. Only when the CPU waits changes: the same operations run in the same order.
+# Every this-many updates the learner waits for the Mac GPU and, when the GPU
+# allocator's cache has grown past GPU_CACHE_LIMIT GiB, gives the cached free buffers
+# back. Minibatches are padded to different shapes, so the cache keeps buffers of many
+# sizes: main-v6's GPU memory reached 10.3 GB during learning while tensors in use
+# stayed far smaller, and the learner peaked at 18-21 GB on a 24 GB Mac. Neither the
+# wait nor the release changes any arithmetic: the same operations run in the same order.
 DRAIN_EVERY = 8
+GPU_CACHE_LIMIT = 3.0
 
 
-def drain(device: torch.device, peak: list[float]) -> None:
-    """Wait for the queued GPU work, noting how much GPU memory it held just before."""
-    if device.type == "mps":
-        peak[0] = max(peak[0], torch.mps.driver_allocated_memory() / 1024**3)
-        torch.mps.synchronize()
+def drain(device: torch.device, seen: dict[str, float]) -> None:
+    """Wait for the queued GPU work; release the GPU cache when it has grown too big."""
+    if device.type != "mps":
+        return
+    gib = 1024**3
+    torch.mps.synchronize()
+    driver = torch.mps.driver_allocated_memory() / gib
+    seen["gpu_memory_peak"] = max(seen.get("gpu_memory_peak", 0.0), driver)
+    seen["gpu_in_use_peak"] = max(
+        seen.get("gpu_in_use_peak", 0.0), torch.mps.current_allocated_memory() / gib
+    )
+    if driver > GPU_CACHE_LIMIT:
+        torch.mps.empty_cache()
+        seen["gpu_cache_releases"] = seen.get("gpu_cache_releases", 0) + 1
 
 
 class EncodingCheck:
@@ -566,7 +577,7 @@ def fit(
     kl = 0.0
     level_kl: dict[str, float | None] = {}
     waited = 0.0
-    device_peak = [0.0]
+    device_seen: dict[str, float] = {}
 
     def make(batch: list[int]) -> Minibatch:
         return minibatch([steps[i] for i in batch], settings, scale, two_level)
@@ -645,7 +656,7 @@ def fit(
             ema_update(ema, model, settings.ema_decay)
             updates += 1
             if updates % DRAIN_EVERY == 0:
-                drain(device, device_peak)
+                drain(device, device_seen)
             with torch.no_grad():
                 moved = reference - joint
                 kls.append(average(moved))
@@ -687,7 +698,7 @@ def fit(
         **({"staleness": staleness} if settings.decoupled else {}),
         **mean_losses,
         "batch_wait_seconds": round(waited, 2),
-        **({"gpu_memory_peak": round(device_peak[0], 3)} if device.type == "mps" else {}),
+        **{k: round(v, 3) for k, v in device_seen.items()},
     }
 
 
