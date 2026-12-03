@@ -796,15 +796,17 @@ def test_only_main_v6_and_v7_declare_cycle_guard_v3() -> None:
     assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n not in later)
 
 
-def test_main_v7_is_main_v6_with_the_v4_projection() -> None:
-    from spireshift.entity_training import PLANS, PROJECTION_V4
+def test_main_v7_is_main_v6_with_the_v4_projection_and_host_v61() -> None:
+    from spireshift.entity_training import HOST_V61, PLANS, PROJECTION_V4
 
     v6, v7 = PLANS["main-v6"], PLANS["main-v7"]
     assert v7["projection"] == PROJECTION_V4
+    assert v7["host"] == HOST_V61
     assert all("projection" not in p for n, p in PLANS.items() if n != "main-v7")
+    assert all("host" not in p for n, p in PLANS.items() if n != "main-v7")
     assert v7["continue_from"] == {**v6["continue_from"], "area": v6["area"]}
     different = {k for k in set(v6) | set(v7) if v6.get(k) != v7.get(k)}
-    assert different == {"area", "train_prefix", "continue_from", "projection"}
+    assert different == {"area", "train_prefix", "continue_from", "projection", "host"}
     prefixes = [p["train_prefix"] for p in PLANS.values()]
     assert len(prefixes) == len(set(prefixes))
 

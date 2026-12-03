@@ -1,0 +1,72 @@
+diff --git a/src/Sts2Headless/RunSimulator.cs b/src/Sts2Headless/RunSimulator.cs
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -1401,8 +1401,9 @@ public class RunSimulator
+                 || args.TryGetValue("card_ref", out var expectedCard) && !NativeObjectIdentity.Matches(_cardSelector.PendingRewardCards[idx].Card, expectedCard))
+                 return Error("The exact reward card changed");
+             Log($"Resolving event card reward: index {idx}");
++            var handoff = _cardSelector.PendingRewardToken;
+             _cardSelector.ResolveReward(idx);
+-            Thread.Sleep(50);
++            AwaitRewardHandoff(handoff);
+             _syncCtx.Pump();
+             AdvancePendingHostOperation();
+             WaitForActionExecutor();
+@@ -1418,8 +1419,10 @@ public class RunSimulator
+         var alternatives = _cardSelector.PendingRewardAlternatives;
+         var index = alternatives == null ? -1 : alternatives.ToList().FindIndex(a => NativeObjectIdentity.Matches(a, expected));
+         if (index < 0) return Error("The reward alternative changed");
++        var handoff = _cardSelector.PendingRewardToken;
+         _cardSelector.ResolveRewardAlternative(index);
+-        Thread.Sleep(50); _syncCtx.Pump(); AdvancePendingHostOperation(); WaitForActionExecutor();
++        AwaitRewardHandoff(handoff);
++        _syncCtx.Pump(); AdvancePendingHostOperation(); WaitForActionExecutor();
+         return DetectDecisionPoint();
+     }
+ 
+@@ -1428,8 +1431,9 @@ public class RunSimulator
+         if (_cardSelector.HasPendingReward)
+         {
+             Log("Skipping event card reward");
++            var handoff = _cardSelector.PendingRewardToken;
+             _cardSelector.SkipReward();
+-            Thread.Sleep(50);
++            AwaitRewardHandoff(handoff);
+             _syncCtx.Pump();
+             AdvancePendingHostOperation();
+             WaitForActionExecutor();
+@@ -3528,6 +3532,24 @@ public class RunSimulator
+         throw new TimeoutException("Native act transition did not change the run location within five seconds.");
+     }
+ 
++    // The game thread blocked in GetSelectedCardReward clears its pending reward only
++    // after it wakes. A fixed nap let a busy machine read the old reward back as current,
++    // so the next answer met no pending reward. Wait for this exact reward to be taken;
++    // a newer reward installed afterwards is a new pending decision.
++    private void AwaitRewardHandoff(object? handoff)
++    {
++        if (handoff == null)
++            throw new InvalidOperationException("The resolved card reward had no pending owner");
++        var wait = Stopwatch.StartNew();
++        while (ReferenceEquals(_cardSelector.PendingRewardToken, handoff))
++        {
++            if (wait.ElapsedMilliseconds >= 5000)
++                throw new TimeoutException("The native card reward answer was not taken within five seconds");
++            _syncCtx.Pump();
++            Thread.Sleep(1);
++        }
++    }
++
+     private void WaitForActionExecutor()
+     {
+         try
+@@ -5063,6 +5085,9 @@ public class RunSimulator
+ 
+         public bool HasPendingReward => PendingRewardCards != null && _rewardWait != null;
+ 
++        // Identifies one pending reward; GetSelectedCardReward installs a new wait handle each time.
++        public object? PendingRewardToken { get { var wait = _rewardWait; return PendingRewardCards != null ? wait : null; } }
++
+         public void ResolveReward(int index)
+         {
+             _rewardChoice = index;

@@ -44,6 +44,8 @@ import torch
 
 from spireshift.entity_encoder import ENCODER_ID
 from spireshift.entity_game import HP_BUCKETS, start_key
+from spireshift.entity_host import handoff_verdict, played
+from spireshift.entity_host import identity as host_identity
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
 from spireshift.entity_ppo import Settings, fit, prepare, reward_id, value_function
 from spireshift.entity_projection import identity as projection_identity
@@ -55,6 +57,7 @@ SOURCE_REPORT = "artifacts/native-fight-curriculum/panel-v2-p3/report.json"
 SOURCE_PLAYER = 3
 MAX_FAILED_FRACTION = 0.05
 PROJECTION_V4 = "configs/entity-learning/sts2-headless-public-card-projection-v4.json"
+HOST_V61 = "configs/entity-learning/sts2-cli-card-reward-handoff-v61.json"
 
 
 def worlds(prefix: str, first: int, count: int, digits: int) -> list[str]:
@@ -189,6 +192,12 @@ PLANS["main-v7"] = {
         "inherit_schedule": True,
     },
     "projection": PROJECTION_V4,
+    # Game host v61: build 60 answered a card reward, slept a fixed 50 ms and could read
+    # the old reward back on a busy Mac, so the player's next answer failed ("No native
+    # card reward selection is pending": 9 of 128 r160 dev games, up to 13 of 384
+    # training games a round). v61 waits for that exact reward to be taken. Game rules,
+    # game choices and sts2.dll are unchanged (docs/entity-card-reward-handoff-v61.md).
+    "host": HOST_V61,
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -497,14 +506,16 @@ class Trainer:
         kept, self.start_filter = filter_starts(found, measured, rule)
         return kept
 
-    def pool(self) -> ProcessPoolExecutor:
+    def pool(self, hosts: tuple[str | None, str | None] | None = None) -> ProcessPoolExecutor:
+        """Game processes; ``hosts`` (declared host, test host report) is for the hand-off check."""
         from spireshift.entity_game import init_worker
 
+        host, test_host = (self.plan.get("host"), None) if hosts is None else hosts
         return ProcessPoolExecutor(
             self.plan["processes"],
             mp_context=multiprocessing.get_context("spawn"),
             initializer=init_worker,
-            initargs=(str(self.root), self.plan.get("projection")),
+            initargs=(str(self.root), self.plan.get("projection"), host, test_host),
         )
 
     def train(self) -> dict[str, Any]:
@@ -536,6 +547,8 @@ class Trainer:
                 self.root, self.plan.get("projection")
             ):
                 raise ValueError("The player projection differs from this run's record")
+            if progress.get("host") != host_identity(self.root, self.plan.get("host")):
+                raise ValueError("The game host build differs from this run's record")
         else:
             model = new_model(self.config, seed=20261130)
             ema = new_model(self.config, seed=20261130)
@@ -601,6 +614,7 @@ class Trainer:
                 "boss_start_filter": self.start_filter,
                 "cycle_guard": self.plan.get("cycle_guard", "v2"),
                 "projection": projection_identity(self.root, self.plan.get("projection")),
+                "host": host_identity(self.root, self.plan.get("host")),
                 "continued_from": None
                 if origin is None
                 else {**origin, "model_id": model_identity(model), "ema_id": model_identity(ema)},
@@ -1090,12 +1104,76 @@ class Trainer:
         report = {
             "weights": str(checkpoint),
             "projection": projection_identity(self.root, self.plan.get("projection")),
+            "host": host_identity(self.root, self.plan.get("host")),
             "games": [
                 {k: r.get(k) for k in ("seed", "status", "maximum_floor", "decisions", "error")}
                 for r in results
             ],
             "card_numbers": card_numbers(results),
         }
+        atomic_json(target / "summary.json", report)
+        return report
+
+    def handoff(self, checkpoint: Path, games: int) -> dict[str, Any]:
+        """Show the card-reward hand-off failure on demand, and that v61 removes it.
+
+        Plays the same ``games`` diagnostic worlds (trace worlds from 201 on: never
+        trained on, not development or final) greedily with the named weights on four
+        hosts: build 60, this plan's v61, and the two test-only builds whose game thread
+        wakes 250 ms late after a card-reward answer (as on a busy Mac). Expected:
+        build 60 slow fails at its first card reward with the old error; v61 slow plays
+        every game exactly as v61 does; v61 plays exactly as build 60 (same choices,
+        same probabilities, same floors), so only the timing changed. Reports only;
+        the model is never trained on these games.
+        """
+        from spireshift.entity_game import episode
+        from spireshift.entity_host_build import VARIANTS
+
+        if self.plan.get("host") is None:
+            raise ValueError("This plan declares no repaired host")
+        before, profile, tools = self.guards()
+        target = self.out / f"handoff-{checkpoint.stem}"
+        if target.exists():
+            raise ValueError("These weights already have a hand-off check; preserved")
+        target.mkdir(parents=True)
+        hosts: dict[str, tuple[str | None, str | None]] = {
+            "v60": (None, None),
+            "v61": (self.plan["host"], None),
+            "v60-slow": (None, VARIANTS["test-v60-slow"]["workspace"] + "/report.json"),
+            "v61-slow": (None, VARIANTS["test-v61-slow"]["workspace"] + "/report.json"),
+        }
+        seeds = worlds(TRACE_PREFIX, 201, games, 4)
+        report: dict[str, Any] = {
+            "weights": str(checkpoint),
+            "projection": projection_identity(self.root, self.plan.get("projection")),
+            "host": host_identity(self.root, self.plan.get("host")),
+            "seeds": seeds,
+            "hosts": {},
+        }
+        for name, chosen in hosts.items():
+            jobs = [
+                {
+                    "kind": "run",
+                    "seed": seed,
+                    "stream": f"{seed}|entity-handoff",
+                    "tag": f"handoff-{checkpoint.stem}-{name}-{i:04d}",
+                    "model_path": str(checkpoint),
+                    "out": str(self.out),
+                    "greedy": True,
+                    "maximum_decisions": self.plan["run_maximum_decisions"],
+                    "cycle_guard": self.plan.get("cycle_guard", "v2"),
+                }
+                for i, seed in enumerate(seeds, 1)
+            ]
+            pool = self.pool(chosen)
+            try:
+                results = list(pool.map(episode, jobs))
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
+            report["hosts"][name] = [played(r) for r in results]
+            atomic_json(target / f"{name}.json", report["hosts"][name])
+        self.check_guards(before, profile, tools)
+        report["verdict"] = handoff_verdict(report["hosts"])
         atomic_json(target / "summary.json", report)
         return report
 
@@ -1214,14 +1292,16 @@ def trace_summary(games: list[dict[str, Any]]) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("train", "baseline", "final", "trace", "screens"))
+    parser.add_argument(
+        "command", choices=("train", "baseline", "final", "trace", "screens", "handoff")
+    )
     parser.add_argument("plan", choices=sorted(PLANS))
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument(
         "--processes", type=int, help="game processes (speed only; results do not depend on it)"
     )
     parser.add_argument(
-        "--games", type=int, default=16, help="trace/screens: diagnostic games to play"
+        "--games", type=int, default=16, help="trace/screens/handoff: diagnostic games to play"
     )
     parser.add_argument(
         "--cycle-guard",
@@ -1254,6 +1334,11 @@ def main() -> None:
             raise SystemExit("Name the weights and between 1 and 16 games")
         report = trainer.screens(args.checkpoint, args.games)
         print(json.dumps({k: report[k] for k in ("projection", "games", "card_numbers")}, indent=1))
+    elif args.command == "handoff":
+        if args.checkpoint is None or not 1 <= args.games <= 16:
+            raise SystemExit("Name the weights and between 1 and 16 games")
+        report = trainer.handoff(args.checkpoint, args.games)
+        print(json.dumps({k: report[k] for k in ("host", "verdict")}, indent=1))
     else:
         if args.checkpoint is None:
             raise SystemExit("Name the checkpoint for the sealed final-test panel")

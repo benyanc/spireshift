@@ -50,12 +50,20 @@ GAME_NICENESS = 10
 WORKER: dict[str, Any] = {}
 
 
-def init_worker(root: str, projection: str | None = None) -> None:
+def init_worker(
+    root: str,
+    projection: str | None = None,
+    host: str | None = None,
+    test_host_report: str | None = None,
+) -> None:
     """Load frozen inputs once per process and bind the same contracts as the parent.
 
     ``projection`` names a declared newer player projection (see entity_projection);
-    None keeps the frozen one.
+    ``host`` a declared newer game host build (see entity_host); None keeps the frozen
+    one. ``test_host_report`` is only for the hand-off check: it plays a host build
+    report directly, test-only builds included, and never with ``host``.
     """
+    from spireshift import entity_host
     from spireshift.entity_projection import apply
     from spireshift.native_combat_intent_model import using_intent_encoder
     from spireshift.native_normalization_inputs_v2 import context, load
@@ -68,6 +76,13 @@ def init_worker(root: str, projection: str | None = None) -> None:
     path = Path(root)
     cfg = load(path)
     base = apply(path, context(path, cfg), projection)
+    if test_host_report is not None:
+        if host is not None:
+            raise ValueError("Name a declared host or a test host report, not both")
+        report = entity_host.built(path, test_host_report, allow_test=True)
+        base = entity_host.swap(path, base, report)
+    else:
+        base = entity_host.apply(path, base, host)
     stack = ExitStack()
     for manager in (using_correction_scoring(), using_cycle_guard(), using_intent_encoder()):
         stack.enter_context(manager)
