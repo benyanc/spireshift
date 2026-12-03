@@ -242,3 +242,12 @@ def test_a_stopped_build_attempt_is_kept_and_the_next_gets_its_own_folder(tmp_pa
     assert finished(tmp_path, "production").endswith("card-reward-handoff-build-v61-t2/report.json")
     with pytest.raises(ValueError, match="exactly one finished"):
         finished(tmp_path, "test-v60-slow")
+
+
+def test_the_main_v7_declaration_names_the_built_v61() -> None:
+    from spireshift.entity_host import declaration
+
+    doc = declaration(ROOT, "configs/entity-learning/sts2-cli-card-reward-handoff-v61.json")
+    assert doc["label"] == "card-reward-handoff-v61"
+    assert doc["host"]["patches"] == {FIX: _sha_file(ROOT / FIX)}
+    assert doc["replaces"]["artifact_sha256"] != doc["host"]["artifact_sha256"]

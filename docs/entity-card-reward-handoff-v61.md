@@ -67,4 +67,20 @@ the old error; v61 slow and v61 fail nothing; v61 plays every world exactly as
 build 60 (same answers, probabilities and facts) and v61 slow exactly as v61. Like
 the `screens` check it refuses while other games run, so it runs once main-v6 stops.
 
-Results: pending (build and check not yet run).
+## Build (2026-12-03, Mac)
+
+| variant | report | report_id | Sts2Headless.dll sha256 |
+|---|---|---|---|
+| production v61 | `artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/report.json` | `sha256:5e00257a…a406` | `52ce0051…14f9` |
+| test v60 slow | `artifacts/native-win-curriculum/card-reward-handoff-test-v60-slow/report.json` | `sha256:f4ea4a32…44a0` | `5ee709b7…9456` |
+| test v61 slow | `artifacts/native-win-curriculum/card-reward-handoff-test-v61-slow/report.json` | `sha256:624f0f52…0576` | `cea7e2f1…7dd` |
+
+Both independent builds of each variant agree (sha256 and MVID); `sts2.dll`
+(`9cb4f1ad…`) and the Godot stub (`02111b7c…`) are build 60's; build 60's candidate is
+unchanged. The first production attempt (`card-reward-handoff-build-v61`, kept) stopped
+before compiling: `git apply` inside the ignored artifacts tree found the outer
+repository and skipped the patch while exiting 0, and the build's changed-file check
+refused it. The script now stops git discovery at the workspace and keeps stopped
+attempts, building the next one in a `-tN` folder.
+
+Check results: pending (runs once main-v6 stops).
