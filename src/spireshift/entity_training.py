@@ -270,6 +270,23 @@ PLANS["main-v9"] = {
     "branch_points": dict(BRANCH_KINDS),
     "ppo": {**PLANS["main-v8"]["ppo"], "value_scale": 10.0, "branch_share": 0.1},
 }
+# Short live check of main-v9's three changes together (about 5 minutes): main-v8's
+# latest weights, two tiny rounds of 8 runs, so round 2 plays own practice fights and
+# paired branches chosen from round 1. Its own area and worlds; nothing is promoted.
+PLANS["control-v9"] = {
+    **PLANS["main-v9"],
+    "area": "artifacts/entity-learning/control-v9",
+    "train_prefix": "SP1RESH1FTA8EQ",
+    "continue_from": {"area": "artifacts/entity-learning/main-v8", "round": "latest"},
+    "rounds": 2,
+    "runs_per_round": 8,
+    "max_runs_per_round": 8,
+    "development_every": 1000,
+    "own_fight_starts": {"boss": {"1": 2, "2": 1}, "elite": {"1": 1, "2": 1}},
+    "own_fight_attempts": {"boss": 1, "elite": 1},
+    "branch_points": {"card_reward_selection": 2, "rest_site": 1, "shop_inventory": 1},
+    "plateau_rounds": 1000,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
