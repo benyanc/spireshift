@@ -60,14 +60,25 @@ player at the round main-v7 was stopped after, with main-v7's learning rate and 
 per round. The weights load unchanged (same shape); expect the first rounds to dip a
 little while the player adjusts to the inputs that changed.
 
-## Steps on the Mac (after main-v7 is stopped)
+## Steps on the Mac
+
+The two builds can run while main-v7 still trains, from a separate checkout of this
+branch (a git worktree next to the playing tree), at low priority. The outputs land in
+the playing tree's ignored `artifacts/`; no tracked file there changes. Run from the
+playing tree (`$V8` is the worktree):
 
 ```bash
-git pull   # this branch, once merged
-uv run --no-sync python -m spireshift.entity_game_build v63   # artifacts/entity-learning/game-build-v63
-# pin its report_id in configs/entity-learning/sts2-cli-event-facts-game-build-v63.json
-uv run --no-sync python -m spireshift.entity_adapter v2       # artifacts/entity-learning/adapter-repinned-v2
-# pin its report_id in configs/entity-learning/headless-adapter-repinned-v2.json
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
+PYTHONPATH=$V8/src nice -n 19 uv run --no-sync python $V8/src/spireshift/entity_game_build.py v63
+# pin its report_id in $V8/configs/entity-learning/sts2-cli-event-facts-game-build-v63.json
+PYTHONPATH=$V8/src nice -n 19 uv run --no-sync python $V8/src/spireshift/entity_adapter.py v2
+# pin its report_id in $V8/configs/entity-learning/headless-adapter-repinned-v2.json
+```
+
+After main-v7 is stopped and this branch (with both pins) is merged and pulled into
+the playing tree:
+
+```bash
 scripts/run-entity-learning-v1.sh screens main-v8 --checkpoint artifacts/entity-learning/main-v7/weights/ema-rNNNN.pt --games 4 --fights 8 --processes 4
 caffeinate -i scripts/run-entity-learning-v1.sh train main-v8 --processes 8
 ```

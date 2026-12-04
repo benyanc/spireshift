@@ -268,11 +268,18 @@ def built(root: Path, doc: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
-def apply(root: Path, ctx: dict[str, Any], path: str | None) -> dict[str, Any]:
-    """The context with its game build pins replaced as declared (unchanged when None)."""
+def apply(
+    root: Path, ctx: dict[str, Any], path: str | None, source: Path | None = None
+) -> dict[str, Any]:
+    """The context with its game build pins replaced as declared (unchanged when None).
+
+    ``source`` is a checkout holding the declaration and its patch (default ``root``):
+    the add-on build reads a newer declaration from its own checkout while the builds
+    themselves sit in the working tree that plays the games.
+    """
     if path is None:
         return ctx
-    doc = declaration(root, path)
+    doc = declaration(root if source is None else source, path)
     old, native = doc["replaces"], ctx["native"]
     if Path(native["candidate"]).resolve() != (root / old["candidate"]).resolve() or any(
         native["build"][key] != old[key] for key in PINS

@@ -71,9 +71,11 @@ def frozen_adapter(root: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
-def host_contexts(root: Path, v63: bool = False) -> dict[str, dict[str, Any]]:
+def host_contexts(
+    root: Path, v63: bool = False, source: Path | None = None
+) -> dict[str, dict[str, Any]]:
     """The newer hosts the entity player can run (main-v7, the hand-off check, and with
-    ``v63`` game build v63 for main-v8)."""
+    ``v63`` game build v63 for main-v8, its declaration read from ``source``)."""
     from spireshift.entity_game_build import apply as apply_build
     from spireshift.entity_host_build import finished
     from spireshift.entity_training import GAME_BUILD_V62, GAME_BUILD_V63, HOST_V61
@@ -94,7 +96,7 @@ def host_contexts(root: Path, v63: bool = False) -> dict[str, dict[str, Any]]:
         "test-v61-slow": test("test-v61-slow"),
     }
     if v63:
-        hosts["v63"] = apply_build(root, v61, GAME_BUILD_V63)
+        hosts["v63"] = apply_build(root, v61, GAME_BUILD_V63, source)
     return hosts
 
 
@@ -107,11 +109,16 @@ def host_file(ctx: dict[str, Any]) -> Path:
     return path
 
 
-def build(root: Path, out: Path, v63: bool = False) -> dict[str, Any]:
-    """Re-pin the frozen add-on to each newer host, two agreeing builds each."""
+def build(root: Path, out: Path, v63: bool = False, source: Path | None = None) -> dict[str, Any]:
+    """Re-pin the frozen add-on to each newer host, two agreeing builds each.
+
+    ``source`` is the checkout holding this script and the newer declarations (default
+    ``root``), so the build can run from a checkout of a newer branch while the outputs
+    land in the working tree that plays the games.
+    """
     from spireshift.native_a8_tactical_session import frozen
 
-    hosts = host_contexts(root, v63)
+    hosts = host_contexts(root, v63, source)
     base = hosts.pop("frozen")
     if base["native"]["build"]["artifact_sha256"] != FROZEN_HOST:
         raise ValueError("The frozen context does not play host60")
@@ -258,8 +265,11 @@ if __name__ == "__main__":
     import sys
 
     here = Path.cwd()
+    # This script's own checkout (src/spireshift/ -> repository root) holds the newer
+    # declarations; run it with that checkout's src first on PYTHONPATH.
+    checkout = Path(__file__).resolve().parents[2]
     # ``v2`` builds declaration v2 (all v1 hosts plus game build v63); otherwise v1.
     second = sys.argv[1:] == ["v2"]
-    result = build(here, here / (WORKSPACE_V2 if second else WORKSPACE), second)
+    result = build(here, here / (WORKSPACE_V2 if second else WORKSPACE), second, checkout)
     keys = ("status", "report_id", "unchanged_copy_reproduces_frozen", "hosts")
     print(json.dumps({k: result[k] for k in keys}, indent=1))
