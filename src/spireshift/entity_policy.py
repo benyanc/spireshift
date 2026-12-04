@@ -107,6 +107,54 @@ class Chooser:
         }
 
 
+def effective_digest(blob: bytes) -> str:
+    """Short identity of one recorded guarded menu (its packed public input)."""
+    return hashlib.sha256(zlib.decompress(blob)).hexdigest()[:24]
+
+
+@dataclass
+class ReplayChooser(Chooser):
+    """Replays a recorded game's own answers, factor by factor, with no model call.
+
+    Each recorded factor names its guarded menu by ``effective_digest`` and the
+    answer's index in it. The guard sees and advances on exactly the same menus and
+    answers as in the recorded game, so its memory at the end of the prefix is the
+    recorded game's. Any menu that differs from the record stops the replay.
+    """
+
+    recorded: tuple[tuple[str, int], ...] = ()
+    position: int = 0
+
+    def __call__(self, public: dict[str, Any]) -> dict[str, Any]:
+        effective, indices, forced = self.navigation.view(public)
+        if forced or not effective["candidates"]:
+            raise ValueError("A replayed menu must be an unforced, nonempty menu")
+        if self.position >= len(self.recorded):
+            raise ValueError("The replay ran past its recorded answers")
+        digest, selected = self.recorded[self.position]
+        if effective_digest(pack(effective)) != digest:
+            raise ValueError("The replayed prefix differs from the recorded game")
+        self.position += 1
+        action = indices[selected]
+        self.navigation.advance(public, action)
+        return {
+            "action_index": action,
+            "effective_action_index": selected,
+            "public_input_id": manifest_identifier(public),
+            "policy_contract": "entity_recorded_replay_v1",
+            "behavior": "recorded_replay",
+            "log_probability": 0.0,
+            "optimizer_updates": 0,
+        }
+
+
+def replay_core(model: Player, navigation: CycleGuard, recorded: list[tuple[str, int]]) -> Core:
+    """A core that answers from a recorded game's factors (see ReplayChooser)."""
+    core = Core(model, "recorded-replay", navigation)
+    core.chooser = ReplayChooser(model, "recorded-replay", navigation, recorded=tuple(recorded))
+    return core
+
+
 class Core:
     """Same delivery contract as the live policy: commit only after a native receipt."""
 

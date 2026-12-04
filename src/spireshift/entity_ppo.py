@@ -42,6 +42,7 @@ from __future__ import annotations
 import math
 import queue
 import random
+import statistics
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -101,6 +102,16 @@ class Settings:
     # update; weight each step by proximal / behavior probability, capped at this value.
     decoupled: bool = False
     stale_weight_cap: float = 2.0
+    # Value units: every reward is multiplied by this before credit, so the run value is
+    # learned on this scale (main-v9: 10). Advantages are normalized per level either way,
+    # so it changes how hard the value term pulls on the shared layers, not the policy's
+    # direction. A run continuing with a new scale rescales the value output once.
+    value_scale: float = 1.0
+    # Paired branches (main-v9): this share of a round's big-picture policy loss goes to
+    # branch decisions, each credited by its own result minus its pair's (never by the
+    # judge), with at most ``branch_weight_cap`` times an ordinary big-picture step.
+    branch_share: float = 0.0
+    branch_weight_cap: float = 64.0
 
 
 def reward_id(settings: Settings) -> str:
@@ -118,6 +129,9 @@ class Prepared:
     auxiliary: list[float] = field(default_factory=lambda: [0.0] * (len(VALUE_HEADS) - 1))
     auxiliary_mask: list[float] = field(default_factory=lambda: [0.0] * (len(VALUE_HEADS) - 1))
     proximal_log_probability: float | None = None  # decoupled: under the weights at fit start
+    branch: bool = False  # a paired branch decision (credited by its pair, not the judge)
+    weight: float = 1.0  # loss weight relative to an ordinary step of its level
+    value_mask: float = 1.0  # 0: no value target (branch decisions)
 
 
 # Every this-many shipped encodings, the learner re-encodes the recorded menu and
@@ -355,17 +369,26 @@ def two_level_advantages(
     return advantage
 
 
+BOOTSTRAPPED = frozenset({"fight_won", "capped", "horizon"})
+
+
 def prepare(
     episodes: Sequence[dict[str, Any]],
     value_of: Callable[[list[Encoded]], list[float]],
     settings: Settings,
     encoder: Callable[[dict[str, Any]], Encoded] = encode,
+    report: dict[str, Any] | None = None,
 ) -> list[Prepared]:
     """Take each recorded menu's exact encoding, then compute GAE advantages and returns.
 
-    ``encoder`` is the playing model's declared encoder (entity_encoder.encoder_for)."""
+    ``encoder`` is the playing model's declared encoder (entity_encoder.encoder_for).
+    Paired branch games (kind "branch") give only their first decision a step, credited
+    by its own result minus its pair's (see ``branch_credit``); ``report`` receives the
+    pairing counts."""
     if settings.credit not in {"flat", "two_level"}:
         raise ValueError("Declare a known credit layout")
+    if settings.branch_share and settings.credit != "two_level":
+        raise ValueError("Paired branches need two-level credit")
     from spireshift.entity_policy import public_facts
 
     check = EncodingCheck(encoder)
@@ -373,31 +396,37 @@ def prepare(
     finals: list[Encoded] = []
     final_index: list[int] = []
     per_episode: list[tuple[list[Prepared], dict[str, Any], dict[str, Any] | None, int]] = []
+    branches: list[tuple[list[Prepared], dict[str, Any], dict[str, Any] | None, int]] = []
     for i, episode in enumerate(episodes):
+        branch = episode.get("kind") == "branch"
+        recorded = episode["steps"][:1] if branch else episode["steps"]
         steps = [
             Prepared(
                 check.factors(s),
                 s["log_probability"],
                 s["value"],
             )
-            for s in episode["steps"]
+            for s in recorded
         ]
         if not steps:
             continue
         final = episode.get("final_public")
         next_facts = None
-        if final is not None and episode["status"] in {"fight_won", "capped"}:
+        if final is not None and episode["status"] in BOOTSTRAPPED:
             public = unpack(final)
             next_facts = {**public_facts(public), "in_fight": bool(episode.get("final_in_fight"))}
             finals.append(encoder(public))
             final_index.append(i)
-        per_episode.append((steps, episode, next_facts, i))
+        (branches if branch else per_episode).append((steps, episode, next_facts, i))
     bootstrap = dict(zip(final_index, value_of(finals) if finals else [], strict=True))
+    prepared.extend(branch_credit(branches, bootstrap, settings, report))
     for steps, episode, next_facts, index in per_episode:
         rewards = episode_rewards(episode, next_facts, settings.hp_reward)
+        if settings.value_scale != 1.0:
+            rewards = [settings.value_scale * x for x in rewards]
         auxiliary = auxiliary_targets(episode, next_facts)
         values = [s.behavior_value for s in steps]
-        last = bootstrap.get(index, 0.0) if episode["status"] in {"fight_won", "capped"} else 0.0
+        last = bootstrap.get(index, 0.0) if episode["status"] in BOOTSTRAPPED else 0.0
         if settings.credit == "two_level":
             fighting = [bool(s["facts"].get("in_fight")) for s in episode["steps"]]
             split = two_level_advantages(rewards, values, last, fighting, settings)
@@ -418,6 +447,90 @@ def prepare(
             steps[t].auxiliary, steps[t].auxiliary_mask = auxiliary[t]
         prepared.extend(steps)
     return prepared
+
+
+def branch_credit(
+    branches: Sequence[tuple[list[Prepared], dict[str, Any], dict[str, Any] | None, int]],
+    bootstrap: dict[int, float],
+    settings: Settings,
+    report: dict[str, Any] | None = None,
+) -> list[Prepared]:
+    """One step per branch decision, credited by its pair (leave-one-out over two samples).
+
+    Both games of a pair start from the same recorded game at the same menu; each drew
+    its own answer there from its own stream, then both played on with shared draws to
+    the end of the next boss fight (status "horizon", which bootstraps from the judge,
+    like a capped game), a death or a victory. A side's result is the sum of its
+    declared rewards plus that bootstrap; its advantage is its result minus the other
+    side's. Nothing else is learned from branch games. A pair whose two answers were the
+    same carries no comparison and is skipped; a pair missing a side (a failed game) is
+    skipped too.
+    """
+    sides: dict[str, dict[int, tuple[Prepared, float, tuple[int, ...]]]] = {}
+    for steps, episode, next_facts, index in branches:
+        rewards = episode_rewards(episode, next_facts, settings.hp_reward)
+        last = bootstrap.get(index, 0.0) if episode["status"] in BOOTSTRAPPED else 0.0
+        result = settings.value_scale * math.fsum(rewards) + last
+        answer = tuple(int(action) for _, action in episode["steps"][0]["factors"])
+        sides.setdefault(episode["branch"]["pair"], {})[episode["branch"]["side"]] = (
+            steps[0],
+            result,
+            answer,
+        )
+    out: list[Prepared] = []
+    same = unpaired = 0
+    gaps: list[float] = []
+    for pair in sides.values():
+        if sorted(pair) != [0, 1]:
+            unpaired += 1
+            continue
+        (a, ra, xa), (b, rb, xb) = pair[0], pair[1]
+        if xa == xb:
+            same += 1
+            continue
+        a.advantage, b.advantage = ra - rb, rb - ra
+        gaps.append(abs(ra - rb))
+        for step in (a, b):
+            step.branch = step.big_picture = True
+            step.target = step.behavior_value
+            step.value_mask = 0.0
+            step.auxiliary_mask = [0.0] * (len(VALUE_HEADS) - 1)
+        out.extend((a, b))
+    if report is not None:
+        report.update(
+            pairs=len(sides),
+            compared=len(gaps),
+            same_answer=same,
+            missing_side=unpaired,
+            mean_result_gap=round(statistics.fmean(gaps), 5) if gaps else None,
+        )
+    return out
+
+
+def value_check(steps: Sequence[Prepared]) -> dict[str, Any]:
+    """How well the judge's values (as played) fit this round's targets, per level.
+
+    Explained variance = 1 - Var(target - value) / Var(target): 1 is a perfect fit, 0 no
+    better than a constant, below 0 worse. Reports only; nothing trains on it.
+    """
+    out: dict[str, Any] = {}
+    for name, flag in (("big_picture", True), ("fight", False)):
+        group = [s for s in steps if s.big_picture == flag and s.value_mask]
+        if len(group) < 2:
+            continue
+        target = np.array([s.target for s in group])
+        value = np.array([s.behavior_value for s in group])
+        spread = float(target.var())
+        out[name] = {
+            "steps": len(group),
+            "explained_variance": round(1 - float((target - value).var()) / spread, 4)
+            if spread > 0
+            else None,
+            "target_std": round(float(target.std()), 5),
+            "value_std": round(float(value.std()), 5),
+            "value_rmse": round(float(np.sqrt(((target - value) ** 2).mean())), 5),
+        }
+    return out
 
 
 @dataclass
@@ -495,6 +608,21 @@ def level_weights(chunk: Sequence[Prepared], settings: Settings) -> list[float] 
         return None
     big = sum(s.big_picture for s in chunk)
     rest = len(chunk) - big
+    if any(s.weight != 1.0 for s in chunk):
+        # Weighted steps (paired branches): each level keeps its share, split by weight.
+        totals = {
+            flag: math.fsum(s.weight for s in chunk if s.big_picture == flag)
+            for flag in (True, False)
+        }
+        if not big or not rest:
+            total = totals[True] + totals[False]
+            return [s.weight / total for s in chunk]
+        return [
+            (settings.run_share if s.big_picture else 1 - settings.run_share)
+            * s.weight
+            / totals[s.big_picture]
+            for s in chunk
+        ]
     if not big or not rest:
         return [1.0 / len(chunk)] * len(chunk)
     return [
@@ -517,12 +645,19 @@ class Minibatch:
     auxiliary: Tensor
     auxiliary_mask: Tensor
     levels: dict[bool, list[int]]
+    value_mask: Tensor | None = None  # None: every step has a value target
+
+
+def normalized(step: Prepared, scale: dict[Any, tuple[float, float]]) -> float:
+    """Advantage normalized within its group: fight, big-picture or paired branch."""
+    mean, std = scale["branch" if step.branch else step.big_picture]
+    return (step.advantage - mean) / std
 
 
 def minibatch(
     chunk: list[Prepared],
     settings: Settings,
-    scale: dict[bool, tuple[float, float]],
+    scale: dict[Any, tuple[float, float]],
     two_level: bool,
     budget: int = PIECE_BUDGET,
 ) -> Minibatch:
@@ -533,9 +668,7 @@ def minibatch(
         None if weights is None else torch.tensor(weights),
         torch.tensor([s.old_log_probability for s in chunk]),
         torch.tensor([s.proximal_log_probability for s in chunk]) if settings.decoupled else None,
-        torch.tensor(
-            [(s.advantage - scale[s.big_picture][0]) / scale[s.big_picture][1] for s in chunk]
-        ),
+        torch.tensor([normalized(s, scale) for s in chunk]),
         torch.tensor([s.target for s in chunk]),
         torch.tensor([s.auxiliary for s in chunk]),
         torch.tensor([s.auxiliary_mask for s in chunk]),
@@ -543,6 +676,9 @@ def minibatch(
             flag: [i for i, s in enumerate(chunk) if s.big_picture == flag]
             for flag in ((True, False) if two_level else ())
         },
+        torch.tensor([s.value_mask for s in chunk])
+        if any(s.value_mask != 1.0 for s in chunk)
+        else None,
     )
 
 
@@ -614,13 +750,36 @@ def fit(
     if not steps:
         return {"steps": 0, "updates": 0, "stop_reason": "no_experience"}
     two_level = settings.credit == "two_level"
-    advantages = np.array([s.advantage for s in steps])
+    judged = [s for s in steps if not s.branch]
+    paired = [s for s in steps if s.branch]
+    checked = value_check(judged)
+    advantages = np.array([s.advantage for s in judged])
     mean, std = float(advantages.mean()), float(advantages.std()) + 1e-8
-    scale = {False: (mean, std), True: (mean, std)}
+    scale: dict[Any, tuple[float, float]] = {False: (mean, std), True: (mean, std)}
     levels: dict[str, Any] = {}
+    branch_stats: dict[str, Any] = {}
+    if paired:
+        # Each pair's two advantages are opposite, so the group mean is zero by design.
+        gaps = np.array([s.advantage for s in paired])
+        scale["branch"] = (0.0, float(np.sqrt((gaps**2).mean())) + 1e-8)
+        ordinary = sum(s.big_picture for s in judged)
+        multiplier = min(
+            settings.branch_weight_cap,
+            settings.branch_share / (1 - settings.branch_share) * ordinary / len(paired),
+        )
+        for s in paired:
+            s.weight = multiplier
+        branch_stats = {
+            "steps": len(paired),
+            "advantage_rms": scale["branch"][1],
+            "weight_multiplier": round(multiplier, 3),
+            "share_of_big_picture_loss": round(
+                multiplier * len(paired) / (multiplier * len(paired) + ordinary), 4
+            ),
+        }
     if two_level:
         for flag, name in ((True, "big_picture"), (False, "fight")):
-            group = np.array([s.advantage for s in steps if s.big_picture == flag])
+            group = np.array([s.advantage for s in judged if s.big_picture == flag])
             if len(group):
                 scale[flag] = (float(group.mean()), float(group.std()) + 1e-8)
             levels[f"{name}_steps"] = len(group)
@@ -719,7 +878,10 @@ def fit(
                         ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
                     )
                 policy_loss = -share(surrogate)
-                value_loss = share((values[:, 0] - target_all[at]) ** 2)
+                squared = (values[:, 0] - target_all[at]) ** 2
+                if item.value_mask is not None:
+                    squared = squared * item.value_mask.to(device)[at]
+                value_loss = share(squared)
                 aux = nn.functional.binary_cross_entropy_with_logits(
                     values[:, 1:], aux_target_all[at], reduction="none"
                 )
@@ -784,6 +946,9 @@ def fit(
         "advantage_std": std,
         **({"credit": "two_level", **levels, **level_kl} if two_level else {}),
         **({"staleness": staleness} if settings.decoupled else {}),
+        "value_check": checked,
+        **({"value_scale": settings.value_scale} if settings.value_scale != 1.0 else {}),
+        **({"branch": branch_stats} if branch_stats else {}),
         **mean_losses,
         "batch_wait_seconds": round(waited, 2),
         **{k: round(v, 3) for k, v in device_seen.items()},
