@@ -1,0 +1,11 @@
+diff --git a/src/Sts2Headless/RunSimulator.cs b/src/Sts2Headless/RunSimulator.cs
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -5049,6 +5049,7 @@ public class RunSimulator
+ 
+             Console.Error.WriteLine($"[SIM] Card reward pending: {options.Count} cards (blocking)");
+             _rewardWait.Wait(TimeSpan.FromSeconds(300)); // Wait up to 5 min
++            Thread.Sleep(250); // TEST ONLY: the game thread wakes late, as on a busy machine
+ 
+             var choice = _rewardChoice;
+             PendingRewardCards = null;

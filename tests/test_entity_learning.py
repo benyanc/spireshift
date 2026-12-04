@@ -788,11 +788,35 @@ def test_trace_explains_menus_that_come_back_changed() -> None:
     assert changed_paths({"a": [1, 2]}, {"a": [1, 2, 3]}) == ["/a"]
 
 
-def test_only_main_v6_declares_cycle_guard_v3() -> None:
+def test_only_main_v6_and_v7_declare_cycle_guard_v3() -> None:
     from spireshift.entity_training import PLANS
 
-    assert PLANS["main-v6"]["cycle_guard"] == "v3"
-    assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n != "main-v6")
+    later = {"main-v6", "main-v7"}
+    assert all(PLANS[n]["cycle_guard"] == "v3" for n in later)
+    assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n not in later)
+
+
+def test_main_v7_is_main_v6_with_projection_v4_host_v61_and_game_build_v62() -> None:
+    from spireshift.entity_training import GAME_BUILD_V62, HOST_V61, PLANS, PROJECTION_V4
+
+    v6, v7 = PLANS["main-v6"], PLANS["main-v7"]
+    assert v7["projection"] == PROJECTION_V4
+    assert v7["host"] == HOST_V61
+    assert v7["game_build"] == GAME_BUILD_V62
+    for key in ("projection", "host", "game_build"):
+        assert all(key not in p for n, p in PLANS.items() if n != "main-v7")
+    assert v7["continue_from"] == {**v6["continue_from"], "area": v6["area"]}
+    different = {k for k in set(v6) | set(v7) if v6.get(k) != v7.get(k)}
+    assert different == {
+        "area",
+        "train_prefix",
+        "continue_from",
+        "projection",
+        "host",
+        "game_build",
+    }
+    prefixes = [p["train_prefix"] for p in PLANS.values()]
+    assert len(prefixes) == len(set(prefixes))
 
 
 def test_smith_outcome_counts_upgrades_and_cancels() -> None:
@@ -1097,3 +1121,43 @@ def test_learning_in_pieces_gives_the_same_weights(settings: Settings) -> None:
         assert torch.allclose(x, y, rtol=1e-4, atol=1e-7)
     for key in ("mean_policy_loss", "mean_value_loss", "mean_auxiliary_loss", "approximate_kl"):
         assert wa[key] == pytest.approx(wb[key], rel=1e-5, abs=1e-6)
+
+
+def test_a_continued_run_stopped_in_its_first_round_resumes_from_its_start(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import json
+
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=1, overlap=False)
+    trainer.train()
+    origin = {"area": "area", "round": 1}
+    from spireshift.entity_ppo import fit as real_fit
+
+    def stopped(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise KeyboardInterrupt  # Ctrl+C before round 1's update: no trainer state yet
+
+    monkeypatch.setattr("spireshift.entity_training.fit", stopped)
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=False, area="copy", continue_from=origin
+    )
+    with pytest.raises(KeyboardInterrupt):
+        trainer.train()
+    assert not (tmp_path / "copy/trainer-state.pt").exists()
+    monkeypatch.setattr("spireshift.entity_training.fit", real_fit)
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=False, area="copy", continue_from=origin
+    )
+    progress = trainer.train()
+    assert [x["round"] for x in progress["interrupted_rounds"]] == [1]
+    assert progress["rounds"][0]["worlds"] == [4, 6]  # the stopped round's worlds stay used
+    assert progress["rounds"][0]["play_model_id"] == progress["continued_from"]["model_id"]
+    # A start state that is not the recorded one is refused.
+    record = tmp_path / "copy/progress.json"
+    saved = json.loads(record.read_text())
+    saved["rounds"], saved["continued_from"]["model_id"] = [], "other"
+    record.write_text(json.dumps(saved))
+    (tmp_path / "copy/trainer-state.pt").unlink()
+    with pytest.raises(ValueError, match="not the one this run started from"):
+        fake_trainer(
+            tmp_path, monkeypatch, rounds=1, overlap=False, area="copy", continue_from=origin
+        ).train()

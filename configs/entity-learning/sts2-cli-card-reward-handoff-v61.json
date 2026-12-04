@@ -1,0 +1,19 @@
+{
+ "schema_version": "entity-host-v1",
+ "label": "card-reward-handoff-v61",
+ "purpose": "The game host waits for the game thread to take each card-reward answer (pick, Skip, alternative) instead of reading the screen after a fixed 50 ms, which on a busy Mac returned the old reward and failed the next answer. Game rules, choices and sts2.dll are unchanged.",
+ "replaces": {
+  "report": "artifacts/native-win-curriculum/soul-nexus-build-v60/report.json",
+  "report_id": "sha256:53784c4aaf43d4f254d1b108e490a01cf977b8a284bbf023f09b0ed94bb68ec7",
+  "artifact_sha256": "8e0aba9e9c1f0e9eebfcf8238ba01a274a0c7d4920ae345d9efcd281615b1665"
+ },
+ "host": {
+  "report": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/report.json",
+  "report_id": "sha256:5e00257a0a9321e520f3c359c52319a24354646fff2bebb2b7ecaeae9491a406",
+  "artifact_sha256": "52ce0051d785a0b566601dbc7c0c74e3003aad525dacc6ada179d0ed571414f9",
+  "patches": {
+   "backend-patches/card-reward-handoff-v1/card-reward-handoff.patch": "95311f2435663bf8080e9a8cce3eca4a39352cfb533ae892351871717b7938ef"
+  }
+ },
+ "evidence": "docs/entity-card-reward-handoff-v61.md"
+}
