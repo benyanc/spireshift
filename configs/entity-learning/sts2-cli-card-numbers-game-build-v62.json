@@ -11,7 +11,7 @@
  },
  "build": {
   "report": "artifacts/entity-learning/game-build-v62/report.json",
-  "report_id": null,
+  "report_id": "sha256:de88616c92ab6e9158c79633a05934a8baf353c225bab7b25f38fe432b461907",
   "patch": "backend-patches/headless-card-numbers-v1/card-numbers.patch",
   "patch_sha256": "04a53e299efda1446f2d722daa8f02a7de77698f6e85afaf4dd58060780ee4da"
  },
