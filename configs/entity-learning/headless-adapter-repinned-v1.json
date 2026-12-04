@@ -5,6 +5,6 @@
   "frozen_host_sha256": "8e0aba9e9c1f0e9eebfcf8238ba01a274a0c7d4920ae345d9efcd281615b1665",
   "build": {
     "report": "artifacts/entity-learning/adapter-repinned-v1/report.json",
-    "report_id": null
+    "report_id": "sha256:c80c72cc48bd9847db6d30100dbaee4ec53b3804afde0ea8beef6799d3a5d35c"
   }
 }
