@@ -1,0 +1,24 @@
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -3170,7 +3170,12 @@
+                 var optDesc = opt.Description == null ? null : StripVisibleText(opt.Description.GetFormattedText());
+                 if (string.IsNullOrWhiteSpace(title))
+                     throw new InvalidOperationException("Native event option has no formatted public title");
+-                Dictionary<string, object?>? optVars = null;
++                // Game build v63: the numbers bound into the option texts above (the current
++                // event's DynamicVars, as the relic and potion exports read them), and the
++                // offered relic's id. A failure to read the numbers leaves vars null.
++                Dictionary<string, object?>? optVars = new Dictionary<string, object?>();
++                try { foreach (var dv in localEvent.DynamicVars.Values) optVars[dv.Name] = (int)dv.BaseValue; }
++                catch { optVars = null; }
+                 return new Dictionary<string, object?>
+                 {
+                     ["index"] = i,
+@@ -3183,6 +3188,7 @@
+                     ["will_kill_player"] = opt.WillKillPlayer?.Invoke(localEvent.Owner
+                         ?? throw new InvalidOperationException("Current event has no player owner")) ?? false,
+                     ["relic_name"] = opt.Relic == null ? null : StripVisibleText(opt.Relic.Title.GetFormattedText()),
++                    ["relic_id"] = opt.Relic?.Id.Entry,
+                     ["relic_description"] = opt.Relic == null ? null : StripVisibleText(opt.Relic.DynamicDescription.GetFormattedText()),
+                     ["tooltips"] = PublicEventHoverTips(opt.HoverTips),
+                     ["vars"] = optVars?.Count > 0 ? optVars : null,

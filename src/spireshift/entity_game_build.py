@@ -40,6 +40,25 @@ HOST = "configs/entity-learning/sts2-cli-card-reward-handoff-v61.json"
 WORKSPACE = "artifacts/entity-learning/game-build-v62"
 TOOLCHAIN_REPORT = "artifacts/native-entry-text-repair/native-build-v56/report.json"
 PINS = ("artifact_sha256", "artifact_mvid")
+# Game build v63 (main-v8) is host v61 plus the v62 card-numbers patch and then the
+# event-facts patch (backend-patches/headless-event-facts-v1): event options carry the
+# numbers bound into their text and the offered relic's id. It replaces v61 as v62
+# does; a plan declares one of them. Each build is named by its last patch.
+EVENT_PATCH = "backend-patches/headless-event-facts-v1/event-facts.patch"
+SPECS: dict[str, dict[str, Any]] = {
+    PATCH: {
+        "patches": (PATCH,),
+        "report_schema": REPORT_SCHEMA,
+        "status": STATUS,
+        "workspace": WORKSPACE,
+    },
+    EVENT_PATCH: {
+        "patches": (PATCH, EVENT_PATCH),
+        "report_schema": "entity-event-facts-game-build-v63",
+        "status": "event_facts_build_built",
+        "workspace": "artifacts/entity-learning/game-build-v63",
+    },
+}
 
 
 def parent_build(root: Path) -> tuple[dict[str, Any], Path]:
@@ -51,15 +70,18 @@ def parent_build(root: Path) -> tuple[dict[str, Any], Path]:
     return report, _private_path(root, report["builds"][0]["candidate"])
 
 
-def build(root: Path, out: Path, source: Path | None = None) -> dict[str, Any]:
-    """Compile v62 twice from host v61 plus the declared patch (pinned dotnet SDK).
+def build(root: Path, out: Path, source: Path | None = None, patch: str = PATCH) -> dict[str, Any]:
+    """Compile a build twice from host v61 plus its declared patches (pinned dotnet SDK).
 
-    ``source`` is the checkout holding this script and the patch (default ``root``),
-    so the build can run from a checkout of this branch while the outputs land in the
-    working tree that plays the games. The patch is recorded by path and bytes.
+    ``patch`` names the build (``PATCH`` for v62, ``EVENT_PATCH`` for v63); its patches
+    apply in order. ``source`` is the checkout holding this script and the patches
+    (default ``root``), so the build can run from a checkout of this branch while the
+    outputs land in the working tree that plays the games. Patches are recorded by
+    path and bytes.
     """
     from spireshift.native_normalization_inputs_v2 import context, load
 
+    spec = SPECS[patch]
     source = root if source is None else source
     parent, old = parent_build(root)
     ctx = entity_host.apply(root, context(root, load(root)), HOST)
@@ -117,10 +139,18 @@ def build(root: Path, out: Path, source: Path | None = None) -> dict[str, Any]:
     for name in ("candidate", "independent-build"):
         candidate = out / name
         shutil.copytree(old, candidate, ignore=shutil.ignore_patterns(".git", "bin", "obj"))
-        run(
-            ["git", "apply", "-v", "--no-index", "--whitespace=error-all", str(source / PATCH)],
-            candidate,
-        )
+        for step_patch in spec["patches"]:
+            run(
+                [
+                    "git",
+                    "apply",
+                    "-v",
+                    "--no-index",
+                    "--whitespace=error-all",
+                    str(source / step_patch),
+                ],
+                candidate,
+            )
         sources = source_inventory(candidate)
         changed = sorted(
             k
@@ -173,15 +203,15 @@ def build(root: Path, out: Path, source: Path | None = None) -> dict[str, Any]:
     return write(
         out / "report.json",
         {
-            "schema_version": REPORT_SCHEMA,
-            "status": STATUS,
+            "schema_version": spec["report_schema"],
+            "status": spec["status"],
             "parent_report_id": parent["report_id"],
             "parent_candidate": first["candidate"],
             "builds": builds,
             "candidate_inventory": _inventory(root / builds[0]["candidate"]),
             "changed_production_source_files": [CHANGED_FILE],
             "sources": {
-                PATCH: _sha_file(source / PATCH),
+                **{p: _sha_file(source / p) for p in spec["patches"]},
                 PROJECT: _sha_file(root / PROJECT),
                 "src/spireshift/entity_game_build.py": _sha_file(Path(__file__).resolve()),
             },
@@ -215,15 +245,19 @@ def built(root: Path, doc: dict[str, Any]) -> dict[str, Any]:
     new, old = doc["build"], doc["replaces"]
     if not new["report_id"]:
         raise ValueError("The declared game build has not been built and pinned yet")
+    spec = SPECS.get(new["patch"])
+    if spec is None:
+        raise ValueError("The declared game build names an unknown patch")
     report = identified(root / new["report"])
     first = report["builds"][0]
     if (
         report["report_id"] != new["report_id"]
-        or report["schema_version"] != REPORT_SCHEMA
-        or report["status"] != STATUS
+        or report["schema_version"] != spec["report_schema"]
+        or report["status"] != spec["status"]
         or report["parent_report_id"] != old["report_id"]
         or report["changed_production_source_files"] != [CHANGED_FILE]
         or report["sources"].get(new["patch"]) != new["patch_sha256"]
+        or any(p not in report["sources"] for p in spec["patches"])
         or len(report["builds"]) != 2
         or {k: v for k, v in first.items() if k != "candidate"}
         != {k: v for k, v in report["builds"][1].items() if k != "candidate"}
@@ -234,11 +268,18 @@ def built(root: Path, doc: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
-def apply(root: Path, ctx: dict[str, Any], path: str | None) -> dict[str, Any]:
-    """The context with its game build pins replaced as declared (unchanged when None)."""
+def apply(
+    root: Path, ctx: dict[str, Any], path: str | None, source: Path | None = None
+) -> dict[str, Any]:
+    """The context with its game build pins replaced as declared (unchanged when None).
+
+    ``source`` is a checkout holding the declaration and its patch (default ``root``):
+    the add-on build reads a newer declaration from its own checkout while the builds
+    themselves sit in the working tree that plays the games.
+    """
     if path is None:
         return ctx
-    doc = declaration(root, path)
+    doc = declaration(root if source is None else source, path)
     old, native = doc["replaces"], ctx["native"]
     if Path(native["candidate"]).resolve() != (root / old["candidate"]).resolve() or any(
         native["build"][key] != old[key] for key in PINS
@@ -272,5 +313,10 @@ if __name__ == "__main__":
     here = Path.cwd()
     # This script's own checkout (src/spireshift/ -> repository root) holds the patch.
     checkout = Path(__file__).resolve().parents[2]
-    result = build(here, here / (sys.argv[1] if len(sys.argv) > 1 else WORKSPACE), checkout)
+    # ``v63`` builds the event-facts build; otherwise v62 (an optional folder may follow).
+    args = sys.argv[1:]
+    chosen = EVENT_PATCH if args[:1] == ["v63"] else PATCH
+    args = args[1:] if args[:1] == ["v63"] else args
+    folder = args[0] if args else SPECS[chosen]["workspace"]
+    result = build(here, here / folder, checkout, chosen)
     print(json.dumps({k: result[k] for k in ("status", "report_id", "builds")}, indent=1))

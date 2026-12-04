@@ -56,6 +56,7 @@ def init_worker(
     host: str | None = None,
     test_host_report: str | None = None,
     game_build: str | None = None,
+    adapter: str | None = None,
 ) -> None:
     """Load frozen inputs once per process and bind the same contracts as the parent.
 
@@ -64,7 +65,8 @@ def init_worker(
     one. ``test_host_report`` is only for the hand-off check: it plays a host build
     report directly, test-only builds included, and never with ``host``. ``game_build``
     a declared game build made from the host (see entity_game_build), applied after it.
-    Any host other than host60 then loads the helper add-on re-pinned to it.
+    Any host other than host60 then loads the helper add-on re-pinned to it, from the
+    declared re-pin ``adapter`` (entity_adapter's v1 declaration when None).
     """
     from spireshift import entity_adapter, entity_host
     from spireshift.entity_game_build import apply as apply_build
@@ -89,7 +91,7 @@ def init_worker(
         base = entity_host.apply(path, base, host)
     base = apply_build(path, base, game_build)
     # A newer host needs the helper add-on re-pinned to it (see entity_adapter).
-    base = entity_adapter.apply(path, base)
+    base = entity_adapter.apply(path, base, adapter or entity_adapter.DECLARATION)
     stack = ExitStack()
     for manager in (using_correction_scoring(), using_cycle_guard(), using_intent_encoder()):
         stack.enter_context(manager)

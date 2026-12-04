@@ -1,0 +1,19 @@
+{
+ "schema_version": "entity-game-build-v1",
+ "label": "event-facts-game-build-v63",
+ "purpose": "Made from host v61 (card-reward hand-off) with the v62 card-numbers patch and then the event-facts patch. Everything v62 adds, plus event options carry the event's number table and the offered relic's id. Nothing else changes.",
+ "replaces": {
+  "report": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/report.json",
+  "report_id": "sha256:5e00257a0a9321e520f3c359c52319a24354646fff2bebb2b7ecaeae9491a406",
+  "candidate": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/candidate",
+  "artifact_sha256": "52ce0051d785a0b566601dbc7c0c74e3003aad525dacc6ada179d0ed571414f9",
+  "artifact_mvid": "e2db3464-7510-4e10-aefd-768bb7744bce"
+ },
+ "build": {
+  "report": "artifacts/entity-learning/game-build-v63/report.json",
+  "report_id": "sha256:361fcd146e3ef7f23b8df068a09d98959555feb821bd7573612e15ba955d82d0",
+  "patch": "backend-patches/headless-event-facts-v1/event-facts.patch",
+  "patch_sha256": "45dcf76828c5c300b550af91c4a162b8729afd9269bfae24d59eb4211b627884"
+ },
+ "evidence": "docs/entity-adapter-v8.md"
+}
