@@ -143,7 +143,19 @@ uv run python -m spireshift.entity_adapter      # builds artifacts/entity-learni
 # then pin its report_id in configs/entity-learning/headless-adapter-repinned-v1.json
 scripts/run-entity-learning-v1.sh screens main-v6 --checkpoint artifacts/entity-learning/main-v6/weights/ema-rNNNN.pt --games 2 --processes 2
 scripts/run-entity-learning-v1.sh screens main-v7 --checkpoint artifacts/entity-learning/main-v6/weights/ema-rNNNN.pt --games 4 --fights 8 --processes 4
+scripts/run-entity-learning-v1.sh handoff main-v7 --checkpoint artifacts/entity-learning/main-v6/weights/ema-rNNNN.pt --games 4 --processes 4
 ```
+
+The add-on build needs the hand-off check's two slow test hosts already built; if one
+is missing it stops (do not build hosts as part of it). Run it with the same
+OMP/OPENBLAS/VECLIB_MAXIMUM/MKL_NUM_THREADS=1 variables as the game build, then run
+`uv run pytest -q tests/test_entity_adapter.py tests/test_entity_learning.py` and
+commit only the pinned report_id. The checks used ema-r0160. If a check refuses
+because a folder from the crashed first attempt exists, move that folder aside to a
+name ending `-crashed-adapter` (failed attempts are kept, never deleted). Report the
+add-on build's printed JSON (`unchanged_copy_reproduces_frozen`, per-host sha256),
+the full output of both checks and the first line of any game error. Never start
+`train main-v7` from these steps.
 
 Expected under main-v7: run deck about 90% with numbers, piles about 90%, pack cards
 numbered when a pack screen comes up, pile numbers equal to a hand card of the same
