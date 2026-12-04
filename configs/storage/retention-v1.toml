@@ -1,0 +1,30 @@
+# SpireShift artifact retention labels (read by spireshift.storage_retention).
+#
+# Keys are paths under artifacts/. The longest matching key labels a folder.
+#   active   - in use; never pruned or deduplicated
+#   frozen   - game, runtime, tooling or original models; never touched
+#   keep     - reviewed and kept as is (duplicate source copies may still be shared)
+#   finished - assessed and no longer read in bulk: per-game *.jsonl.gz records of sealed
+#              win/loss games are deleted; models, reports, seals, compact results and every
+#              failed, capped or unsealed attempt stay
+# Folders with no label are listed for review and are never pruned.
+
+floor_gib = 30
+min_age_hours = 48
+
+[labels]
+"native-fight-curriculum" = "active"
+"maintenance" = "frozen"
+"models" = "frozen"
+"engine-assets" = "frozen"
+"engine-downloads" = "frozen"
+"engine-qualification" = "frozen"
+"engine-runtime-code" = "frozen"
+"engine-sources" = "frozen"
+"engine-tooling" = "frozen"
+"engine-tools" = "frozen"
+"engine-working-apps" = "frozen"
+"native-policy-capacity" = "finished"
+"native-hidden-normalization" = "finished"
+"native-a8-scoring-heads" = "finished"
+"native-qualified-learning" = "finished"

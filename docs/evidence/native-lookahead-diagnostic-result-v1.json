@@ -1,0 +1,8294 @@
+{
+ "counts_against_whole_run_objective": false,
+ "frozen_checks": {
+  "all_four_full_states_and_Adam_exact": true,
+  "candidate_unchanged": true,
+  "frozen_archive_unchanged": true,
+  "localization_exact": true,
+  "runtime_unchanged": true,
+  "sdk_unchanged": true
+ },
+ "games": [
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 1.4117899999999999,
+   "native_decisions": 87,
+   "outcome": "loss",
+   "player": 2,
+   "seed": "SP1RESH1FTA8LKA101",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 6.2
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA101",
+    "1": "SP1RESH1FTA8LKA101|lookahead-fight001-sample01",
+    "2": "SP1RESH1FTA8LKA101|lookahead-fight002-sample01",
+    "3": "SP1RESH1FTA8LKA101"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 1.8355650000000001,
+   "native_decisions": 86,
+   "outcome": "loss",
+   "player": 2,
+   "probe_count": 32,
+   "probe_native_cpu_seconds": 39.82,
+   "probe_wall_seconds_summed": 125.5,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 3,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 57,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 57,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 57,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 57,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 57,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 57,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 43,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 43,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 4.89
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 25,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 1,
+     "floor": 4,
+     "hp_at_start": 49,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 44,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 55,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 44,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 55,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 44,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 54,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 44,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 44,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 8.24
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 48,
+     "encounter_type": "normal",
+     "enemies": [
+      "LEAF_SLIME_M",
+      "LEAF_SLIME_S",
+      "TWIG_SLIME_S"
+     ],
+     "fight": 2,
+     "floor": 6,
+     "hp_at_start": 55,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 39,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 53,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 31,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 50,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 47,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 47,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 39,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 42,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 9.79
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 70,
+     "encounter_type": "elite",
+     "enemies": [
+      "BYGONE_EFFIGY"
+     ],
+     "fight": 3,
+     "floor": 8,
+     "hp_at_start": 69,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 11.47
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA101",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 40.3
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "LAGAVULIN_MATRIARCH_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 1.647047,
+   "native_decisions": 174,
+   "outcome": "loss",
+   "player": 2,
+   "seed": "SP1RESH1FTA8LKA102",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 10.2
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "LAGAVULIN_MATRIARCH_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA102",
+    "1": "SP1RESH1FTA8LKA102",
+    "2": "SP1RESH1FTA8LKA102",
+    "3": "SP1RESH1FTA8LKA102|lookahead-fight003-sample05",
+    "4": "SP1RESH1FTA8LKA102|lookahead-fight004-sample01",
+    "5": "SP1RESH1FTA8LKA102"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.044715,
+   "native_decisions": 170,
+   "outcome": "loss",
+   "player": 2,
+   "probe_count": 48,
+   "probe_native_cpu_seconds": 63.97,
+   "probe_wall_seconds_summed": 239.3,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 4,
+     "encounter_type": "normal",
+     "enemies": [
+      "TOADPOLE"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 58,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 52,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 57,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 55,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 57,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 50,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 55,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 52,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 4.86
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 24,
+     "encounter_type": "normal",
+     "enemies": [
+      "SEAPUNK"
+     ],
+     "fight": 1,
+     "floor": 4,
+     "hp_at_start": 68,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 54,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 54,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 51,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 48,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 51,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 51,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 51,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 48,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 5.88
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 44,
+     "encounter_type": "normal",
+     "enemies": [
+      "CORPSE_SLUG"
+     ],
+     "fight": 2,
+     "floor": 5,
+     "hp_at_start": 54,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 52,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 46,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 46,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 46,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 35,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 41,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 51,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 46,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 7.25
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 5,
+     "decisions_before": 76,
+     "encounter_type": "elite",
+     "enemies": [
+      "SKULKING_COLONY"
+     ],
+     "fight": 3,
+     "floor": 9,
+     "hp_at_start": 76,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 24,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 24,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 8,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 24,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 19,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 27,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 19,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 24,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 10.82
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 120,
+     "encounter_type": "normal",
+     "enemies": [
+      "LIVING_FOG"
+     ],
+     "fight": 4,
+     "floor": 15,
+     "hp_at_start": 43,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 20,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 41,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 28,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 20,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 28,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 20,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 25,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 35,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 16.28
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 142,
+     "encounter_type": "boss",
+     "enemies": [
+      "LAGAVULIN_MATRIARCH"
+     ],
+     "fight": 5,
+     "floor": 17,
+     "hp_at_start": 74,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 28,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 24,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 30,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 30,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 28,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 35,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 24,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 28,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 19.12
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA102",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 74.2
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 1.401661,
+   "native_decisions": 80,
+   "outcome": "loss",
+   "player": 2,
+   "seed": "SP1RESH1FTA8LKA103",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 6.3
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA103",
+    "1": "SP1RESH1FTA8LKA103",
+    "2": "SP1RESH1FTA8LKA103|lookahead-fight002-sample03",
+    "3": "SP1RESH1FTA8LKA103"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 1.859442,
+   "native_decisions": 85,
+   "outcome": "loss",
+   "player": 2,
+   "probe_count": 32,
+   "probe_native_cpu_seconds": 37.75,
+   "probe_wall_seconds_summed": 120.3,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 3,
+     "encounter_type": "normal",
+     "enemies": [
+      "TOADPOLE"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 75,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 68,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 52,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 63,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 63,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 63,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 59,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 61,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 4.81
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 17,
+     "encounter_type": "normal",
+     "enemies": [
+      "CORPSE_SLUG"
+     ],
+     "fight": 1,
+     "floor": 3,
+     "hp_at_start": 68,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 59,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 54,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 54,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 52,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 54,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 54,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 47,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 54,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 5.41
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 3,
+     "decisions_before": 51,
+     "encounter_type": "normal",
+     "enemies": [
+      "SEAPUNK"
+     ],
+     "fight": 2,
+     "floor": 7,
+     "hp_at_start": 44,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 36,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 36,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 32,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 39,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 32,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 27,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 39,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 35,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 10.79
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 72,
+     "encounter_type": "elite",
+     "enemies": [
+      "PHANTASMAL_GARDENER"
+     ],
+     "fight": 3,
+     "floor": 8,
+     "hp_at_start": 39,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 13,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 13,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 13,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 13,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 13,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 13,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 13,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 13,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 12.3
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA103",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 39.6
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "VANTOM_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.1768490000000003,
+   "native_decisions": 189,
+   "outcome": "loss",
+   "player": 2,
+   "seed": "SP1RESH1FTA8LKA104",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 12.7
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "VANTOM_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA104|lookahead-fight000-sample05",
+    "1": "SP1RESH1FTA8LKA104|lookahead-fight001-sample02",
+    "2": "SP1RESH1FTA8LKA104|lookahead-fight002-sample04",
+    "3": "SP1RESH1FTA8LKA104|lookahead-fight003-sample06",
+    "4": "SP1RESH1FTA8LKA104",
+    "5": "SP1RESH1FTA8LKA104|lookahead-fight005-sample07",
+    "6": "SP1RESH1FTA8LKA104"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.3703380000000003,
+   "native_decisions": 194,
+   "outcome": "loss",
+   "player": 2,
+   "probe_count": 56,
+   "probe_native_cpu_seconds": 106.28,
+   "probe_wall_seconds_summed": 443.6,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 5,
+     "decisions_before": 7,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 8,
+       "hp": 66,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 7.39
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 32,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 1,
+     "floor": 5,
+     "hp_at_start": 62,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 55,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 55,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 60,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 55,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 55,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 50,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 55,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 55,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 11.19
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 4,
+     "decisions_before": 58,
+     "encounter_type": "normal",
+     "enemies": [
+      "WRIGGLER"
+     ],
+     "fight": 2,
+     "floor": 7,
+     "hp_at_start": 80,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 71,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 66,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 64,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 63,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 72,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 52,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 66,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 58,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 13.09
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 6,
+     "decisions_before": 85,
+     "encounter_type": "elite",
+     "enemies": [
+      "PHROG_PARASITE"
+     ],
+     "fight": 3,
+     "floor": 11,
+     "hp_at_start": 80,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 32,
+       "hp": 24,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 64,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 64,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 29,
+       "hp": 41,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 25,
+       "hp": 64,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 25,
+       "hp": 57,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 69,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 58,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 17.53
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 118,
+     "encounter_type": "normal",
+     "enemies": [
+      "SHRINKER_BEETLE"
+     ],
+     "fight": 4,
+     "floor": 13,
+     "hp_at_start": 80,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 80,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 73,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 80,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 80,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 80,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 73,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 80,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 80,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 19.13
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 7,
+     "decisions_before": 139,
+     "encounter_type": "elite",
+     "enemies": [
+      "BYRDONIS"
+     ],
+     "fight": 5,
+     "floor": 15,
+     "hp_at_start": 80,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 26,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 28,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 26,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 26,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 31,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 26,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 28,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 36,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 22.21
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 172,
+     "encounter_type": "boss",
+     "enemies": [
+      "VANTOM"
+     ],
+     "fight": 6,
+     "floor": 17,
+     "hp_at_start": 60,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 22,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 22,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 24,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 24,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 24,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 25,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 25.85
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA104",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 129.3
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 1.2683,
+   "native_decisions": 105,
+   "outcome": "loss",
+   "player": 2,
+   "seed": "SP1RESH1FTA8LKA105",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 5.8
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA105",
+    "1": "SP1RESH1FTA8LKA105|lookahead-fight001-sample02",
+    "2": "SP1RESH1FTA8LKA105|lookahead-fight002-sample04",
+    "3": "SP1RESH1FTA8LKA105|lookahead-fight003-sample02",
+    "4": "SP1RESH1FTA8LKA105"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 2.015087,
+   "native_decisions": 110,
+   "outcome": "loss",
+   "player": 2,
+   "probe_count": 40,
+   "probe_native_cpu_seconds": 48.81,
+   "probe_wall_seconds_summed": 140.5,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 3,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 75,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 76,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 71,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 71,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 71,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 71,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 71,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 71,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 76,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 4.95
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 20,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 1,
+     "floor": 3,
+     "hp_at_start": 76,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 7,
+       "hp": 64,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 69,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 74,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 69,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 69,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 69,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 69,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 69,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 5.41
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 4,
+     "decisions_before": 41,
+     "encounter_type": "normal",
+     "enemies": [
+      "LEAF_SLIME_M",
+      "LEAF_SLIME_S",
+      "TWIG_SLIME_S"
+     ],
+     "fight": 2,
+     "floor": 5,
+     "hp_at_start": 74,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 67,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 71,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 68,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 66,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 72,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 67,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 8,
+       "hp": 72,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 69,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 7.36
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 58,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 3,
+     "floor": 6,
+     "hp_at_start": 72,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 43,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 49,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 55,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 43,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 49,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 43,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 41,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 41,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 9.16
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 84,
+     "encounter_type": "elite",
+     "enemies": [
+      "PHROG_PARASITE"
+     ],
+     "fight": 4,
+     "floor": 8,
+     "hp_at_start": 62,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 26,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 18,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 18,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 11.75
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA105",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 44.5
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 5,
+   "native_cpu_seconds": 1.068953,
+   "native_decisions": 51,
+   "outcome": "loss",
+   "player": 2,
+   "seed": "SP1RESH1FTA8LKA106",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 3.8
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "WATERFALL_GIANT_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA106|lookahead-fight000-sample06",
+    "1": "SP1RESH1FTA8LKA106|lookahead-fight001-sample04",
+    "2": "SP1RESH1FTA8LKA106|lookahead-fight002-sample02",
+    "3": "SP1RESH1FTA8LKA106",
+    "4": "SP1RESH1FTA8LKA106",
+    "5": "SP1RESH1FTA8LKA106|lookahead-fight005-sample01",
+    "6": "SP1RESH1FTA8LKA106|lookahead-fight006-sample03",
+    "7": "SP1RESH1FTA8LKA106"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.2850140000000003,
+   "native_decisions": 205,
+   "outcome": "loss",
+   "player": 2,
+   "probe_count": 64,
+   "probe_native_cpu_seconds": 101.58,
+   "probe_wall_seconds_summed": 403.7,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 6,
+     "decisions_before": 3,
+     "encounter_type": "normal",
+     "enemies": [
+      "SEAPUNK"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 8,
+       "hp": 51,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 7,
+       "hp": 59,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 56,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 56,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 56,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 56,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 61,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 56,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 4.92
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 4,
+     "decisions_before": 19,
+     "encounter_type": "normal",
+     "enemies": [
+      "CORPSE_SLUG"
+     ],
+     "fight": 1,
+     "floor": 3,
+     "hp_at_start": 61,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 45,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 44,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 42,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 48,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 59,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 53,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 59,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 48,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 6.15
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": false,
+     "chosen_sample": 2,
+     "decisions_before": 43,
+     "encounter_type": "normal",
+     "enemies": [
+      "SLUDGE_SPINNER"
+     ],
+     "fight": 2,
+     "floor": 5,
+     "hp_at_start": 59,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 10,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 11,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 62,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 56,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 56,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 10,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 10,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 61,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 8.24
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 60,
+     "encounter_type": "normal",
+     "enemies": [
+      "SEWER_CLAM"
+     ],
+     "fight": 3,
+     "floor": 6,
+     "hp_at_start": 62,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 49,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 49,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 49,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 49,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 44,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 49,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 49,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 49,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 10.4
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 83,
+     "encounter_type": "normal",
+     "enemies": [
+      "CORPSE_SLUG"
+     ],
+     "fight": 4,
+     "floor": 8,
+     "hp_at_start": 73,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 51,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 51,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 51,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 51,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 51,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 39,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 51,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 51,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 12.73
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 112,
+     "encounter_type": "normal",
+     "enemies": [
+      "PUNCH_CONSTRUCT"
+     ],
+     "fight": 5,
+     "floor": 12,
+     "hp_at_start": 51,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 33,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 47,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 33,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 33,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 47,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 47,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 47,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 33,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 16.97
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": false,
+     "chosen_sample": 3,
+     "decisions_before": 133,
+     "encounter_type": "elite",
+     "enemies": [
+      "SKULKING_COLONY"
+     ],
+     "fight": 6,
+     "floor": 14,
+     "hp_at_start": 47,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 17,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 11,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 16,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 17,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 17,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 20.04
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 165,
+     "encounter_type": "boss",
+     "enemies": [
+      "WATERFALL_GIANT"
+     ],
+     "fight": 7,
+     "floor": 17,
+     "hp_at_start": 35,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 40,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 35,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 32,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 34,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 36,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 30,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 37,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 30,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 27.72
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA106",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 119.5
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 11,
+   "native_cpu_seconds": 1.581715,
+   "native_decisions": 131,
+   "outcome": "loss",
+   "player": 2,
+   "seed": "SP1RESH1FTA8LKA107",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 8.3
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "VANTOM_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA107",
+    "1": "SP1RESH1FTA8LKA107|lookahead-fight001-sample03",
+    "2": "SP1RESH1FTA8LKA107|lookahead-fight002-sample07",
+    "3": "SP1RESH1FTA8LKA107",
+    "4": "SP1RESH1FTA8LKA107|lookahead-fight004-sample02",
+    "5": "SP1RESH1FTA8LKA107|lookahead-fight005-sample01",
+    "6": "SP1RESH1FTA8LKA107|lookahead-fight006-sample02",
+    "7": "SP1RESH1FTA8LKA107|lookahead-fight007-sample03",
+    "8": "SP1RESH1FTA8LKA107"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.518796,
+   "native_decisions": 212,
+   "outcome": "loss",
+   "player": 2,
+   "probe_count": 72,
+   "probe_native_cpu_seconds": 115.0,
+   "probe_wall_seconds_summed": 496.4,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 6,
+     "encounter_type": "normal",
+     "enemies": [
+      "SHRINKER_BEETLE"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 55,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 55,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 55,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 55,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 7.64
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 3,
+     "decisions_before": 29,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 1,
+     "floor": 4,
+     "hp_at_start": 68,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 63,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 63,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 63,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 68,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 63,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 68,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 63,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 63,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 8.99
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 7,
+     "decisions_before": 50,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 2,
+     "floor": 5,
+     "hp_at_start": 68,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 61,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 61,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 61,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 61,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 61,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 61,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 61,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 6,
+       "hp": 62,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 10.1
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 62,
+     "encounter_type": "normal",
+     "enemies": [
+      "FLYCONID",
+      "SNAPPING_JAXFRUIT"
+     ],
+     "fight": 3,
+     "floor": 6,
+     "hp_at_start": 62,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 41,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 34,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 34,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 41,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 41,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 34,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 34,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 41,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 11.29
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 86,
+     "encounter_type": "normal",
+     "enemies": [
+      "ASSASSIN_RUBY_RAIDER",
+      "AXE_RUBY_RAIDER",
+      "CROSSBOW_RUBY_RAIDER"
+     ],
+     "fight": 4,
+     "floor": 9,
+     "hp_at_start": 74,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 53,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 38,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 57,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 31,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 47,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 57,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 54,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 57,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 14.13
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": false,
+     "chosen_sample": 1,
+     "decisions_before": 111,
+     "encounter_type": "elite",
+     "enemies": [
+      "BYRDONIS"
+     ],
+     "fight": 5,
+     "floor": 11,
+     "hp_at_start": 57,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 14,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 13,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 13,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 13,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 13,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 14,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 12,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 13,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 16.18
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 144,
+     "encounter_type": "normal",
+     "enemies": [
+      "MAWLER"
+     ],
+     "fight": 6,
+     "floor": 14,
+     "hp_at_start": 39,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 23,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 28,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 30,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 23,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 23,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 23,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 23,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 23,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 18.77
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": false,
+     "chosen_sample": 3,
+     "decisions_before": 161,
+     "encounter_type": "elite",
+     "enemies": [
+      "BYGONE_EFFIGY"
+     ],
+     "fight": 7,
+     "floor": 15,
+     "hp_at_start": 30,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 18,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 24,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 14,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 22,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 22,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 21.04
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 193,
+     "encounter_type": "boss",
+     "enemies": [
+      "VANTOM"
+     ],
+     "fight": 8,
+     "floor": 17,
+     "hp_at_start": 40,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 19,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 19,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 19,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 19,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 19,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 19,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 19,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 23.12
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA107",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 143.2
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 14,
+   "native_cpu_seconds": 1.312262,
+   "native_decisions": 143,
+   "outcome": "loss",
+   "player": 2,
+   "seed": "SP1RESH1FTA8LKA108",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 7.4
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "THE_KIN_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA108|lookahead-fight000-sample05",
+    "1": "SP1RESH1FTA8LKA108",
+    "2": "SP1RESH1FTA8LKA108|lookahead-fight002-sample02",
+    "3": "SP1RESH1FTA8LKA108",
+    "4": "SP1RESH1FTA8LKA108",
+    "5": "SP1RESH1FTA8LKA108",
+    "6": "SP1RESH1FTA8LKA108|lookahead-fight006-sample02",
+    "7": "SP1RESH1FTA8LKA108"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.2254810000000003,
+   "native_decisions": 181,
+   "outcome": "loss",
+   "player": 2,
+   "probe_count": 64,
+   "probe_native_cpu_seconds": 85.9,
+   "probe_wall_seconds_summed": 325.5,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 5,
+     "decisions_before": 4,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 59,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 66,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 70,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 70,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 4.85
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 22,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 1,
+     "floor": 4,
+     "hp_at_start": 70,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 63,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 63,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 63,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 63,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 63,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 63,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 63,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 63,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 5.7
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 39,
+     "encounter_type": "normal",
+     "enemies": [
+      "SHRINKER_BEETLE"
+     ],
+     "fight": 2,
+     "floor": 5,
+     "hp_at_start": 63,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 54,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 54,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 67,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 54,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 67,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 54,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 54,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 67,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 6.82
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 54,
+     "encounter_type": "normal",
+     "enemies": [
+      "FLYCONID",
+      "SNAPPING_JAXFRUIT"
+     ],
+     "fight": 3,
+     "floor": 6,
+     "hp_at_start": 67,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 41,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 41,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 36,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 36,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 33,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 36,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 41,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 36,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 8.61
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 84,
+     "encounter_type": "normal",
+     "enemies": [
+      "FOGMOG"
+     ],
+     "fight": 4,
+     "floor": 9,
+     "hp_at_start": 65,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 58,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 58,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 58,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 58,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 58,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 58,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 49,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 54,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 11.3
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 120,
+     "encounter_type": "elite",
+     "enemies": [
+      "BYRDONIS"
+     ],
+     "fight": 5,
+     "floor": 14,
+     "hp_at_start": 75,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 43,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 25,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 43,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 43,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 43,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 43,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 30,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 43,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 14.8
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 143,
+     "encounter_type": "normal",
+     "enemies": [
+      "MAWLER"
+     ],
+     "fight": 6,
+     "floor": 15,
+     "hp_at_start": 43,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 20,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 36,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 41,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 41,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 22,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 36,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 17,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 36,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 16.28
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 166,
+     "encounter_type": "boss",
+     "enemies": [
+      "KIN_FOLLOWER",
+      "KIN_PRIEST"
+     ],
+     "fight": 7,
+     "floor": 17,
+     "hp_at_start": 50,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 18.92
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA108",
+   "state_id": "sha256:6126de4ff1574508e84ae59b24b31a95b81a1c641cc636ee6b4fd8d8d2eb393b",
+   "wall_seconds": 96.3
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 7,
+   "native_cpu_seconds": 1.4553289999999999,
+   "native_decisions": 79,
+   "outcome": "loss",
+   "player": 3,
+   "seed": "SP1RESH1FTA8LKA101",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 5.7
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA101",
+    "1": "SP1RESH1FTA8LKA101|lookahead-fight001-sample05",
+    "2": "SP1RESH1FTA8LKA101",
+    "3": "SP1RESH1FTA8LKA101"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 7,
+   "native_cpu_seconds": 1.92051,
+   "native_decisions": 92,
+   "outcome": "loss",
+   "player": 3,
+   "probe_count": 32,
+   "probe_native_cpu_seconds": 38.68,
+   "probe_wall_seconds_summed": 127.7,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 3,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 62,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 53,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 62,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 62,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 48,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 62,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 62,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 53,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 5.13
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 5,
+     "decisions_before": 29,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 1,
+     "floor": 4,
+     "hp_at_start": 54,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 6,
+       "hp": 56,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 6,
+       "hp": 56,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 7,
+       "hp": 56,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 7,
+       "hp": 56,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 7,
+       "hp": 56,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 60,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 56,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 49,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 8.32
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 50,
+     "encounter_type": "normal",
+     "enemies": [
+      "LEAF_SLIME_M",
+      "LEAF_SLIME_S",
+      "TWIG_SLIME_S"
+     ],
+     "fight": 2,
+     "floor": 6,
+     "hp_at_start": 60,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 55,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 51,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 55,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 55,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 54,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 55,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 55,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 55,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 9.75
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 72,
+     "encounter_type": "elite",
+     "enemies": [
+      "BYGONE_EFFIGY"
+     ],
+     "fight": 3,
+     "floor": 7,
+     "hp_at_start": 55,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 19,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 19,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 18,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 11.94
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA101",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 41.3
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "LAGAVULIN_MATRIARCH_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.019185,
+   "native_decisions": 216,
+   "outcome": "loss",
+   "player": 3,
+   "seed": "SP1RESH1FTA8LKA102",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 11.5
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "LAGAVULIN_MATRIARCH_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA102",
+    "1": "SP1RESH1FTA8LKA102|lookahead-fight001-sample02",
+    "2": "SP1RESH1FTA8LKA102|lookahead-fight002-sample01",
+    "3": "SP1RESH1FTA8LKA102",
+    "4": "SP1RESH1FTA8LKA102|lookahead-fight004-sample01",
+    "5": "SP1RESH1FTA8LKA102"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.376687,
+   "native_decisions": 233,
+   "outcome": "loss",
+   "player": 3,
+   "probe_count": 48,
+   "probe_native_cpu_seconds": 84.14,
+   "probe_wall_seconds_summed": 339.2,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 3,
+     "encounter_type": "normal",
+     "enemies": [
+      "TOADPOLE"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 75,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 63,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 68,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 68,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 63,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 61,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 68,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 4.9
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 33,
+     "encounter_type": "normal",
+     "enemies": [
+      "SEAPUNK"
+     ],
+     "fight": 1,
+     "floor": 6,
+     "hp_at_start": 78,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 44,
+       "hp": 58,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 33,
+       "hp": 53,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 50,
+       "hp": 61,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 41,
+       "hp": 44,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 55,
+       "hp": 55,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 55,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 61,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 54,
+       "hp": 50,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 9.29
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 113,
+     "encounter_type": "elite",
+     "enemies": [
+      "SKULKING_COLONY"
+     ],
+     "fight": 2,
+     "floor": 13,
+     "hp_at_start": 91,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 27,
+       "hp": 51,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 70,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 25,
+       "hp": 70,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 28,
+       "hp": 67,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 30,
+       "hp": 47,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 27,
+       "hp": 55,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 31,
+       "hp": 40,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 29,
+       "hp": 50,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 15.32
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 143,
+     "encounter_type": "normal",
+     "enemies": [
+      "CORPSE_SLUG"
+     ],
+     "fight": 3,
+     "floor": 14,
+     "hp_at_start": 70,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 67,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 67,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 62,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 66,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 58,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 66,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 62,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 55,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 16.43
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 159,
+     "encounter_type": "normal",
+     "enemies": [
+      "LIVING_FOG"
+     ],
+     "fight": 4,
+     "floor": 15,
+     "hp_at_start": 67,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 29,
+       "hp": 57,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 59,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 50,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 48,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 41,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 31,
+       "hp": 56,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 28,
+       "hp": 46,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 36,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 19.6
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 193,
+     "encounter_type": "boss",
+     "enemies": [
+      "LAGAVULIN_MATRIARCH"
+     ],
+     "fight": 5,
+     "floor": 17,
+     "hp_at_start": 91,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 40,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 43,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 41,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 41,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 41,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 38,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 38,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 41,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 24.45
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA102",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 102.4
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 1.180413,
+   "native_decisions": 78,
+   "outcome": "loss",
+   "player": 3,
+   "seed": "SP1RESH1FTA8LKA103",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 6.2
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA103|lookahead-fight000-sample07",
+    "1": "SP1RESH1FTA8LKA103|lookahead-fight001-sample05",
+    "2": "SP1RESH1FTA8LKA103"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 1.953289,
+   "native_decisions": 87,
+   "outcome": "loss",
+   "player": 3,
+   "probe_count": 24,
+   "probe_native_cpu_seconds": 26.85,
+   "probe_wall_seconds_summed": 94.5,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 7,
+     "decisions_before": 3,
+     "encounter_type": "normal",
+     "enemies": [
+      "TOADPOLE"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 75,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 57,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 52,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 56,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 57,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 52,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 57,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 52,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 58,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 5.18
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 5,
+     "decisions_before": 23,
+     "encounter_type": "normal",
+     "enemies": [
+      "CORPSE_SLUG"
+     ],
+     "fight": 1,
+     "floor": 4,
+     "hp_at_start": 50,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 39,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 39,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 41,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 39,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 39,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 44,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 42,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 42,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 8.26
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 54,
+     "encounter_type": "elite",
+     "enemies": [
+      "PHANTASMAL_GARDENER"
+     ],
+     "fight": 2,
+     "floor": 8,
+     "hp_at_start": 71,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 33,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 22,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 24,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 25,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 22,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 24,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 12.48
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA103",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 32.6
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 11,
+   "native_cpu_seconds": 1.930825,
+   "native_decisions": 104,
+   "outcome": "loss",
+   "player": 3,
+   "seed": "SP1RESH1FTA8LKA104",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 9.3
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "VANTOM_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA104",
+    "1": "SP1RESH1FTA8LKA104|lookahead-fight001-sample03",
+    "2": "SP1RESH1FTA8LKA104|lookahead-fight002-sample02",
+    "3": "SP1RESH1FTA8LKA104|lookahead-fight003-sample01",
+    "4": "SP1RESH1FTA8LKA104|lookahead-fight004-sample02",
+    "5": "SP1RESH1FTA8LKA104"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.433164,
+   "native_decisions": 195,
+   "outcome": "loss",
+   "player": 3,
+   "probe_count": 48,
+   "probe_native_cpu_seconds": 92.38,
+   "probe_wall_seconds_summed": 398.7,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 7,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 70,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 59,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 7.48
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 3,
+     "decisions_before": 32,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 1,
+     "floor": 5,
+     "hp_at_start": 62,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 56,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 55,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 60,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 61,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 60,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 61,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 55,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 60,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 12.04
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": false,
+     "chosen_sample": 2,
+     "decisions_before": 63,
+     "encounter_type": "elite",
+     "enemies": [
+      "PHROG_PARASITE"
+     ],
+     "fight": 2,
+     "floor": 11,
+     "hp_at_start": 77,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 40,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 44,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 46,
+       "hp": 15,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 38,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 41,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 40,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 44,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 43,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 17.3
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 120,
+     "encounter_type": "normal",
+     "enemies": [
+      "SHRINKER_BEETLE"
+     ],
+     "fight": 3,
+     "floor": 13,
+     "hp_at_start": 39,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 43,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 8,
+       "hp": 45,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 43,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 42,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 42,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 43,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 42,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 7,
+       "hp": 45,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 20.3
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 136,
+     "encounter_type": "elite",
+     "enemies": [
+      "BYRDONIS"
+     ],
+     "fight": 4,
+     "floor": 15,
+     "hp_at_start": 45,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 14,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 14,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 17,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 10,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 13,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 14,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 15,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 21.42
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 160,
+     "encounter_type": "boss",
+     "enemies": [
+      "VANTOM"
+     ],
+     "fight": 5,
+     "floor": 17,
+     "hp_at_start": 41,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 35,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 35,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 34,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 33,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 34,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 33,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 33,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 33,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 25.72
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA104",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 117.7
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 1.538238,
+   "native_decisions": 130,
+   "outcome": "loss",
+   "player": 3,
+   "seed": "SP1RESH1FTA8LKA105",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 7.7
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA105",
+    "1": "SP1RESH1FTA8LKA105|lookahead-fight001-sample01",
+    "2": "SP1RESH1FTA8LKA105",
+    "3": "SP1RESH1FTA8LKA105|lookahead-fight003-sample07",
+    "4": "SP1RESH1FTA8LKA105"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 8,
+   "native_cpu_seconds": 2.200618,
+   "native_decisions": 136,
+   "outcome": "loss",
+   "player": 3,
+   "probe_count": 40,
+   "probe_native_cpu_seconds": 61.38,
+   "probe_wall_seconds_summed": 200.8,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 3,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 75,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 75,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 64,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 75,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 71,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 75,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 75,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 75,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 75,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 5.41
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 23,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 1,
+     "floor": 3,
+     "hp_at_start": 75,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 65,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 67,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 67,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 67,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 67,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 67,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 67,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 20,
+       "hp": 67,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 8.18
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 54,
+     "encounter_type": "normal",
+     "enemies": [
+      "LEAF_SLIME_M",
+      "LEAF_SLIME_S",
+      "TWIG_SLIME_S"
+     ],
+     "fight": 2,
+     "floor": 5,
+     "hp_at_start": 67,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 27,
+       "hp": 56,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 25,
+       "hp": 56,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 53,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 45,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 49,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 52,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 25,
+       "hp": 56,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 25,
+       "hp": 56,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 10.42
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 7,
+     "decisions_before": 87,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 3,
+     "floor": 6,
+     "hp_at_start": 56,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 28,
+       "hp": 21,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 41,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 25,
+       "hp": 16,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 22,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 41,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 41,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 29,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 44,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 13.28
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 116,
+     "encounter_type": "elite",
+     "enemies": [
+      "PHROG_PARASITE"
+     ],
+     "fight": 4,
+     "floor": 8,
+     "hp_at_start": 51,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 25,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 22,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 22,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 26,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 26,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 26,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 16.98
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA105",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 62.1
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "WATERFALL_GIANT_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.4890239999999997,
+   "native_decisions": 222,
+   "outcome": "loss",
+   "player": 3,
+   "seed": "SP1RESH1FTA8LKA106",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 13.7
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "WATERFALL_GIANT_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA106|lookahead-fight000-sample05",
+    "1": "SP1RESH1FTA8LKA106|lookahead-fight001-sample04",
+    "2": "SP1RESH1FTA8LKA106|lookahead-fight002-sample05",
+    "3": "SP1RESH1FTA8LKA106",
+    "4": "SP1RESH1FTA8LKA106",
+    "5": "SP1RESH1FTA8LKA106|lookahead-fight005-sample06",
+    "6": "SP1RESH1FTA8LKA106"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.301301,
+   "native_decisions": 211,
+   "outcome": "loss",
+   "player": 3,
+   "probe_count": 56,
+   "probe_native_cpu_seconds": 85.37,
+   "probe_wall_seconds_summed": 321.2,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 5,
+     "decisions_before": 3,
+     "encounter_type": "normal",
+     "enemies": [
+      "SEAPUNK"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 56,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 59,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 56,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 56,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 56,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 61,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 54,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 56,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 5.15
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 4,
+     "decisions_before": 22,
+     "encounter_type": "normal",
+     "enemies": [
+      "CORPSE_SLUG"
+     ],
+     "fight": 1,
+     "floor": 3,
+     "hp_at_start": 61,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 45,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 45,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 53,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 53,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 59,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 53,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 45,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 53,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 5.87
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 5,
+     "decisions_before": 44,
+     "encounter_type": "normal",
+     "enemies": [
+      "SLUDGE_SPINNER"
+     ],
+     "fight": 2,
+     "floor": 5,
+     "hp_at_start": 59,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 56,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 56,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 56,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 56,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 56,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 61,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 56,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 52,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 7.52
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 76,
+     "encounter_type": "normal",
+     "enemies": [
+      "SEWER_CLAM"
+     ],
+     "fight": 3,
+     "floor": 9,
+     "hp_at_start": 77,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 80,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 74,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 79,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 80,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 79,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 76,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 80,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 79,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 10.99
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 107,
+     "encounter_type": "normal",
+     "enemies": [
+      "CORPSE_SLUG"
+     ],
+     "fight": 4,
+     "floor": 13,
+     "hp_at_start": 80,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 80,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 80,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 67,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 62,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 80,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 63,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 67,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 62,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 14.88
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 6,
+     "decisions_before": 127,
+     "encounter_type": "normal",
+     "enemies": [
+      "PUNCH_CONSTRUCT"
+     ],
+     "fight": 5,
+     "floor": 14,
+     "hp_at_start": 80,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 65,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 64,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 64,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 65,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 60,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 65,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 68,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 64,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 17.13
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 157,
+     "encounter_type": "boss",
+     "enemies": [
+      "WATERFALL_GIANT"
+     ],
+     "fight": 6,
+     "floor": 17,
+     "hp_at_start": 80,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 54,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 54,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 54,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 42,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 57,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 41,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 42,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 52,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 24.67
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA106",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 98.6
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "VANTOM_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.912627,
+   "native_decisions": 261,
+   "outcome": "loss",
+   "player": 3,
+   "seed": "SP1RESH1FTA8LKA107",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 16.1
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [
+    {
+     "act": 1,
+     "boss": "VANTOM_BOSS"
+    }
+   ],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "VANTOM_BOSS"
+    }
+   ],
+   "completed_acts": 1,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA107|lookahead-fight000-sample05",
+    "1": "SP1RESH1FTA8LKA107",
+    "10": "SP1RESH1FTA8LKA107|lookahead-fight010-sample05",
+    "11": "SP1RESH1FTA8LKA107",
+    "2": "SP1RESH1FTA8LKA107|lookahead-fight002-sample01",
+    "3": "SP1RESH1FTA8LKA107|lookahead-fight003-sample01",
+    "4": "SP1RESH1FTA8LKA107|lookahead-fight004-sample01",
+    "5": "SP1RESH1FTA8LKA107|lookahead-fight005-sample02",
+    "6": "SP1RESH1FTA8LKA107|lookahead-fight006-sample04",
+    "7": "SP1RESH1FTA8LKA107|lookahead-fight007-sample02",
+    "8": "SP1RESH1FTA8LKA107",
+    "9": "SP1RESH1FTA8LKA107"
+   },
+   "maximum_act": 2,
+   "maximum_floor": 24,
+   "native_cpu_seconds": 3.028587,
+   "native_decisions": 380,
+   "outcome": "loss",
+   "player": 3,
+   "probe_count": 96,
+   "probe_native_cpu_seconds": 201.13,
+   "probe_wall_seconds_summed": 1109.5,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 5,
+     "decisions_before": 6,
+     "encounter_type": "normal",
+     "enemies": [
+      "SHRINKER_BEETLE"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 60,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 60,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 53,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 60,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 55,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 53,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 58,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 11.75
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 29,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 1,
+     "floor": 4,
+     "hp_at_start": 68,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 74,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 74,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 70,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 67,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 70,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 67,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 70,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 74,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 9.0
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 46,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 2,
+     "floor": 5,
+     "hp_at_start": 74,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 67,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 73,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 68,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 6,
+       "hp": 68,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 7,
+       "hp": 68,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 67,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 67,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 72,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 10.23
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 63,
+     "encounter_type": "normal",
+     "enemies": [
+      "FLYCONID",
+      "SNAPPING_JAXFRUIT"
+     ],
+     "fight": 3,
+     "floor": 6,
+     "hp_at_start": 73,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 57,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 65,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 22,
+       "hp": 61,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 51,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 61,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 52,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 19,
+       "hp": 65,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 62,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 13.07
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 94,
+     "encounter_type": "normal",
+     "enemies": [
+      "ASSASSIN_RUBY_RAIDER",
+      "AXE_RUBY_RAIDER",
+      "CROSSBOW_RUBY_RAIDER"
+     ],
+     "fight": 4,
+     "floor": 9,
+     "hp_at_start": 87,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 27,
+       "hp": 64,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 74,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 66,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 61,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 30,
+       "hp": 56,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 30,
+       "hp": 54,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 66,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 27,
+       "hp": 52,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 16.04
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 127,
+     "encounter_type": "normal",
+     "enemies": [
+      "MAWLER"
+     ],
+     "fight": 5,
+     "floor": 11,
+     "hp_at_start": 74,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 22,
+       "hp": 62,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 62,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 71,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 71,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 71,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 69,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 62,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 71,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 18.46
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 4,
+     "decisions_before": 168,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER",
+      "SHRINKER_BEETLE"
+     ],
+     "fight": 6,
+     "floor": 14,
+     "hp_at_start": 87,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 32,
+       "hp": 50,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 33,
+       "hp": 52,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 36,
+       "hp": 59,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 33,
+       "hp": 52,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 32,
+       "hp": 74,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 30,
+       "hp": 59,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 34,
+       "hp": 63,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 33,
+       "hp": 35,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 25.04
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": false,
+     "chosen_sample": 2,
+     "decisions_before": 217,
+     "encounter_type": "boss",
+     "enemies": [
+      "VANTOM"
+     ],
+     "fight": 7,
+     "floor": 17,
+     "hp_at_start": 87,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 53,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 50,
+       "hp": 7,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 58,
+       "hp": 8,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 49,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 50,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 50,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 57,
+       "hp": 7,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 52,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 31.14
+    },
+    {
+     "act": 2,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 285,
+     "encounter_type": "normal",
+     "enemies": [
+      "BOWLBUG_EGG",
+      "BOWLBUG_ROCK"
+     ],
+     "fight": 8,
+     "floor": 19,
+     "hp_at_start": 71,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 55,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 55,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 17,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 25,
+       "hp": 10,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 26,
+       "hp": 42,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 24,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 27,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 28,
+       "hp": 38,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 34.41
+    },
+    {
+     "act": 2,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 305,
+     "encounter_type": "normal",
+     "enemies": [
+      "THIEVING_HOPPER"
+     ],
+     "fight": 9,
+     "floor": 20,
+     "hp_at_start": 55,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 22,
+       "hp": 30,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 22,
+       "hp": 29,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 22,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 24,
+       "hp": 30,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 22,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 22,
+       "hp": 30,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 21,
+       "hp": 22,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 23,
+       "hp": 30,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 35.87
+    },
+    {
+     "act": 2,
+     "any_sample_alive": true,
+     "base_sample_alive": false,
+     "chosen_sample": 5,
+     "decisions_before": 340,
+     "encounter_type": "normal",
+     "enemies": [
+      "BOWLBUG_EGG",
+      "BOWLBUG_ROCK",
+      "BOWLBUG_SILK"
+     ],
+     "fight": 10,
+     "floor": 23,
+     "hp_at_start": 55,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 15,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 20,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 21,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 25,
+       "hp": 27,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 28,
+       "hp": 11,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 14,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 39.54
+    },
+    {
+     "act": 2,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 371,
+     "encounter_type": "elite",
+     "enemies": [
+      "DECIMILLIPEDE_SEGMENT_BACK",
+      "DECIMILLIPEDE_SEGMENT_FRONT",
+      "DECIMILLIPEDE_SEGMENT_MIDDLE"
+     ],
+     "fight": 11,
+     "floor": 24,
+     "hp_at_start": 27,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 9,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 9,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 9,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 9,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 9,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 9,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 9,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 9,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 42.68
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA107",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 308.7
+  },
+  {
+   "arm": "plain",
+   "bosses_cleared": [],
+   "bosses_reached": [],
+   "completed_acts": 0,
+   "maximum_act": 1,
+   "maximum_floor": 14,
+   "native_cpu_seconds": 1.467398,
+   "native_decisions": 156,
+   "outcome": "loss",
+   "player": 3,
+   "seed": "SP1RESH1FTA8LKA108",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 8.0
+  },
+  {
+   "arm": "lookahead",
+   "bosses_cleared": [],
+   "bosses_reached": [
+    {
+     "act": 1,
+     "boss": "THE_KIN_BOSS"
+    }
+   ],
+   "completed_acts": 0,
+   "lookahead_schedule": {
+    "0": "SP1RESH1FTA8LKA108|lookahead-fight000-sample01",
+    "1": "SP1RESH1FTA8LKA108",
+    "2": "SP1RESH1FTA8LKA108|lookahead-fight002-sample01",
+    "3": "SP1RESH1FTA8LKA108|lookahead-fight003-sample02",
+    "4": "SP1RESH1FTA8LKA108|lookahead-fight004-sample05",
+    "5": "SP1RESH1FTA8LKA108",
+    "6": "SP1RESH1FTA8LKA108|lookahead-fight006-sample03",
+    "7": "SP1RESH1FTA8LKA108"
+   },
+   "maximum_act": 1,
+   "maximum_floor": 17,
+   "native_cpu_seconds": 2.214083,
+   "native_decisions": 202,
+   "outcome": "loss",
+   "player": 3,
+   "probe_count": 64,
+   "probe_native_cpu_seconds": 88.91,
+   "probe_wall_seconds_summed": 354.5,
+   "searches": [
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 4,
+     "encounter_type": "normal",
+     "enemies": [
+      "FUZZY_WURM_CRAWLER"
+     ],
+     "fight": 0,
+     "floor": 2,
+     "hp_at_start": 64,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 59,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 70,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 59,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 66,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 66,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 66,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 66,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 10,
+       "hp": 66,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 4.85
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 30,
+     "encounter_type": "normal",
+     "enemies": [
+      "NIBBIT"
+     ],
+     "fight": 1,
+     "floor": 4,
+     "hp_at_start": 70,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 67,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 66,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 66,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 63,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 66,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 13,
+       "hp": 67,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 66,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 66,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 6.54
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 1,
+     "decisions_before": 51,
+     "encounter_type": "normal",
+     "enemies": [
+      "SHRINKER_BEETLE"
+     ],
+     "fight": 2,
+     "floor": 5,
+     "hp_at_start": 67,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 63,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 73,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 73,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 63,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 63,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 11,
+       "hp": 73,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 9,
+       "hp": 71,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 12,
+       "hp": 73,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 8.05
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 2,
+     "decisions_before": 67,
+     "encounter_type": "normal",
+     "enemies": [
+      "FLYCONID",
+      "SNAPPING_JAXFRUIT"
+     ],
+     "fight": 3,
+     "floor": 6,
+     "hp_at_start": 73,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 44,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 44,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 63,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 51,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 61,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 39,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 34,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 39,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 9.9
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 5,
+     "decisions_before": 93,
+     "encounter_type": "normal",
+     "enemies": [
+      "FOGMOG"
+     ],
+     "fight": 4,
+     "floor": 9,
+     "hp_at_start": 80,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 15,
+       "hp": 68,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 63,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 63,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 73,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 68,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 68,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 12.26
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 0,
+     "decisions_before": 132,
+     "encounter_type": "elite",
+     "enemies": [
+      "BYRDONIS"
+     ],
+     "fight": 5,
+     "floor": 14,
+     "hp_at_start": 80,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 43,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 25,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 38,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 43,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 30,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 14,
+       "hp": 43,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 18,
+       "hp": 25,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 38,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 15.3
+    },
+    {
+     "act": 1,
+     "any_sample_alive": true,
+     "base_sample_alive": true,
+     "chosen_sample": 3,
+     "decisions_before": 154,
+     "encounter_type": "normal",
+     "enemies": [
+      "MAWLER"
+     ],
+     "fight": 6,
+     "floor": 15,
+     "hp_at_start": 43,
+     "samples": [
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 31,
+       "sample": 0,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 31,
+       "sample": 1,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 31,
+       "sample": 2,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 17,
+       "hp": 36,
+       "sample": 3,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 36,
+       "sample": 4,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 31,
+       "sample": 5,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 31,
+       "sample": 6,
+       "status": "fight_won"
+      },
+      {
+       "alive": true,
+       "fight_decisions": 16,
+       "hp": 31,
+       "sample": 7,
+       "status": "fight_won"
+      }
+     ],
+     "wall_seconds": 17.12
+    },
+    {
+     "act": 1,
+     "any_sample_alive": false,
+     "base_sample_alive": false,
+     "chosen_sample": 0,
+     "decisions_before": 179,
+     "encounter_type": "boss",
+     "enemies": [
+      "KIN_FOLLOWER",
+      "KIN_PRIEST"
+     ],
+     "fight": 7,
+     "floor": 17,
+     "hp_at_start": 69,
+     "samples": [
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 0,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 1,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 22,
+       "hp": 0,
+       "sample": 2,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 3,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 4,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 5,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 6,
+       "status": "terminal"
+      },
+      {
+       "alive": false,
+       "fight_decisions": 23,
+       "hp": 0,
+       "sample": 7,
+       "status": "terminal"
+      }
+     ],
+     "wall_seconds": 20.68
+    }
+   ],
+   "seed": "SP1RESH1FTA8LKA108",
+   "state_id": "sha256:be94d6e09503fa7750d5027b0372d5903d44409e0ede6a4480e06f8465f3fb03",
+   "wall_seconds": 104.6
+  }
+ ],
+ "optimizer_updates": 0,
+ "plan": "panel",
+ "privileged": true,
+ "report_id": "sha256:4e906f64549a6e2e0a950e356ea61c0e575fefd46c31a390d3197d98f8681374",
+ "schema_version": "native-privileged-fight-lookahead-diagnostic-v1",
+ "settings": {
+  "acts": [
+   1,
+   2,
+   3
+  ],
+  "deadline_seconds": 21600,
+  "max_searches": 10000,
+  "parallel": 4,
+  "players": [
+   2,
+   3
+  ],
+  "samples": 8,
+  "worlds": [
+   "SP1RESH1FTA8LKA101",
+   "SP1RESH1FTA8LKA102",
+   "SP1RESH1FTA8LKA103",
+   "SP1RESH1FTA8LKA104",
+   "SP1RESH1FTA8LKA105",
+   "SP1RESH1FTA8LKA106",
+   "SP1RESH1FTA8LKA107",
+   "SP1RESH1FTA8LKA108"
+  ]
+ },
+ "training_labels": 0,
+ "source_report": "artifacts/native-lookahead-diagnostic/panel-v1/report.json",
+ "sources": {
+  "src/spireshift/native_cycle_guard_v2.py": "e3e85a3e842c8af396a7dd38f74669e70d3e8673cdb8cefb7f3f26d1238cc135",
+  "src/spireshift/native_lookahead_control_v1.py": "ec3d3757cc8750189224a1ba3f3996a4922550c3eaa5beccaa9062b9020dced8",
+  "src/spireshift/native_lookahead_diagnostic_v1.py": "1e50201d4b3ee2845b7a911fb7f96faa158a6a71e195c4bc00d12aca717eb817"
+ }
+}

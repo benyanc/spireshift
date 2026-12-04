@@ -1,0 +1,20 @@
+#!/bin/bash
+# Entity transformer player trained from scratch with PPO (see src/spireshift/entity_training.py).
+#   scripts/run-entity-learning-v1.sh train control   # short pipeline check (~10-20 min)
+#   scripts/run-entity-learning-v1.sh baseline main   # frozen old player on the 128-world dev panel
+#   scripts/run-entity-learning-v1.sh train main      # first long run (stopped after round 5)
+#   scripts/run-entity-learning-v1.sh train main-v2   # fresh long run, winnable boss practice; rerun to resume
+#   scripts/run-entity-learning-v1.sh train main-v3   # like main-v2, HP paid at fight end, lambda 0.98
+#   scripts/run-entity-learning-v1.sh train main-v4   # main-v2 reward, lambda 0.98, from a main-v2 copy
+#   scripts/run-entity-learning-v1.sh train main-v5 --processes 10   # main-v4 + two-level credit
+#   scripts/run-entity-learning-v1.sh final main --checkpoint PATH   # sealed final test, once
+# Needs PyTorch in the project environment: uv pip install torch==2.15.0
+# (kept out of pyproject.toml and uv.lock, which frozen recipes fingerprint). Close STS2 first.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
+if ! uv run --no-sync python -c "import torch" 2>/dev/null; then
+  echo "PyTorch is missing. Run: uv pip install torch==2.15.0" >&2
+  exit 1
+fi
+exec uv run --no-sync python -B -m spireshift.entity_training "$@"

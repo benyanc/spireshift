@@ -1,0 +1,244 @@
+"""The entity model as a full-menu game player, plus the experience it records.
+
+The model samples over every candidate the effect-free cycle guard has not
+proved to be a pure round trip. Sampling uses a declared per-game stream, so a
+game can be reproduced from its seed, stream and weights. Delivered choices
+alone advance the player's public memory (the guard), exactly like the
+existing live policy. Multi-card answers are built factor by factor through
+the existing answer planner and count as one native decision.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+import random
+import zlib
+from dataclasses import dataclass, field
+from typing import Any
+
+import torch
+
+from spireshift.core.manifest import manifest_identifier
+from spireshift.engine_neural import validate_public_input
+from spireshift.entity_encoder import Encoded, encode
+from spireshift.entity_model import EntityPolicy, collate, model_identity
+from spireshift.native_cycle_guard_v2 import CycleGuard
+from spireshift.native_win4_plan import AnswerPolicy
+
+CONTRACT = "entity_transformer_full_menu_guarded_v1"
+SHARED_INPUT_CONTRACT = "official_cli_shared_public_graph_v1"
+
+
+class Player:
+    """Frozen weights for play; never updated while a game is running."""
+
+    def __init__(self, module: EntityPolicy, greedy: bool = False) -> None:
+        module.eval()
+        self.module = module
+        self.model_id = model_identity(module)
+        self.greedy = greedy
+
+    def score(self, encoded: Encoded) -> tuple[list[float], list[float]]:
+        with torch.inference_mode():
+            logits, values = self.module(collate([encoded]))
+        return logits[0].tolist(), values[0].tolist()
+
+
+@dataclass
+class Scored:
+    effective: bytes  # compressed guarded public input, re-encoded exactly by the learner
+    encoded: Encoded
+    action: int  # index in the effective (guarded) menu
+    log_probability: float
+    value: float
+
+
+@dataclass
+class Chooser:
+    model: Player
+    seed: str
+    navigation: CycleGuard = field(default_factory=CycleGuard)
+    draws: int = 0
+    last: Scored | None = None
+
+    def __call__(self, public: dict[str, Any]) -> dict[str, Any]:
+        effective, indices, forced = self.navigation.view(public)
+        if forced or not effective["candidates"]:
+            raise ValueError("The entity player owns every unforced, nonempty menu")
+        encoded = encode(effective)
+        logits, values = self.model.score(encoded)
+        top = max(logits)
+        total = math.log(math.fsum(math.exp(v - top) for v in logits)) + top
+        logs = [v - total for v in logits]
+        key = f"{CONTRACT}|{self.seed}|{self.draws}"
+        draw = random.Random(int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big"))
+        self.draws += 1
+        if self.model.greedy:
+            selected = max(range(len(logs)), key=lambda i: (logs[i], -i))
+        else:
+            u, cumulative, selected = draw.random(), 0.0, len(logs) - 1
+            for i, logp in enumerate(logs):
+                cumulative += math.exp(logp)
+                if u < cumulative:
+                    selected = i
+                    break
+        self.last = Scored(pack(effective), encoded, selected, logs[selected], values[0])
+        action = indices[selected]
+        self.navigation.advance(public, action)
+        return {
+            "action_index": action,
+            "effective_action_index": selected,
+            "model_id": self.model.model_id,
+            "public_input_id": manifest_identifier(public),
+            "effective_input_id": manifest_identifier(effective),
+            "withheld_effect_free_actions": len(public["candidates"]) - len(indices),
+            "navigation_only": False,
+            "policy_contract": CONTRACT,
+            "behavior": "greedy" if self.model.greedy else "sampled_softmax",
+            "log_probability": 0.0 if self.model.greedy else logs[selected],
+            "policy_log_probability": logs[selected],
+            "value": values[0],
+            "draw_key": key,
+            "optimizer_updates": 0,
+        }
+
+
+class Core:
+    """Same delivery contract as the live policy: commit only after a native receipt."""
+
+    def __init__(self, model: Player, seed: str, navigation: CycleGuard | None = None) -> None:
+        self.model = model
+        self.score = None
+        self.chooser = Chooser(model, seed, navigation or CycleGuard())
+        self.pending: tuple[dict[str, Any], dict[str, Any], Chooser] | None = None
+        self.failed = False
+        self.decisions = 0
+
+    def choose(self, frame: dict[str, Any]) -> dict[str, Any]:
+        if self.failed or self.pending is not None:
+            raise ValueError("An uncertain or unacknowledged choice cannot be retried")
+        public = frame["public_input"]
+        validate_public_input(public)
+        actions = frame["actions"]
+        if (
+            frame.get("schema_version") != "shared-public-decision-v1"
+            or frame.get("contract") != SHARED_INPUT_CONTRACT
+            or frame.get("terminal") is not False
+            or not frame.get("binding_id")
+            or not actions
+            or len(actions) != len(public["candidates"])
+            or len({a["bound_action_id"] for a in actions}) != len(actions)
+            or len({a["raw_index"] for a in actions}) != len(actions)
+        ):
+            raise ValueError("Incomplete shared decision or ambiguous current action binding")
+        trial = copy.deepcopy(self.chooser, {id(self.model): self.model})
+        choice = trial(public)
+        result = {
+            **choice,
+            "binding_id": frame["binding_id"],
+            "bound_action_id": actions[choice["action_index"]]["bound_action_id"],
+        }
+        self.pending = frame, result, trial
+        return result
+
+    def acknowledge(self, receipt: dict[str, Any]) -> None:
+        if self.failed or self.pending is None:
+            raise ValueError("No pending delivered choice; duplicate acknowledgement rejected")
+        frame, choice, trial = self.pending
+        if (
+            receipt.get("binding_id") != frame["binding_id"]
+            or receipt.get("delivery") != "delivered"
+            or receipt.get("bound_action_id") != choice["bound_action_id"]
+            or receipt.get("runtime_instance_id") != frame["observation"]["runtime_instance_id"]
+            or receipt.get("before_snapshot_id") != frame["observation"]["snapshot_id"]
+            or not receipt.get("successor_snapshot_id")
+        ):
+            self.failed = True
+            raise ValueError("Uncertain or wrong-runtime action delivery; preserve, no retry")
+        self.chooser, self.pending = trial, None
+        self.decisions += 1
+
+
+@dataclass
+class Step:
+    """One native decision: its answer factors, behavior log-probability and public facts."""
+
+    factors: list[tuple[bytes, int]]
+    log_probability: float
+    value: float
+    facts: dict[str, Any]
+
+
+class EntityAnswer(AnswerPolicy):
+    """The answer planner over the entity core, recording one step per native delivery."""
+
+    def __init__(self, core: Core) -> None:
+        super().__init__(core)  # type: ignore[arg-type]
+        self.steps: list[Step] = []
+        self.factors: list[tuple[bytes, int]] = []
+        self.logp = 0.0
+        self.first_value = 0.0
+        self.facts: dict[str, Any] = {}
+        self.last: Scored | None = None
+
+    def scored(self) -> Chooser:
+        owner = self.trial if self.trial is not None else self.core
+        pending = owner.pending
+        if pending is None:
+            raise ValueError("A choice has no scored trial")
+        chooser = pending[2]
+        assert isinstance(chooser, Chooser)
+        return chooser
+
+    def choose(self, frame: dict[str, Any]) -> dict[str, Any]:
+        choice = super().choose(frame)
+        last = self.scored().last
+        assert last is not None
+        if not self.factors:
+            self.first_value = last.value
+            self.facts = public_facts(frame["public_input"])
+        self.last = last
+        return choice
+
+    def acknowledge(self, receipt: dict[str, Any]) -> None:
+        super().acknowledge(receipt)
+        last, self.last = self.last, None
+        assert last is not None
+        self.factors.append((last.effective, last.action))
+        self.logp += last.log_probability
+        if receipt["delivery_domain"] == "native":
+            self.steps.append(Step(self.factors, self.logp, self.first_value, self.facts))
+            self.factors, self.logp = [], 0.0
+
+    @property
+    def unfinished(self) -> bool:
+        return bool(self.factors) or self.planning
+
+
+def public_facts(public: dict[str, Any]) -> dict[str, Any]:
+    """Public progress facts used for declared rewards and side-prediction targets."""
+    persistent = public["context"]["persistent"]
+    interaction = public["context"]["interaction"]
+    context = interaction.get("content", {}).get("context", {})
+    player = persistent["player"]
+    return {
+        "kind": interaction["kind"],
+        "combat": context.get("kind") == "combat" or interaction["kind"] == "combat_turn",
+        "encounter": context.get("encounter_type"),
+        "act": persistent["run"]["act"],
+        "floor": persistent["run"]["floor"],
+        "hp": player["hp"],
+        "max_hp": player["max_hp"],
+    }
+
+
+def pack(public: dict[str, Any]) -> bytes:
+    return zlib.compress(json.dumps(public, separators=(",", ":")).encode(), 6)
+
+
+def unpack(blob: bytes) -> dict[str, Any]:
+    value: dict[str, Any] = json.loads(zlib.decompress(blob))
+    return value
