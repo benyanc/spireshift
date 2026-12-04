@@ -168,9 +168,10 @@ numbered when a pack screen comes up, and every practice fight past its start ch
 Result (2026-12-04, ema-r0160): deck 94%, draw 95%, discard 99%, exhaust 36% (mostly
 Ascender's Bane), pick-a-pack 12 of 12; 8 of 8 practice fights past the start check;
 hand-off verdict as expected. `pile_numbers_against_hand` was 63% (3,369 of 5,360).
-`scripts/compare-entity-pile-hand-numbers-v1.py` showed that every disagreement
-was a pile card at its printed number against a hand copy reduced by Weak or Frail.
-Each pile card's numbers matched its own description.
+`scripts/compare-entity-pile-hand-numbers-v1.py` found that only damage and block
+numbers differ. In all 40 examples it printed, the pile card was at its printed
+number and the hand copy was reduced by 25%, as Weak or Frail do. Each pile card's
+numbers matched its own description.
 
 ## The helper add-on, re-pinned (found by the first live check)
 
