@@ -540,9 +540,10 @@ class Trainer:
         device = pick_device()
         if progress_path.exists():
             progress = json.loads(progress_path.read_text())
-            if not state_path.exists():
-                raise ValueError("Progress without trainer state: preserved, refuse to resume")
-            saved = torch.load(state_path, map_location="cpu", weights_only=False)
+            if state_path.exists():
+                saved = torch.load(state_path, map_location="cpu", weights_only=False)
+            else:
+                saved = self.start_state(progress)
             model = EntityPolicy(ModelConfig(**saved["config"]))
             model.load_state_dict(saved["model"])
             ema = EntityPolicy(ModelConfig(**saved["config"]))
@@ -920,6 +921,32 @@ class Trainer:
             )
             for group in optimizer.param_groups:
                 group["lr"] = schedule["learning_rate"]
+
+    def start_state(self, progress: dict[str, Any]) -> dict[str, Any]:
+        """The state a continued run started from, when it stopped before round 1 ended.
+
+        Trainer state is first saved after a round. A continued run interrupted during
+        its first round restarts from the earlier run's saved state, checked to be the
+        exact weights recorded in ``continued_from``; that interrupted round is then
+        retired like any other (its worlds stay used, its games are never experience).
+        """
+        origin = progress.get("continued_from")
+        if progress["rounds"] or origin is None:
+            raise ValueError("Progress without trainer state: preserved, refuse to resume")
+        saved: dict[str, Any] = torch.load(
+            self.root / origin["area"] / "trainer-state.pt", map_location="cpu", weights_only=False
+        )
+        model = EntityPolicy(ModelConfig(**saved["config"]))
+        model.load_state_dict(saved["model"])
+        ema = EntityPolicy(ModelConfig(**saved["config"]))
+        ema.load_state_dict(saved["ema"])
+        if (
+            saved["round"] != origin["round"]
+            or model_identity(model) != origin["model_id"]
+            or model_identity(ema) != origin["ema_id"]
+        ):
+            raise ValueError("The earlier run's saved state is not the one this run started from")
+        return {**saved, "round": 0}
 
     def save_state(
         self,

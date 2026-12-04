@@ -1121,3 +1121,43 @@ def test_learning_in_pieces_gives_the_same_weights(settings: Settings) -> None:
         assert torch.allclose(x, y, rtol=1e-4, atol=1e-7)
     for key in ("mean_policy_loss", "mean_value_loss", "mean_auxiliary_loss", "approximate_kl"):
         assert wa[key] == pytest.approx(wb[key], rel=1e-5, abs=1e-6)
+
+
+def test_a_continued_run_stopped_in_its_first_round_resumes_from_its_start(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import json
+
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=1, overlap=False)
+    trainer.train()
+    origin = {"area": "area", "round": 1}
+    from spireshift.entity_ppo import fit as real_fit
+
+    def stopped(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise KeyboardInterrupt  # Ctrl+C before round 1's update: no trainer state yet
+
+    monkeypatch.setattr("spireshift.entity_training.fit", stopped)
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=False, area="copy", continue_from=origin
+    )
+    with pytest.raises(KeyboardInterrupt):
+        trainer.train()
+    assert not (tmp_path / "copy/trainer-state.pt").exists()
+    monkeypatch.setattr("spireshift.entity_training.fit", real_fit)
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=False, area="copy", continue_from=origin
+    )
+    progress = trainer.train()
+    assert [x["round"] for x in progress["interrupted_rounds"]] == [1]
+    assert progress["rounds"][0]["worlds"] == [4, 6]  # the stopped round's worlds stay used
+    assert progress["rounds"][0]["play_model_id"] == progress["continued_from"]["model_id"]
+    # A start state that is not the recorded one is refused.
+    record = tmp_path / "copy/progress.json"
+    saved = json.loads(record.read_text())
+    saved["rounds"], saved["continued_from"]["model_id"] = [], "other"
+    record.write_text(json.dumps(saved))
+    (tmp_path / "copy/trainer-state.pt").unlink()
+    with pytest.raises(ValueError, match="not the one this run started from"):
+        fake_trainer(
+            tmp_path, monkeypatch, rounds=1, overlap=False, area="copy", continue_from=origin
+        ).train()
