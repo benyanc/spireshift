@@ -600,15 +600,27 @@ def test_main_v6_is_main_v5_with_overlapped_rounds() -> None:
         "train_prefix",
         "overlap",
         "ppo",
+        "cycle_guard",
+        "continue_from",
     }
     assert {k: v for k, v in v6["ppo"].items() if v5["ppo"].get(k) != v} == {
         "decoupled": True,
         "stale_weight_cap": 2.0,
     }
+    assert v6["continue_from"] == {
+        "area": v5["area"],
+        "round": "latest",
+        "inherit_schedule": True,
+    }
+    prefixes = [p["train_prefix"] for p in PLANS.values()]
+    assert len(set(prefixes)) == len(prefixes)
+    from spireshift.entity_training import TRACE_PREFIX
+
+    assert TRACE_PREFIX not in prefixes
     Settings(**v6["ppo"])
 
 
-def fake_trainer(tmp_path: Any, monkeypatch: Any, rounds: int, overlap: bool) -> Any:
+def fake_trainer(tmp_path: Any, monkeypatch: Any, rounds: int, overlap: bool, **extra: Any) -> Any:
     """A Trainer whose games are played by the offline test player in threads."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -626,6 +638,7 @@ def fake_trainer(tmp_path: Any, monkeypatch: Any, rounds: int, overlap: bool) ->
         "model": {"width": 32, "layers": 2, "heads": 4, "feedforward": 64},
         "ppo": {"minibatch_steps": 8, "decoupled": overlap},
         "overlap": overlap,
+        **extra,
     }
     monkeypatch.setitem(entity_training.PLANS, "fake", plan)
 
@@ -728,3 +741,105 @@ def test_rounds_without_overlap_still_play_the_latest_weights(
     progress = trainer.train()
     assert [r["play_model_id"] for r in progress["rounds"]] == starts
     assert not any(r["overlapped"] or "staleness" in r["fit"] for r in progress["rounds"])
+
+
+def test_trace_explains_menus_that_come_back_changed() -> None:
+    import base64
+
+    from spireshift.core.manifest import manifest_identifier
+    from spireshift.entity_game import Tracer, changed_paths
+    from spireshift.entity_training import trace_summary
+
+    def rest_site(flag: bool) -> dict[str, Any]:
+        return {
+            "context": {
+                "interaction": {"kind": "rest_site", "content": {"surface": {"opened": flag}}},
+                "persistent": {"run": {"floor": 6}, "player": {"hp": 50, "max_hp": 80}},
+            },
+            "candidates": [
+                {"verb": "choose", "label": "Rest"},
+                {"verb": "choose", "label": "Smith"},
+            ],
+        }
+
+    tracer = Tracer()
+    for public, index in ((rest_site(False), 1), (rest_site(True), 1), (rest_site(True), 0)):
+        choice = {
+            "public_input_id": manifest_identifier(public),
+            "effective_input_id": manifest_identifier(public),
+            "withheld_effect_free_actions": 0,
+            "action_index": index,
+        }
+        tracer.add(public, choice, False)
+        tracer.delivered("native")
+    rows = tracer.rows
+    assert "changed_since_last_visit" not in rows[0]
+    assert rows[1]["changed_since_last_visit"] == ["/context/interaction/content/surface/opened"]
+    assert "changed_since_last_visit" not in rows[2]  # identical input: provable round trip
+    assert unpack(base64.b64decode(rows[0]["public"])) == rest_site(False)
+    summary = trace_summary([{"seed": "S", "status": "died", "trace": rows}])
+    game = summary["per_game"][0]
+    assert game["rest_site_menus"] == 3 and game["distinct_rest_site_inputs"] == 2
+    assert game["rest_site_choices"] == {"Smith": 2, "Rest": 1}
+    assert summary["changed_paths_on_return"] == {
+        "rest_site: /context/interaction/content/surface/opened": 1
+    }
+    assert changed_paths({"a": [1, 2]}, {"a": [1, 2, 3]}) == ["/a"]
+
+
+def test_only_main_v6_declares_cycle_guard_v3() -> None:
+    from spireshift.entity_training import PLANS
+
+    assert PLANS["main-v6"]["cycle_guard"] == "v3"
+    assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n != "main-v6")
+
+
+def test_smith_outcome_counts_upgrades_and_cancels() -> None:
+    from spireshift.entity_game import count_upgrade
+    from spireshift.entity_training import deck_summary
+
+    grid = {"candidates": [{"verb": "cancel"}, {"verb": "select"}, {"verb": "confirm"}]}
+    tally: dict[str, int] = {}
+    assert count_upgrade(tally, grid, 1) is True  # still choosing
+    assert count_upgrade(tally, grid, 2) is False
+    assert count_upgrade(tally, grid, 0) is False
+    assert count_upgrade(tally, grid, 0) is False
+    summary = deck_summary([{"fights": [], "rest_sites": tally}])
+    assert (summary["smith_upgraded"], summary["smith_cancelled"]) == (1, 2)
+
+
+def test_a_continued_run_inherits_the_schedule_where_the_copy_was_taken(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import json
+
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=2, overlap=False)
+    trainer.train()
+    source = tmp_path / "area/progress.json"
+    earlier = json.loads(source.read_text())
+    earlier["schedule"].update(learning_rate=5e-5, runs_per_round=4, best_floor=3.5)
+    earlier["rounds"][-1]["learning_rate"] = 5e-5
+    source.write_text(json.dumps(earlier))
+    origin = {"area": "area", "round": 2, "inherit_schedule": True}
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=True, area="copy", continue_from=origin
+    )
+    progress = trainer.train()
+    assert progress["schedule"]["learning_rate"] == 5e-5
+    assert progress["schedule"]["changes"][0]["inherited_from"] == "area"
+    assert progress["rounds"][0]["worlds"] == [1, 4]  # the inherited games per round
+    assert progress["rounds"][0]["learning_rate"] == 5e-5
+    assert progress["continued_from"]["round"] == 2
+    # "latest" takes the round the earlier run stopped after, and records it.
+    latest = {**origin, "round": "latest"}
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=True, area="copy3", continue_from=latest
+    )
+    assert trainer.train()["continued_from"]["round"] == 2
+    # A copy declared at a round the earlier run has moved past is refused.
+    later = {**origin, "round": 1}
+    trainer = fake_trainer(
+        tmp_path, monkeypatch, rounds=1, overlap=True, area="copy2", continue_from=later
+    )
+    with pytest.raises(ValueError, match="not at the declared round"):
+        trainer.train()

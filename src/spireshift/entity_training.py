@@ -26,6 +26,7 @@ Rerun the same command to resume after an interruption.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
 import multiprocessing
@@ -148,14 +149,24 @@ PLANS["main-v5"] = {
 # never wait for the learner. Play is always exactly one update behind (never more,
 # whatever the timing), and decoupled PPO corrects for it: the clip uses the weights at
 # the start of each update, and each step is weighted by how much likelier those weights
-# make its answer than the weights that played it (capped at 2). Everything else is
-# main-v5, from the same copy of main-v2's round-221 player; training worlds are new.
+# make its answer than the weights that played it (capped at 2). It continues from a copy
+# of main-v5's player at the round main-v5 was stopped after (recorded when main-v6
+# starts), with main-v5's learning rate and games per round at that point. Training
+# worlds are new (the EZ prefix is the trace tool's diagnostic worlds).
 PLANS["main-v6"] = {
     **PLANS["main-v5"],
     "area": "artifacts/entity-learning/main-v6",
-    "train_prefix": "SP1RESH1FTA8EZ",
+    "train_prefix": "SP1RESH1FTA8EG",
+    "continue_from": {
+        "area": "artifacts/entity-learning/main-v5",
+        "round": "latest",
+        "inherit_schedule": True,
+    },
     "overlap": True,
     "ppo": {**PLANS["main-v5"]["ppo"], "decoupled": True, "stale_weight_cap": 2.0},
+    # Rest sites have no exit control, so guard v2 never cut greedy Smith/Cancel loops
+    # (5 of 128 main-v5 r40 dev games capped); v3 cuts a proven loop while 1+ action is left.
+    "cycle_guard": "v3",
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -269,6 +280,8 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "smith_offered": offered,
         "smith_chosen": sum(x.get("smith", 0) for x in rest),
         "rest_chosen_when_smith_offered": sum(x.get("rest_over_smith", 0) for x in rest),
+        "smith_upgraded": sum(x.get("smith_upgraded", 0) for x in rest),
+        "smith_cancelled": sum(x.get("smith_cancelled", 0) for x in rest),
         "smith_rate": round(sum(x.get("smith", 0) for x in rest) / offered, 3) if offered else None,
         "boss_arrivals": len(arrivals),
         "boss_hp_fraction": mean_of([f["hp_start"] / max(1, f["max_hp_start"]) for f in arrivals]),
@@ -458,6 +471,8 @@ class Trainer:
             progress.setdefault("resumes", []).append(now())
             if progress.get("boss_start_filter") != self.start_filter:
                 raise ValueError("The practice-start filter differs from this run's record")
+            if progress.get("cycle_guard", "v2") != self.plan.get("cycle_guard", "v2"):
+                raise ValueError("The cycle guard differs from this run's record")
         else:
             model = new_model(self.config, seed=20261130)
             ema = new_model(self.config, seed=20261130)
@@ -471,10 +486,45 @@ class Trainer:
                 saved = torch.load(
                     source_area / "trainer-state.pt", map_location="cpu", weights_only=False
                 )
+                if origin["round"] == "latest":
+                    # The round the earlier run was stopped after; recorded below.
+                    origin = {**origin, "round": saved["round"]}
+                    if len(earlier["rounds"]) != saved["round"]:
+                        raise ValueError("The earlier run's state and progress disagree")
                 if saved["round"] != origin["round"] or len(earlier["rounds"]) < origin["round"]:
                     raise ValueError("The earlier run is not at the declared round")
                 model.load_state_dict(saved["model"])
                 ema.load_state_dict(saved["ema"])
+            schedule = {
+                "learning_rate": self.settings.learning_rate,
+                "runs_per_round": self.plan["runs_per_round"],
+                "best_floor": None,
+                "best_round": 0,
+                "changes": [],
+            }
+            if origin is not None and origin.get("inherit_schedule"):
+                # Continue the earlier run's declared schedule where it stood at that round.
+                inherited = earlier["schedule"]
+                if (
+                    earlier["rounds"][origin["round"] - 1]["learning_rate"]
+                    != (inherited["learning_rate"])
+                    or len(earlier["rounds"]) != origin["round"]
+                ):
+                    raise ValueError("The earlier run's schedule moved past the declared round")
+                schedule.update(
+                    learning_rate=inherited["learning_rate"],
+                    runs_per_round=inherited["runs_per_round"],
+                    best_floor=inherited["best_floor"],
+                )
+                schedule["changes"].append(
+                    {
+                        "after_round": 0,
+                        "inherited_from": origin["area"],
+                        "learning_rate": inherited["learning_rate"],
+                        "runs_per_round": inherited["runs_per_round"],
+                        "level": inherited["best_floor"],
+                    }
+                )
             progress = {
                 "schema_version": SCHEMA,
                 "plan": self.name,
@@ -484,14 +534,9 @@ class Trainer:
                 "model_config": self.config.as_dict(),
                 "parameters": model.parameter_count(),
                 "settings": self.settings.__dict__,
-                "schedule": {
-                    "learning_rate": self.settings.learning_rate,
-                    "runs_per_round": self.plan["runs_per_round"],
-                    "best_floor": None,
-                    "best_round": 0,
-                    "changes": [],
-                },
+                "schedule": schedule,
                 "boss_start_filter": self.start_filter,
+                "cycle_guard": self.plan.get("cycle_guard", "v2"),
                 "continued_from": None
                 if origin is None
                 else {**origin, "model_id": model_identity(model), "ema_id": model_identity(ema)},
@@ -644,6 +689,7 @@ class Trainer:
                     "model_path": str(play_path),
                     "out": str(self.out),
                     "maximum_decisions": self.plan["run_maximum_decisions"],
+                    "cycle_guard": self.plan.get("cycle_guard", "v2"),
                 }
             )
             kinds.append("run")
@@ -687,6 +733,7 @@ class Trainer:
                 "greedy": True,
                 "record": False,
                 "maximum_decisions": self.plan["run_maximum_decisions"],
+                "cycle_guard": self.plan.get("cycle_guard", "v2"),
             }
             for i, seed in enumerate(seeds, 1)
         ]
@@ -810,6 +857,88 @@ class Trainer:
         atomic_json(out / "summary.json", report)
         return report
 
+    def trace(
+        self, checkpoint: Path, games: int, dev_capped: bool = False, guard: str | None = None
+    ) -> dict[str, Any]:
+        """Greedy diagnostic games with a per-choice trace (never experience, never a panel).
+
+        Plays ``games`` fresh trace worlds with the named weights, exactly as the
+        development panel plays (greedy, cycle guard on), and keeps every choice's
+        menu, input ids and withheld count, so a menu loop can be seen and explained.
+        With ``dev_capped`` it instead replays, with the same weights, the development
+        worlds that this checkpoint's own panel left capped: greedy play is
+        deterministic, so the same games and their stuck menus come back. Results
+        are reports only; the recorded panel is not changed. ``guard`` replaces the
+        plan's cycle guard for this trace only (to check a guard change on the same games).
+        """
+        from spireshift.entity_game import episode
+
+        before, profile, tools = self.guards()
+        guard = guard or self.plan.get("cycle_guard", "v2")
+        suffix = ("-dev-capped" if dev_capped else "") + (
+            "" if guard == self.plan.get("cycle_guard", "v2") else f"-guard-{guard}"
+        )
+        # A finished trace is never replayed. An attempt that stopped before its
+        # summary is kept as it is, and the next attempt gets its own folder and tags.
+        attempt = 1
+        while True:
+            label = f"trace-{checkpoint.stem}{suffix}" + ("" if attempt == 1 else f"-t{attempt}")
+            target = self.out / label
+            if (target / "summary.json").exists():
+                raise ValueError("These weights already have a trace; preserved, not replayed")
+            if not target.exists():
+                break
+            attempt += 1
+        seeds = worlds(TRACE_PREFIX, 1, games, 4)
+        if dev_capped:
+            progress = json.loads((self.out / "progress.json").read_text())
+            panels = [
+                d for d in progress["development"] if Path(d["weights"]).stem == checkpoint.stem
+            ]
+            if not panels:
+                raise ValueError("No development panel was played with these weights")
+            seeds = [g["seed"] for g in panels[-1]["games_detail"] if g["status"] == "capped"]
+            if not seeds:
+                raise ValueError("That development panel has no capped games")
+        target.mkdir(parents=True)
+        weights = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        jobs = [
+            {
+                "kind": "run",
+                "seed": seed,
+                "stream": f"{seed}|entity-trace",
+                "tag": f"{label}-{i:04d}",
+                "model_path": str(checkpoint),
+                "out": str(self.out),
+                "greedy": True,
+                "record": False,
+                "trace": True,
+                "maximum_decisions": self.plan["run_maximum_decisions"],
+                "cycle_guard": guard,
+            }
+            for i, seed in enumerate(seeds, 1)
+        ]
+        pool = self.pool()
+        try:
+            results = list(pool.map(episode, jobs))
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+        self.check_guards(before, profile, tools)
+        for i, result in enumerate(results, 1):
+            final = result.get("final_public")
+            if isinstance(final, bytes):  # a capped game's last menu, compressed
+                result = {**result, "final_public": base64.b64encode(final).decode()}
+            atomic_json(target / f"game-{i:04d}.json", result)
+        report = {
+            "weights": str(checkpoint),
+            "cycle_guard": guard,
+            "model_id": weights["model_id"],
+            **run_summary(results),
+            "trace": trace_summary(results),
+        }
+        atomic_json(target / "summary.json", report)
+        return report
+
     def final(self, checkpoint: Path) -> dict[str, Any]:
         """Sealed final-test panel for one owner-named checkpoint; never used for training."""
         if not self.plan["final_worlds"]:
@@ -829,13 +958,64 @@ class Trainer:
         return report
 
 
+TRACE_PREFIX = "SP1RESH1FTA8EZ"  # diagnostic worlds: never trained on, not dev or final
+
+
+def trace_summary(games: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the traced games did at rest sites and selection menus, and what changed.
+
+    A rest-site menu that comes back on the same floor with a new public input id
+    is one the cycle guard cannot prove to be a round trip; the changed paths say why.
+    """
+    from collections import Counter
+
+    out: dict[str, Any] = {"games": len(games), "per_game": []}
+    changed: Counter[str] = Counter()
+    for game in games:
+        rows = [r for r in game.get("trace", []) if not r["in_fight"]]
+        rest = [r for r in rows if r["kind"] == "rest_site"]
+        chosen = [r["candidates"][r["action_index"]][1] for r in rest]
+        floors = Counter(r["floor"] for r in rest)
+        for r in rows:
+            for path in r.get("changed_since_last_visit", []):
+                changed[f"{r['kind']}: {path}"] += 1
+        out["per_game"].append(
+            {
+                "seed": game.get("seed"),
+                "status": game.get("status"),
+                "maximum_floor": game.get("maximum_floor"),
+                "decisions": game.get("decisions"),
+                "rest_site_menus": len(rest),
+                "rest_site_floors": len(floors),
+                "most_menus_on_one_rest_floor": max(floors.values(), default=0),
+                "distinct_rest_site_inputs": len({r["public_input_id"] for r in rest}),
+                "rest_site_menus_with_actions_withheld": sum(bool(r["withheld"]) for r in rest),
+                "rest_site_choices": dict(Counter(chosen)),
+                "error": game.get("error"),
+            }
+        )
+    out["changed_paths_on_return"] = dict(changed.most_common(40))
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("train", "baseline", "final"))
+    parser.add_argument("command", choices=("train", "baseline", "final", "trace"))
     parser.add_argument("plan", choices=sorted(PLANS))
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument(
         "--processes", type=int, help="game processes (speed only; results do not depend on it)"
+    )
+    parser.add_argument("--games", type=int, default=16, help="trace: diagnostic games to play")
+    parser.add_argument(
+        "--cycle-guard",
+        choices=("v2", "v3"),
+        help="trace: play with this cycle guard instead of the plan's (reports only)",
+    )
+    parser.add_argument(
+        "--dev-capped",
+        action="store_true",
+        help="trace: replay the development worlds this checkpoint's panel left capped",
     )
     args = parser.parse_args()
     trainer = Trainer(Path.cwd(), args.plan)
@@ -848,6 +1028,11 @@ def main() -> None:
         print(json.dumps({"rounds": len(result["rounds"]), "area": trainer.plan["area"]}))
     elif args.command == "baseline":
         print(json.dumps({k: v for k, v in trainer.baseline().items() if k != "games_detail"}))
+    elif args.command == "trace":
+        if args.checkpoint is None or not 1 <= args.games <= 64:
+            raise SystemExit("Name the weights to trace and between 1 and 64 games")
+        report = trainer.trace(args.checkpoint, args.games, args.dev_capped, args.cycle_guard)
+        print(json.dumps({"deck": report["deck"], "trace": report["trace"]}, indent=1))
     else:
         if args.checkpoint is None:
             raise SystemExit("Name the checkpoint for the sealed final-test panel")

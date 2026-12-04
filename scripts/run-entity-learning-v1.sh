@@ -8,6 +8,7 @@
 #   scripts/run-entity-learning-v1.sh train main-v4   # main-v2 reward, lambda 0.98, from a main-v2 copy
 #   scripts/run-entity-learning-v1.sh train main-v5 --processes 10   # main-v4 + two-level credit
 #   scripts/run-entity-learning-v1.sh train main-v6 --processes 10   # main-v5 + overlapped rounds
+#   scripts/run-entity-learning-v1.sh trace main-v5 --checkpoint PATH --games 16 --processes 8   # greedy menu trace
 #   scripts/run-entity-learning-v1.sh final main --checkpoint PATH   # sealed final test, once
 # Needs PyTorch in the project environment: uv pip install torch==2.15.0
 # (kept out of pyproject.toml and uv.lock, which frozen recipes fingerprint). Close STS2 first.
