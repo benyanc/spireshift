@@ -23,7 +23,7 @@ import torch
 
 from spireshift.core.manifest import manifest_identifier
 from spireshift.engine_neural import validate_public_input
-from spireshift.entity_encoder import Encoded, encode
+from spireshift.entity_encoder import Encoded, encoder_for
 from spireshift.entity_model import EntityPolicy, collate, model_identity
 from spireshift.native_cycle_guard_v2 import CycleGuard
 from spireshift.native_win4_plan import AnswerPolicy
@@ -40,6 +40,7 @@ class Player:
         self.module = module
         self.model_id = model_identity(module)
         self.greedy = greedy
+        self.encode = encoder_for(module.config.encoder)
 
     def score(self, encoded: Encoded) -> tuple[list[float], list[float]]:
         with torch.inference_mode():
@@ -68,7 +69,7 @@ class Chooser:
         effective, indices, forced = self.navigation.view(public)
         if forced or not effective["candidates"]:
             raise ValueError("The entity player owns every unforced, nonempty menu")
-        encoded = encode(effective)
+        encoded = self.model.encode(effective)
         logits, values = self.model.score(encoded)
         top = max(logits)
         total = math.log(math.fsum(math.exp(v - top) for v in logits)) + top

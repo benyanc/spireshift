@@ -9,6 +9,13 @@ when the start was recorded. ``frozen_view`` blanks those added numbers (``stats
 nothing else. Under the frozen setup those fields are always null there, so the view
 is a no-op on frozen input. The practice-fight start check compares the whole input by
 identity, so any difference this view missed stops the fight instead of passing.
+
+main-v8 (projection v5, game build v63) adds more facts the frozen setup never showed,
+and the view removes them the same way: ``variables`` (relic, potion and event-option
+number tables) and ``relic_definition_id`` (the relic an event option offers) wherever
+they appear, and on gold, potion and relic rewards the gold ``amount`` and the item's
+``definition_id``. None of these keys appears there under the frozen setup, so the
+view stays a no-op on frozen input.
 """
 
 from __future__ import annotations
@@ -22,6 +29,12 @@ ALWAYS = ("read:run_deck:", "read:combat_piles:")
 # On the pick-a-pack screen, the pack cards and the read that inspects them.
 PACK_SCREEN = "card_bundle_selection"
 PACK_VIEWS = ("interaction:/surface/bundles/", "read:surface_card:")
+# main-v8 additions: removed wherever they appear, and on rewards of these kinds
+# (a reward is a dict with exactly REWARD_KEYS besides the added facts).
+ADDED_KEYS = ("variables", "relic_definition_id")
+REWARD_KINDS = ("gold", "potion", "relic")
+REWARD_KEYS = frozenset({"kind", "label", "enabled", "entity_id", "description"})
+REWARD_FACTS = ("amount", "definition_id")
 
 
 def frozen_view(public: dict[str, Any]) -> dict[str, Any]:
@@ -31,6 +44,11 @@ def frozen_view(public: dict[str, Any]) -> dict[str, Any]:
 
     def walk(node: Any) -> None:
         if isinstance(node, dict):
+            for key in ADDED_KEYS:
+                node.pop(key, None)
+            if node.get("kind") in REWARD_KINDS and node.keys() - set(REWARD_FACTS) == REWARD_KEYS:
+                for key in REWARD_FACTS:
+                    node.pop(key, None)
             views = node.get("public_card_views")
             if isinstance(views, dict):
                 for key, view in views.items():

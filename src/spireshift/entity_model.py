@@ -26,7 +26,7 @@ from numpy.typing import NDArray
 from torch import Tensor, nn
 
 from spireshift.core.manifest import manifest_identifier
-from spireshift.entity_encoder import ENCODER_ID, SLOT_ROWS, TABLE_ROWS, Encoded
+from spireshift.entity_encoder import ENCODER_ID, ENCODER_V2, SLOT_ROWS, TABLE_ROWS, Encoded
 
 MODEL_SCHEMA = "entity-transformer-policy-v1"
 VALUE_HEADS = ("value", "fight_win", "fight_hp", "run_floor", "run_win")
@@ -39,9 +39,16 @@ class ModelConfig:
     heads: int = 8
     feedforward: int = 1024
     slot_seed: int = 20261130
+    # Which encoder reads the public input (same table and slots; see entity_encoder_v2).
+    # Kept out of the field list of the identity so v1 models keep their recorded ids.
+    encoder: str = ENCODER_ID
 
     def as_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "encoder_id": ENCODER_ID, "table_rows": TABLE_ROWS}
+        fields = asdict(self)
+        encoder = fields.pop("encoder")
+        if encoder not in (ENCODER_ID, ENCODER_V2):
+            raise ValueError(f"Unknown entity encoder: {encoder}")
+        return {**fields, "encoder_id": encoder, "table_rows": TABLE_ROWS}
 
 
 @dataclass

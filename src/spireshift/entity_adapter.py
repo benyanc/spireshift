@@ -17,6 +17,12 @@ add-on hooks are touched by the v61 or v62 patches; the live checks play potions
 discards and shops through it. The frozen add-on, its sources and its report are
 never edited. ``apply`` swaps the add-on in memory, in each game process, after the
 host and game build swaps, and only when the host is not the frozen one.
+
+Declaration v2 (main-v8) is the same re-pin built for one more host, game build v63
+(event numbers and offered relic ids), besides all the v1 hosts; v1 stays as built and
+main-v7 keeps using it. A plan names the declaration it plays with (``adapter``; v1
+when it names none). Game build v63 touches only the event screen, which the add-on
+does not hook.
 """
 
 from __future__ import annotations
@@ -38,6 +44,8 @@ REPORT_SCHEMA = "entity-repinned-headless-adapter-v1"
 STATUS = "repinned_adapter_built"
 DECLARATION = "configs/entity-learning/headless-adapter-repinned-v1.json"
 WORKSPACE = "artifacts/entity-learning/adapter-repinned-v1"
+DECLARATION_V2 = "configs/entity-learning/headless-adapter-repinned-v2.json"
+WORKSPACE_V2 = "artifacts/entity-learning/adapter-repinned-v2"
 FROZEN_HOST = "8e0aba9e9c1f0e9eebfcf8238ba01a274a0c7d4920ae345d9efcd281615b1665"
 # The only files that check the host hash, each exactly once.
 PINNED = (
@@ -63,11 +71,12 @@ def frozen_adapter(root: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
-def host_contexts(root: Path) -> dict[str, dict[str, Any]]:
-    """The newer hosts the entity player can run (main-v7 and the hand-off check)."""
+def host_contexts(root: Path, v63: bool = False) -> dict[str, dict[str, Any]]:
+    """The newer hosts the entity player can run (main-v7, the hand-off check, and with
+    ``v63`` game build v63 for main-v8)."""
     from spireshift.entity_game_build import apply as apply_build
     from spireshift.entity_host_build import finished
-    from spireshift.entity_training import GAME_BUILD_V62, HOST_V61
+    from spireshift.entity_training import GAME_BUILD_V62, GAME_BUILD_V63, HOST_V61
     from spireshift.native_normalization_inputs_v2 import context, load
 
     base = context(root, load(root))
@@ -77,13 +86,16 @@ def host_contexts(root: Path) -> dict[str, dict[str, Any]]:
         return entity_host.swap(root, base, report)
 
     v61 = entity_host.apply(root, base, HOST_V61)
-    return {
+    hosts = {
         "frozen": base,
         "v61": v61,
         "v62": apply_build(root, v61, GAME_BUILD_V62),
         "test-v60-slow": test("test-v60-slow"),
         "test-v61-slow": test("test-v61-slow"),
     }
+    if v63:
+        hosts["v63"] = apply_build(root, v61, GAME_BUILD_V63)
+    return hosts
 
 
 def host_file(ctx: dict[str, Any]) -> Path:
@@ -95,11 +107,11 @@ def host_file(ctx: dict[str, Any]) -> Path:
     return path
 
 
-def build(root: Path, out: Path) -> dict[str, Any]:
+def build(root: Path, out: Path, v63: bool = False) -> dict[str, Any]:
     """Re-pin the frozen add-on to each newer host, two agreeing builds each."""
     from spireshift.native_a8_tactical_session import frozen
 
-    hosts = host_contexts(root)
+    hosts = host_contexts(root, v63)
     base = hosts.pop("frozen")
     if base["native"]["build"]["artifact_sha256"] != FROZEN_HOST:
         raise ValueError("The frozen context does not play host60")
@@ -233,16 +245,21 @@ def apply(root: Path, ctx: dict[str, Any], path: str = DECLARATION) -> dict[str,
     return {**ctx, "lifecycle_adapter": adapter}
 
 
-def identity(root: Path, host: str | None) -> dict[str, Any] | None:
+def identity(root: Path, host: str | None, path: str | None = None) -> dict[str, Any] | None:
     """What a record keeps about the add-on (None when the plan plays host60)."""
     if host is None:
         return None
-    doc = declaration(root)
-    return {"declaration": DECLARATION, "label": doc["label"], **doc["build"]}
+    path = DECLARATION if path is None else path
+    doc = declaration(root, path)
+    return {"declaration": path, "label": doc["label"], **doc["build"]}
 
 
 if __name__ == "__main__":
+    import sys
+
     here = Path.cwd()
-    result = build(here, here / WORKSPACE)
+    # ``v2`` builds declaration v2 (all v1 hosts plus game build v63); otherwise v1.
+    second = sys.argv[1:] == ["v2"]
+    result = build(here, here / (WORKSPACE_V2 if second else WORKSPACE), second)
     keys = ("status", "report_id", "unchanged_copy_reproduces_frozen", "hosts")
     print(json.dumps({k: result[k] for k in keys}, indent=1))

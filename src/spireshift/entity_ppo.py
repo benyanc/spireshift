@@ -204,22 +204,24 @@ def drain(device: torch.device, seen: dict[str, float]) -> None:
 
 
 class EncodingCheck:
-    def __init__(self) -> None:
+    def __init__(self, encoder: Callable[[dict[str, Any]], Encoded] = encode) -> None:
         self.shipped = 0
         self.checked = 0
+        self.encode = encoder
 
     def factors(self, step: dict[str, Any]) -> list[tuple[Packed, int]]:
         shipped = step.get("encoded")
         if not shipped:
             return [
-                (pack_encoded(encode(unpack(blob))), action) for blob, action in step["factors"]
+                (pack_encoded(self.encode(unpack(blob))), action)
+                for blob, action in step["factors"]
             ]
         if len(shipped) != len(step["factors"]):
             raise ValueError("Shipped encodings do not match the recorded menus")
         out = []
         for (blob, action), encoded in zip(step["factors"], shipped, strict=True):
             if self.shipped % ENCODING_CHECK_EVERY == 0:
-                if not pack_encoded(encoded).same(encode(unpack(blob))):
+                if not pack_encoded(encoded).same(self.encode(unpack(blob))):
                     raise ValueError("A shipped encoding differs from its recorded menu")
                 self.checked += 1
             self.shipped += 1
@@ -357,13 +359,16 @@ def prepare(
     episodes: Sequence[dict[str, Any]],
     value_of: Callable[[list[Encoded]], list[float]],
     settings: Settings,
+    encoder: Callable[[dict[str, Any]], Encoded] = encode,
 ) -> list[Prepared]:
-    """Take each recorded menu's exact encoding, then compute GAE advantages and returns."""
+    """Take each recorded menu's exact encoding, then compute GAE advantages and returns.
+
+    ``encoder`` is the playing model's declared encoder (entity_encoder.encoder_for)."""
     if settings.credit not in {"flat", "two_level"}:
         raise ValueError("Declare a known credit layout")
     from spireshift.entity_policy import public_facts
 
-    check = EncodingCheck()
+    check = EncodingCheck(encoder)
     prepared: list[Prepared] = []
     finals: list[Encoded] = []
     final_index: list[int] = []
@@ -384,7 +389,7 @@ def prepare(
         if final is not None and episode["status"] in {"fight_won", "capped"}:
             public = unpack(final)
             next_facts = {**public_facts(public), "in_fight": bool(episode.get("final_in_fight"))}
-            finals.append(encode(public))
+            finals.append(encoder(public))
             final_index.append(i)
         per_episode.append((steps, episode, next_facts, i))
     bootstrap = dict(zip(final_index, value_of(finals) if finals else [], strict=True))

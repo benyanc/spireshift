@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
@@ -364,3 +365,17 @@ def encode(public: dict[str, Any]) -> Encoded:
         np.asarray(reference_token, dtype=np.int32),
         np.asarray(reference_slot, dtype=np.int32),
     )
+
+
+ENCODER_V2 = "entity-public-items-v2"
+
+
+def encoder_for(name: str) -> Callable[[dict[str, Any]], Encoded]:
+    """The encode function a model was declared with (v1 here, v2 in entity_encoder_v2)."""
+    if name == ENCODER_ID:
+        return encode
+    if name == ENCODER_V2:
+        from spireshift.entity_encoder_v2 import encode as encode_v2
+
+        return encode_v2
+    raise ValueError(f"Unknown entity encoder: {name}")

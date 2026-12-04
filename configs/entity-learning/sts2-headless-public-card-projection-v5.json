@@ -1,0 +1,16 @@
+{
+ "schema_version": "entity-projection-v1",
+ "label": "public-card-projection-v5",
+ "purpose": "Everything v4 does (run-deck cards keep their number block and upgrade preview), plus: relics and potions keep the game's own number table (variables), gold rewards show their amount, potion and relic rewards show the item's id, and event options pass on the offered relic's id (game build v63 sends it; v63 also fills the event number table v4 already passes on). Nothing else changes.",
+ "replaces": {
+  "patch": "patches/engine/sts2-headless-public-card-projection-v3.patch",
+  "patch_sha256": "45aa700a5f897596015bdf58243b2087a107b14a7afaa82528f144da6e61b999",
+  "patched_source_sha256": "42bfea2eb51d31a52dcd52e66811ce5f5f56af4b01d3dada438bfb7790d73cdf"
+ },
+ "projection": {
+  "patch": "patches/engine/sts2-headless-public-card-projection-v5.patch",
+  "patch_sha256": "1ed9ba212acf91930f277684ce9bd688d09cc3b8c97842d6d6ac3d8264154ea6",
+  "patched_source_sha256": "0d3d7b3c767c73af032916b3248cf8a37376e84fe91325f0d4e651bed74cb684"
+ },
+ "evidence": "docs/entity-adapter-v8.md"
+}

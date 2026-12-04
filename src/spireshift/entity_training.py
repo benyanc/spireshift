@@ -43,7 +43,7 @@ from typing import Any
 import torch
 
 from spireshift.entity_adapter import identity as adapter_identity
-from spireshift.entity_encoder import ENCODER_ID
+from spireshift.entity_encoder import ENCODER_ID, ENCODER_V2, encoder_for
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_game_build import identity as game_build_identity
 from spireshift.entity_host import handoff_verdict, played
@@ -61,6 +61,9 @@ MAX_FAILED_FRACTION = 0.05
 PROJECTION_V4 = "configs/entity-learning/sts2-headless-public-card-projection-v4.json"
 HOST_V61 = "configs/entity-learning/sts2-cli-card-reward-handoff-v61.json"
 GAME_BUILD_V62 = "configs/entity-learning/sts2-cli-card-numbers-game-build-v62.json"
+PROJECTION_V5 = "configs/entity-learning/sts2-headless-public-card-projection-v5.json"
+GAME_BUILD_V63 = "configs/entity-learning/sts2-cli-event-facts-game-build-v63.json"
+ADAPTER_V2 = "configs/entity-learning/headless-adapter-repinned-v2.json"
 
 
 def worlds(prefix: str, first: int, count: int, digits: int) -> list[str]:
@@ -206,6 +209,29 @@ PLANS["main-v7"] = {
     # source model on the input as the frozen setup showed it (entity_frozen_view),
     # checked by the start's identity (docs/entity-card-numbers-v4.md).
     "game_build": GAME_BUILD_V62,
+}
+# main-v7 with the adapter check's fixes (docs/entity-adapter-v8.md). The encoder (v2)
+# reads numbers as sizes (exact small numbers, rough size bands for large ones), keeps
+# numbers inside texts, links repeated cards and map spots instead of copying them, and
+# never cuts a token short. Projection v5 keeps relic and potion numbers, gold reward
+# amounts and reward item ids; game build v63 (v62 plus the event-facts patch) sends
+# event numbers and the id of a relic an event offers; the helper add-on v2 adds the
+# re-pin for v63. Same model shape, so it continues from a copy of main-v7's player at
+# the round main-v7 was stopped after, with main-v7's schedule. Practice fights replay
+# the source model on the frozen view, which hides every new fact. Training worlds are new.
+PLANS["main-v8"] = {
+    **PLANS["main-v7"],
+    "area": "artifacts/entity-learning/main-v8",
+    "train_prefix": "SP1RESH1FTA8EJ",
+    "continue_from": {
+        "area": "artifacts/entity-learning/main-v7",
+        "round": "latest",
+        "inherit_schedule": True,
+    },
+    "model": {**PLANS["main-v7"]["model"], "encoder": ENCODER_V2},
+    "projection": PROJECTION_V5,
+    "game_build": GAME_BUILD_V63,
+    "adapter": ADAPTER_V2,
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -526,7 +552,14 @@ class Trainer:
             self.plan["processes"],
             mp_context=multiprocessing.get_context("spawn"),
             initializer=init_worker,
-            initargs=(str(self.root), self.plan.get("projection"), host, test_host, game_build),
+            initargs=(
+                str(self.root),
+                self.plan.get("projection"),
+                host,
+                test_host,
+                game_build,
+                self.plan.get("adapter"),
+            ),
         )
 
     def train(self) -> dict[str, Any]:
@@ -565,7 +598,9 @@ class Trainer:
                 self.root, self.plan.get("game_build")
             ):
                 raise ValueError("The game build differs from this run's record")
-            if progress.get("adapter") != adapter_identity(self.root, self.plan.get("host")):
+            if progress.get("adapter") != adapter_identity(
+                self.root, self.plan.get("host"), self.plan.get("adapter")
+            ):
                 raise ValueError("The helper add-on differs from this run's record")
         else:
             model = new_model(self.config, seed=20261130)
@@ -623,7 +658,7 @@ class Trainer:
                 "schema_version": SCHEMA,
                 "plan": self.name,
                 "started": now(),
-                "encoder_id": ENCODER_ID,
+                "encoder_id": self.config.as_dict()["encoder_id"],
                 "reward_id": reward_id(self.settings),
                 "model_config": self.config.as_dict(),
                 "parameters": model.parameter_count(),
@@ -634,7 +669,9 @@ class Trainer:
                 "projection": projection_identity(self.root, self.plan.get("projection")),
                 "host": host_identity(self.root, self.plan.get("host")),
                 "game_build": game_build_identity(self.root, self.plan.get("game_build")),
-                "adapter": adapter_identity(self.root, self.plan.get("host")),
+                "adapter": adapter_identity(
+                    self.root, self.plan.get("host"), self.plan.get("adapter")
+                ),
                 "continued_from": None
                 if origin is None
                 else {**origin, "model_id": model_identity(model), "ema_id": model_identity(ema)},
@@ -714,7 +751,12 @@ class Trainer:
                 clean = [x for x in results if x["status"] != "failed"]
                 del runs, fights, results
                 t = time.monotonic()
-                steps = prepare(clean, value_function(model, device), self.settings)
+                steps = prepare(
+                    clean,
+                    value_function(model, device),
+                    self.settings,
+                    encoder_for(self.config.encoder),
+                )
                 episodes, prepared_steps = len(clean), len(steps)
                 del clean
                 prepared_seconds = time.monotonic() - t
@@ -936,9 +978,14 @@ class Trainer:
         saved: dict[str, Any] = torch.load(
             self.root / origin["area"] / "trainer-state.pt", map_location="cpu", weights_only=False
         )
-        model = EntityPolicy(ModelConfig(**saved["config"]))
+        # The earlier run's weights under this run's configuration: a run may read the
+        # same weights with a newer encoder (main-v8), which the identity check covers.
+        config = {**saved["config"], "encoder": self.config.encoder}
+        if config != self.config.__dict__:
+            raise ValueError("The earlier run's model shape differs from this run's")
+        model = EntityPolicy(ModelConfig(**config))
         model.load_state_dict(saved["model"])
-        ema = EntityPolicy(ModelConfig(**saved["config"]))
+        ema = EntityPolicy(ModelConfig(**config))
         ema.load_state_dict(saved["ema"])
         if (
             saved["round"] != origin["round"]
@@ -946,7 +993,7 @@ class Trainer:
             or model_identity(ema) != origin["ema_id"]
         ):
             raise ValueError("The earlier run's saved state is not the one this run started from")
-        return {**saved, "round": 0}
+        return {**saved, "config": config, "round": 0}
 
     def save_state(
         self,
@@ -1114,6 +1161,9 @@ class Trainer:
         cards), how many cards carry the game's number block. It also plays ``fights``
         greedy practice fights from the first verified starts (alternating boss and
         elite), which replay the frozen source model and check each start's identity.
+        Weights saved for another encoder (main-v7's, checked before main-v8 starts)
+        are read with this plan's encoder: a copy under the plan's configuration is
+        kept in the check's folder. It also counts the facts main-v8 adds.
         Reports only: nothing is trained or recorded as experience.
         """
         from spireshift.entity_game import episode
@@ -1123,6 +1173,15 @@ class Trainer:
         if target.exists():
             raise ValueError("These weights already have a screen check; preserved")
         target.mkdir(parents=True)
+        saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        if saved["config"].get("encoder", ENCODER_ID) != self.config.encoder:
+            config = {**saved["config"], "encoder": self.config.encoder}
+            if config != self.config.__dict__:
+                raise ValueError("The weights' model shape differs from this plan's")
+            module = EntityPolicy(ModelConfig(**config))
+            module.load_state_dict(saved["weights"])
+            checkpoint = target / f"{checkpoint.stem}-{self.config.encoder}.pt"
+            save_weights(checkpoint, module)
         jobs = [
             {
                 "kind": "run",
@@ -1180,7 +1239,7 @@ class Trainer:
             "projection": projection_identity(self.root, self.plan.get("projection")),
             "host": host_identity(self.root, self.plan.get("host")),
             "game_build": game_build_identity(self.root, self.plan.get("game_build")),
-            "adapter": adapter_identity(self.root, self.plan.get("host")),
+            "adapter": adapter_identity(self.root, self.plan.get("host"), self.plan.get("adapter")),
             "games": [
                 {k: r.get(k) for k in ("seed", "status", "maximum_floor", "decisions", "error")}
                 for r in results[:games]
@@ -1190,6 +1249,7 @@ class Trainer:
                 for job, r in zip(jobs[games:], results[games:], strict=True)
             ],
             "card_numbers": card_numbers(results),
+            "new_facts": new_facts(results),
         }
         atomic_json(target / "summary.json", report)
         return report
@@ -1227,7 +1287,7 @@ class Trainer:
             "weights": str(checkpoint),
             "projection": projection_identity(self.root, self.plan.get("projection")),
             "host": host_identity(self.root, self.plan.get("host")),
-            "adapter": adapter_identity(self.root, self.plan.get("host")),
+            "adapter": adapter_identity(self.root, self.plan.get("host"), self.plan.get("adapter")),
             "seeds": seeds,
             "hosts": {},
         }
@@ -1278,6 +1338,49 @@ class Trainer:
 
 
 TRACE_PREFIX = "SP1RESH1FTA8EZ"  # diagnostic worlds: never trained on, not dev or final
+
+
+def new_facts(games: list[dict[str, Any]]) -> dict[str, Any]:
+    """How often the facts main-v8 adds appear on the kept screens, with an example each.
+
+    Relic and potion number tables, event-option number tables and offered relic ids
+    (game build v63, projection v5), and gold amounts and item ids on rewards. Under
+    main-v7 all counts are zero; the frozen view (entity_frozen_view) removes them all.
+    """
+    from spireshift.entity_frozen_view import REWARD_FACTS, REWARD_KEYS, REWARD_KINDS
+    from spireshift.entity_policy import unpack
+
+    counts: Counter[str] = Counter()
+    examples: dict[str, Any] = {}
+    screens = 0
+
+    def note(name: str, example: Any) -> None:
+        counts[name] += 1
+        examples.setdefault(name, example)
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("variables"), dict):
+                place = "event option" if "title" in node else "relic or potion"
+                note(f"{place} numbers", {k: node.get(k) for k in ("name", "title", "variables")})
+            if node.get("relic_definition_id"):
+                note("event relic id", {k: node.get(k) for k in ("title", "relic_definition_id")})
+            if node.get("kind") in REWARD_KINDS and node.keys() - set(REWARD_FACTS) == REWARD_KEYS:
+                for key in REWARD_FACTS:
+                    if key in node:
+                        note(f"{node['kind']} reward {key}", node)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for game in games:
+        for row in game.get("trace", []):
+            if "public" in row:
+                screens += 1
+                walk(unpack(base64.b64decode(row["public"]))["context"])
+    return {"screens": screens, "counts": dict(sorted(counts.items())), "examples": examples}
 
 
 def card_numbers(games: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1447,6 +1550,7 @@ def main() -> None:
             "games",
             "practice_fights",
             "card_numbers",
+            "new_facts",
         )
         print(json.dumps({k: report[k] for k in keys}, indent=1))
     elif args.command == "handoff":

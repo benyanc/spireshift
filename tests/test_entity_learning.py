@@ -788,10 +788,10 @@ def test_trace_explains_menus_that_come_back_changed() -> None:
     assert changed_paths({"a": [1, 2]}, {"a": [1, 2, 3]}) == ["/a"]
 
 
-def test_only_main_v6_and_v7_declare_cycle_guard_v3() -> None:
+def test_only_main_v6_to_v8_declare_cycle_guard_v3() -> None:
     from spireshift.entity_training import PLANS
 
-    later = {"main-v6", "main-v7"}
+    later = {"main-v6", "main-v7", "main-v8"}
     assert all(PLANS[n]["cycle_guard"] == "v3" for n in later)
     assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n not in later)
 
@@ -804,7 +804,7 @@ def test_main_v7_is_main_v6_with_projection_v4_host_v61_and_game_build_v62() -> 
     assert v7["host"] == HOST_V61
     assert v7["game_build"] == GAME_BUILD_V62
     for key in ("projection", "host", "game_build"):
-        assert all(key not in p for n, p in PLANS.items() if n != "main-v7")
+        assert all(key not in p for n, p in PLANS.items() if n not in ("main-v7", "main-v8"))
     assert v7["continue_from"] == {**v6["continue_from"], "area": v6["area"]}
     different = {k for k in set(v6) | set(v7) if v6.get(k) != v7.get(k)}
     assert different == {
