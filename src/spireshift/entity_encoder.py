@@ -131,6 +131,105 @@ class Encoded:
         )
 
 
+ENCODED_ARRAYS = (
+    "token_index",
+    "table_row",
+    "weight",
+    "own_slot",
+    "owner_slot",
+    "reference_token",
+    "reference_slot",
+)
+
+
+@dataclass(frozen=True)
+class Packed:
+    """One decision's encoding stored in about a third of the memory, exactly recoverable.
+
+    Rows are grouped by token, so ``token_index`` is kept as a row count per token;
+    table rows fit 16 bits (``TABLE_ROWS`` is 2**16); a decision uses few distinct
+    weights, so each is kept as an 8-bit code into its own float32 table. ``encoded``
+    rebuilds the identical arrays. A decision that does not fit this layout is kept
+    whole in ``raw``.
+    """
+
+    raw: Encoded | None
+    state_tokens: int = 0
+    action_tokens: int = 0
+    rows_per_token: NDArray[np.uint16] | None = None
+    table_row: NDArray[np.uint16] | None = None
+    weight_table: NDArray[np.float32] | None = None
+    weight_code: NDArray[np.uint8] | None = None
+    small: tuple[NDArray[np.int32], ...] = ()
+
+    def encoded(self) -> Encoded:
+        if self.raw is not None:
+            return self.raw
+        assert self.rows_per_token is not None and self.table_row is not None
+        assert self.weight_table is not None and self.weight_code is not None
+        tokens = self.state_tokens + self.action_tokens
+        own, owner, reference_token, reference_slot = self.small
+        return Encoded(
+            self.state_tokens,
+            self.action_tokens,
+            np.repeat(np.arange(tokens, dtype=np.int32), self.rows_per_token.astype(np.int64)),
+            self.table_row.astype(np.int32),
+            self.weight_table[self.weight_code],
+            own,
+            owner,
+            reference_token,
+            reference_slot,
+        )
+
+    def same(self, other: Encoded | Packed) -> bool:
+        theirs = other.encoded() if isinstance(other, Packed) else other
+        return self.encoded().same(theirs)
+
+
+def pack_encoded(encoded: Encoded | Packed) -> Packed:
+    """The compact form of one decision's encoding; checked to rebuild exactly."""
+    if isinstance(encoded, Packed):
+        return encoded
+    whole = Packed(encoded)
+    tokens = encoded.state_tokens + encoded.action_tokens
+    index = encoded.token_index
+    if (
+        index.dtype != np.int32
+        or encoded.table_row.dtype != np.int32
+        or encoded.weight.dtype != np.float32
+        or (index.size and (index.min() < 0 or index.max() >= tokens))
+        or (index.size > 1 and bool(np.any(np.diff(index) < 0)))
+        or (
+            encoded.table_row.size
+            and (encoded.table_row.min() < 0 or encoded.table_row.max() > 0xFFFF)
+        )
+    ):
+        return whole
+    counts = np.bincount(index, minlength=tokens)
+    table, code = np.unique(encoded.weight, return_inverse=True)
+    if counts.size and counts.max() > 0xFFFF or table.size > 256:
+        return whole
+    packed = Packed(
+        None,
+        encoded.state_tokens,
+        encoded.action_tokens,
+        counts.astype(np.uint16),
+        encoded.table_row.astype(np.uint16),
+        table.astype(np.float32),
+        code.reshape(-1).astype(np.uint8),
+        (encoded.own_slot, encoded.owner_slot, encoded.reference_token, encoded.reference_slot),
+    )
+    rebuilt = packed.encoded()
+    for name in ENCODED_ARRAYS:
+        mine, theirs = getattr(rebuilt, name), getattr(encoded, name)
+        # Byte for byte, so even a -0.0 weight could never come back as 0.0.
+        if mine.dtype != theirs.dtype or mine.shape != theirs.shape:
+            return whole
+        if mine.tobytes() != theirs.tobytes():
+            return whole
+    return packed
+
+
 def is_identity(value: dict[str, Any]) -> bool:
     return any(key in value for key in IDENTITY_KEYS)
 

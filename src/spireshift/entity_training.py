@@ -34,6 +34,7 @@ import os
 import random
 import statistics
 import time
+from collections import Counter
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,7 @@ from spireshift.entity_encoder import ENCODER_ID
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
 from spireshift.entity_ppo import Settings, fit, prepare, reward_id, value_function
+from spireshift.memory_watch import MemoryWatch, learner_holdings, release_free_memory
 
 SCHEMA = "entity-learning-v1"
 SOURCE_STARTS = "artifacts/native-fight-curriculum/panel-v2-p3/p3-train-starts.json"
@@ -260,6 +262,43 @@ def run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
         "decisions": sum(r.get("decisions", 0) for r in results),
         "deck": deck_summary(finished),
     }
+
+
+HEADLINE = ("mean_floor", "act1_clears", "act2_clears", "wins", "failed", "games")
+
+
+def headline(summary: dict[str, Any]) -> dict[str, Any]:
+    return {k: summary.get(k) for k in HEADLINE}
+
+
+def round_line(entry: dict[str, Any]) -> dict[str, Any]:
+    """A round as printed: the floors and clears first, in the same place every round."""
+    interval = entry.get("round_interval_seconds")
+    rest = {k: v for k, v in entry.items() if k not in {"round", "failed", "memory_detail"}}
+    return {
+        "round": entry["round"],
+        **headline(entry["runs"]),
+        "minutes": None if interval is None else round(interval / 60, 1),
+        **rest,
+    }
+
+
+def test_line(development: dict[str, Any]) -> dict[str, Any]:
+    """A development test as printed: the same headline first, without the per-game list."""
+    hidden = {"round", "games_detail", "memory_detail"}
+    rest = {k: v for k, v in development.items() if k not in hidden}
+    return {"test_round": development["round"], **headline(development), "development": rest}
+
+
+def test_banner(development: dict[str, Any]) -> str:
+    """A plain-text line that makes a development test easy to spot among the rounds."""
+    d = development
+    return (
+        f"=== TEST round {d['round']} ({d.get('games')} fixed games): "
+        f"mean floor {d.get('mean_floor')} | Act 1 clears {d.get('act1_clears')} | "
+        f"Act 2 clears {d.get('act2_clears')} | wins {d.get('wins')} | "
+        f"failed {d.get('failed')} ==="
+    )
 
 
 def mean_of(values: list[float]) -> float | None:
@@ -565,6 +604,7 @@ class Trainer:
         if overlap and not self.settings.decoupled:
             raise ValueError("Overlapped rounds need decoupled PPO")
         pool = self.pool()
+        watch = MemoryWatch().start()
         last_end: float | None = None
         try:
             ahead: Launched | None = None
@@ -572,10 +612,14 @@ class Trainer:
                 r = len(progress["rounds"]) + 1
                 launched = ahead or self.launch(pool, progress, progress_path, model, pools, r)
                 ahead = None
+                watch.phase = "waiting_for_games"
                 if launched.round != r:
                     raise ValueError("Rounds launched out of order")
                 results = launched.results()
+                launched.futures.clear()  # the raw episodes now live only in ``results``
                 played = time.monotonic() - launched.began
+                watch.mark("results_received")
+                watch.phase = "preparing"
                 if overlap and r < self.plan["rounds"]:
                     # The next round starts now with the weights from before this update:
                     # always exactly one update behind, however long either side takes.
@@ -583,35 +627,68 @@ class Trainer:
                 began, play_id, kinds = launched.began, launched.play_id, launched.kinds
                 schedule = progress["schedule"]
                 first, count = launched.first, launched.count
-                failed = check_failures(results, f"round {r}")
+                try:
+                    failed = check_failures(results, f"round {r}")
+                except ValueError:
+                    # Keep what the machine looked like and what the failed games said, with
+                    # the stopped round, so the next resume retires it with this record.
+                    stopped = progress["round_in_progress"]
+                    stopped["memory_detail"] = watch.report()
+                    stopped["failure_errors"] = dict(
+                        Counter(
+                            str(x.get("error"))[:160] for x in results if x["status"] == "failed"
+                        ).most_common()
+                    )
+                    atomic_json(progress_path, progress)
+                    raise
                 if any(x["status"] != "failed" and x["model_id"] != play_id for x in results):
                     raise ValueError("An episode was played by different weights")
+                # Summaries first, so the raw episodes can be let go of as soon as they are
+                # prepared rather than being held through the update.
+                runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
+                fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
+                summaries = {
+                    "runs": run_summary(runs),
+                    "fights": fight_summary([x for x, _ in fights], [k for _, k in fights]),
+                    "timing": timing(results),
+                }
                 clean = [x for x in results if x["status"] != "failed"]
+                del runs, fights, results
                 t = time.monotonic()
                 steps = prepare(clean, value_function(model, device), self.settings)
+                episodes, prepared_steps = len(clean), len(steps)
                 del clean
                 prepared_seconds = time.monotonic() - t
+                # The round's raw episodes are gone; give their memory back to the Mac
+                # before learning needs the room.
+                watch.mark("prepared", release_free_memory())
+                watch.phase = "learning"
                 t = time.monotonic()
                 work = fit(model, ema, optimizer, steps, self.settings, device, seed=r)
                 del steps
                 fit_seconds = time.monotonic() - t
                 if device.type == "mps":
                     torch.mps.empty_cache()
-                runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
-                fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
+                watch.mark("fitted", release_free_memory())
+                watch.phase = "recording"
                 entry = {
                     "round": r,
                     "play_model_id": play_id,
                     "worlds": [first, first + count - 1],
-                    "runs": run_summary(runs),
-                    "fights": fight_summary([x for x, _ in fights], [k for _, k in fights]),
+                    "runs": summaries["runs"],
+                    "fights": summaries["fights"],
                     "fit": work,
-                    "timing": timing(results),
+                    "timing": summaries["timing"],
                     "learning_rate": schedule["learning_rate"],
                     "play_seconds": round(played, 1),
                     "prepare_seconds": round(prepared_seconds, 1),
                     "fit_seconds": round(fit_seconds, 1),
                     "memory": memory(device),
+                    "memory_detail": watch.report(
+                        learner_holdings(
+                            model, ema, optimizer, episodes=episodes, prepared_steps=prepared_steps
+                        )
+                    ),
                     "round_seconds": round(time.monotonic() - began, 1),
                     "round_interval_seconds": None
                     if last_end is None
@@ -620,7 +697,6 @@ class Trainer:
                     "failed": failed,
                     "device": str(device),
                 }
-                del results
                 self.update_schedule(progress, entry, optimizer)
                 progress["rounds"].append(entry)
                 progress.pop("round_in_progress", None)
@@ -630,17 +706,21 @@ class Trainer:
                 self.save_state(state_path, model, ema, optimizer, r)
                 self.prune(r)
                 atomic_json(progress_path, progress)
-                print(json.dumps({k: v for k, v in entry.items() if k != "failed"}), flush=True)
+                print(json.dumps(round_line(entry)), flush=True)
                 if r % self.plan["development_every"] == 0:
                     path = self.out / "weights" / f"ema-r{r:04d}.pt"
                     save_weights(path, ema)
+                    watch.phase = "development_panel"
                     development = self.panel(pool, path, self.plan["development_worlds"], "dev")
                     development["round"] = r
+                    development["memory_detail"] = watch.report()
                     progress["development"].append(development)
                     self.prune_ema(progress)
                     atomic_json(progress_path, progress)
-                    print(json.dumps({"development": development}), flush=True)
+                    print(f"\n{test_banner(development)}", flush=True)
+                    print(f"{json.dumps(test_line(development))}\n", flush=True)
         finally:
+            watch.stop()
             pool.shutdown(wait=True, cancel_futures=True)
         self.check_guards(before, profile, tools)
         finished: dict[str, Any] = progress

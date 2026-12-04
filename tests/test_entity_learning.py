@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import Any
 
@@ -843,3 +844,256 @@ def test_a_continued_run_inherits_the_schedule_where_the_copy_was_taken(
     )
     with pytest.raises(ValueError, match="not at the declared round"):
         trainer.train()
+
+
+def test_memory_logging_records_each_round_and_leaves_training_unchanged(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    from spireshift import entity_training, memory_watch
+
+    trainer = fake_trainer(tmp_path / "watched", monkeypatch, rounds=3, overlap=True)
+    watched = trainer.train()
+    for entry in watched["rounds"]:
+        detail = entry["memory_detail"]
+        assert set(detail["learner_at"]) == {"results_received", "prepared", "fitted"}
+        assert detail["samples"] >= 1 and detail["failed_samples"] == 0
+        assert detail["learner_peak"] > 0
+        assert detail["learner_footprint_peak_phase"] in {
+            "waiting_for_games",
+            "preparing",
+            "learning",
+            "recording",
+        }
+        holds = detail["learner_holds"]
+        assert holds["episodes"] == 3 and holds["prepared_steps"] > 0
+        assert {"model", "ema", "optimizer", "allocator", "python_containers"} <= set(holds)
+
+    class Silent:
+        def start(self) -> Any:
+            return self
+
+        def mark(self, point: str, released: float | None = None) -> None:
+            pass
+
+        def report(self, holdings: Any = None) -> dict[str, Any]:
+            return {}
+
+        def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(entity_training, "MemoryWatch", Silent)
+    trainer = fake_trainer(tmp_path / "silent", monkeypatch, rounds=3, overlap=True)
+    silent = trainer.train()
+    assert [r["play_model_id"] for r in silent["rounds"]] == [
+        r["play_model_id"] for r in watched["rounds"]
+    ]
+    a = torch.load(tmp_path / "watched/area/trainer-state.pt", weights_only=False)["model"]
+    b = torch.load(tmp_path / "silent/area/trainer-state.pt", weights_only=False)["model"]
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    assert memory_watch.tensor_bytes([torch.zeros(3, 4), "not a tensor"]) == 48
+    import os
+
+    import psutil
+
+    resident = psutil.Process().memory_info().rss
+    assert memory_watch.footprint(os.getpid(), resident) > 0
+    assert memory_watch.footprint(-1, 123) == 123  # unreadable: falls back to resident
+
+
+def test_memory_watch_groups_started_processes_by_name() -> None:
+    import subprocess
+    import sys
+
+    from spireshift.memory_watch import MemoryWatch
+
+    watch = MemoryWatch(every=0.05)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        watch.start()
+        watch.mark("started")
+        import time
+
+        time.sleep(0.3)
+        watch.stop()  # no background samples between the two reports below
+        report = watch.report()
+        again = watch.report()  # a new window starts after each report
+    finally:
+        watch.stop()
+        child.kill()
+        child.wait()
+    assert report["samples"] >= 2
+    assert report["learner_at"] == {"started": report["learner_at"]["started"]}
+    groups = report["at_together_peak"]["processes"]
+    assert sum(g["count"] for g in groups.values()) >= 1
+    # Footprint leaves out shared pages that resident memory counts, so on macOS it can be
+    # smaller than resident: compare footprints with footprints only.
+    assert report["together_peak"] >= report["learner_footprint_peak"] > 0
+    assert report["learner_peak"] > 0
+    assert report["swap_peak"] >= 0 and report["system_available_least"] > 0
+    assert report["learner_footprint_peak"] > 0 and report["system_total"] > 0
+    assert all(g["footprint"] > 0 and g["resident"] > 0 for g in groups.values())
+    assert again["learner_at"] == {} and again["samples"] == 1
+
+
+def test_a_round_stopped_by_failed_games_keeps_their_errors_and_memory(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import json
+
+    from spireshift import entity_game
+
+    trainer = fake_trainer(tmp_path, monkeypatch, rounds=2, overlap=True)
+
+    def broken(job: dict[str, Any]) -> dict[str, Any]:
+        return {"status": "failed", "tag": job["tag"], "stream": job["stream"], "error": "boom"}
+
+    monkeypatch.setattr(entity_game, "episode", broken)
+    with pytest.raises(ValueError, match="episodes failed; preserved, stop"):
+        trainer.train()
+    saved = json.loads((tmp_path / "area/progress.json").read_text())
+    stopped = saved["round_in_progress"]
+    assert stopped["round"] == 1 and stopped["failure_errors"] == {"boom": 3}
+    assert stopped["memory_detail"]["samples"] >= 1
+
+
+def test_the_learner_waits_for_the_gpu_every_few_updates(monkeypatch: Any) -> None:
+    from spireshift import entity_ppo
+
+    calls: list[int] = []
+    monkeypatch.setattr(entity_ppo, "DRAIN_EVERY", 2)
+    monkeypatch.setattr(entity_ppo, "drain", lambda device, peak: calls.append(1))
+    _, work = fitted(Settings(minibatch_steps=8))
+    assert work["updates"] >= 2 and len(calls) == work["updates"] // 2
+    assert "gpu_memory_peak" not in work  # recorded only on the Mac GPU
+    seen: dict[str, float] = {}
+    entity_ppo.drain(torch.device("cpu"), seen)  # nothing to wait for on the CPU
+    assert seen == {}
+
+
+def test_printed_lines_lead_with_floor_and_clears() -> None:
+    from spireshift.entity_training import round_line, test_banner, test_line
+
+    runs: dict[str, Any] = {"games": 384, "failed": 1, "capped": 0, "wins": 2}
+    runs |= {"act1_clears": 200, "act2_clears": 20, "mean_floor": 21.5, "deck": {}}
+    entry: dict[str, Any] = {"round": 7, "runs": runs, "round_interval_seconds": 900.0}
+    entry |= {"fit": {}, "failed": [{"tag": "x"}], "memory_detail": {"samples": 3}}
+    line = round_line(entry)
+    assert list(line)[:9] == [
+        "round",
+        "mean_floor",
+        "act1_clears",
+        "act2_clears",
+        "wins",
+        "failed",
+        "games",
+        "minutes",
+        "runs",
+    ]
+    assert line["mean_floor"] == 21.5 and line["minutes"] == 15.0
+    assert "memory_detail" not in line and line["failed"] == 1
+    test = test_line({**runs, "round": 10, "games_detail": [1, 2], "model_id": "m"})
+    assert list(test)[:2] == ["test_round", "mean_floor"]
+    assert "games_detail" not in test["development"]
+    banner = test_banner({**runs, "round": 10})
+    assert banner.startswith("=== TEST round 10 (384 fixed games): mean floor 21.5 |")
+
+
+def test_packed_encodings_rebuild_byte_for_byte_in_a_third_of_the_space() -> None:
+    import dataclasses
+    import pickle
+
+    from spireshift.entity_encoder import ENCODED_ARRAYS, Packed, pack_encoded
+
+    answers = [play(Player(new_model(SMALL, 7)), 5, seed=str(i)) for i in range(3)]
+    encodings = [e for a in answers for s in a.steps for e in s.encoded]
+    raw = packed = 0
+    for e in encodings:
+        p = pack_encoded(e)
+        assert p.raw is None and pack_encoded(p) is p and p.same(e)
+        back = p.encoded()
+        for name in ENCODED_ARRAYS:
+            mine, theirs = getattr(back, name), getattr(e, name)
+            assert mine.dtype == theirs.dtype and mine.tobytes() == theirs.tobytes()
+        raw, packed = raw + len(pickle.dumps(e)), packed + len(pickle.dumps(p))
+    assert packed < 0.6 * raw
+    # An encoding outside the compact layout is kept whole, never altered.
+    e = encodings[0]
+    shuffled = dataclasses.replace(e, token_index=e.token_index[::-1].copy())
+    kept = pack_encoded(shuffled)
+    assert isinstance(kept, Packed) and kept.raw is shuffled
+
+
+def test_learning_from_packed_encodings_gives_identical_weights() -> None:
+    import copy
+
+    from spireshift.entity_encoder import Packed
+
+    settings = Settings(minibatch_steps=8)
+    model = new_model(SMALL, 8)
+    episodes = [
+        shipped(play(Player(model), 4, seed=str(i)), "fight_won" if i % 2 else "died")
+        for i in range(6)
+    ]
+    packed = prepare(episodes, value_function(model, cpu()), settings)
+    assert all(p.raw is None for s in packed for p, _ in s.factors)
+    whole = copy.deepcopy(packed)
+    for s in whole:
+        s.factors = [(Packed(p.encoded()), a) for p, a in s.factors]
+    results = []
+    for steps in (packed, whole):
+        learner = new_model(SMALL, 8)
+        ema = new_model(SMALL, 8)
+        optimizer = torch.optim.AdamW(learner.parameters(), lr=1e-3)
+        work = fit(learner, ema, optimizer, steps, settings, cpu(), seed=3)
+        results.append((learner, work))
+    (a, wa), (b, wb) = results
+    assert wa["updates"] == wb["updates"] > 0
+    assert all(torch.equal(x, y) for x, y in zip(a.parameters(), b.parameters(), strict=True))
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        Settings(minibatch_steps=16),
+        Settings(minibatch_steps=16, credit="two_level", decoupled=True),
+    ],
+)
+def test_learning_in_pieces_gives_the_same_weights(settings: Settings) -> None:
+    from spireshift.entity_model import PASS_BUDGET
+    from spireshift.entity_ppo import minibatch, pieces, step_length
+
+    model = new_model(SMALL, 8)
+    episodes = [
+        shipped(play(Player(model), 5, seed=str(i)), "fight_won" if i % 2 else "died")
+        for i in range(6)
+    ]
+    steps = prepare(episodes, value_function(model, cpu()), settings)
+    for budget in (1, PASS_BUDGET // 64, 10**12):
+        cut = pieces(steps, budget)
+        assert sorted(i for piece in cut for i in piece) == list(range(len(steps)))
+    assert len(pieces(steps, budget=1)) == len(steps)  # one step per piece
+    assert pieces(steps, budget=10**12) == [
+        sorted(range(len(steps)), key=lambda i: step_length(steps[i]))
+    ]
+    scale = {True: (0.0, 1.0), False: (0.0, 1.0)}
+    split = minibatch(steps[:16], Settings(minibatch_steps=16), scale, False, budget=1)
+    assert sorted(int(p[0]) for p, _ in split.pieces) == list(range(16))
+    # One update over every step with a frozen optimizer: the summed gradient of the
+    # pieces must equal the whole minibatch's gradient. (Adam then turns rounding-sized
+    # differences in near-zero gradients into small weight differences, as any change
+    # of float order would.)
+    whole = dataclasses.replace(settings, minibatch_steps=len(steps), epochs=1)
+    results = []
+    for budget in (10**12, 1):
+        learner = new_model(SMALL, 8)
+        ema = new_model(SMALL, 8)
+        optimizer = torch.optim.SGD(learner.parameters(), lr=0.0)
+        work = fit(learner, ema, optimizer, steps, whole, cpu(), seed=3, piece_budget=budget)
+        grads = [p.grad.clone() for p in learner.parameters() if p.grad is not None]
+        results.append((grads, work))
+    (ga, wa), (gb, wb) = results
+    assert wa["updates"] == wb["updates"] == 1 and len(ga) == len(gb) > 0
+    for x, y in zip(ga, gb, strict=True):
+        assert torch.allclose(x, y, rtol=1e-4, atol=1e-7)
+    for key in ("mean_policy_loss", "mean_value_loss", "mean_auxiliary_loss", "approximate_kl"):
+        assert wa[key] == pytest.approx(wb[key], rel=1e-5, abs=1e-6)
