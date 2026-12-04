@@ -11,7 +11,7 @@
  },
  "build": {
   "report": "artifacts/entity-learning/game-build-v63/report.json",
-  "report_id": null,
+  "report_id": "sha256:361fcd146e3ef7f23b8df068a09d98959555feb821bd7573612e15ba955d82d0",
   "patch": "backend-patches/headless-event-facts-v1/event-facts.patch",
   "patch_sha256": "45dcf76828c5c300b550af91c4a162b8729afd9269bfae24d59eb4211b627884"
  },
