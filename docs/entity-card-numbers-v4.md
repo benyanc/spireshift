@@ -139,6 +139,8 @@ After main-v6 stops (these commands refuse while other games run), on the Mac:
 ```bash
 uv run python -m spireshift.entity_game_build   # builds artifacts/entity-learning/game-build-v62
 # then pin the new report_id in configs/entity-learning/sts2-cli-card-numbers-game-build-v62.json
+uv run python -m spireshift.entity_adapter      # builds artifacts/entity-learning/adapter-repinned-v1
+# then pin its report_id in configs/entity-learning/headless-adapter-repinned-v1.json
 scripts/run-entity-learning-v1.sh screens main-v6 --checkpoint artifacts/entity-learning/main-v6/weights/ema-rNNNN.pt --games 2 --processes 2
 scripts/run-entity-learning-v1.sh screens main-v7 --checkpoint artifacts/entity-learning/main-v6/weights/ema-rNNNN.pt --games 4 --fights 8 --processes 4
 ```
@@ -146,6 +148,27 @@ scripts/run-entity-learning-v1.sh screens main-v7 --checkpoint artifacts/entity-
 Expected under main-v7: run deck about 90% with numbers, piles about 90%, pack cards
 numbered when a pack screen comes up, pile numbers equal to a hand card of the same
 kind (`pile_numbers_against_hand`), and every practice fight past its start check.
+
+## The helper add-on, re-pinned (found by the first live check)
+
+The first main-v7 live check stopped every game at startup: the helper add-on that
+loads next to the host program (deferred potion discards, potion queue, merchant
+overlay, card-choice cleanup) checks that the host is byte for byte host60 and aborts
+otherwise ("Deferred potion acknowledgement requires frozen host60/game"). Host v61
+and v62 both differ, so both aborted; so would the hand-off check's slow test hosts.
+The main-v6 control, on host60, played normally.
+
+`src/spireshift/entity_adapter.py` builds one copy of the add-on per newer host (v61,
+v62, test-v60-slow, test-v61-slow). Each copy differs from the frozen add-on only in
+the host hash it accepts: the single host60 hash in `DeferredPotions.cs`,
+`PotionQueue.cs` and `MerchantOverlay.cs` is replaced by that host's hash, in a copy
+of the sources in a new folder, compiled twice to the same bytes. The build first
+compiles the unchanged copy and records whether it reproduces the frozen add-on.
+None of the host methods the add-on hooks are touched by the v61 or v62 patches.
+Each game process loads the copy for its host after the host and game build swaps
+(`entity_game.init_worker`); host60 keeps the frozen add-on. Declared in
+`configs/entity-learning/headless-adapter-repinned-v1.json`; runs record it as
+`adapter`.
 
 ## Still without numbers
 

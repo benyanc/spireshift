@@ -42,6 +42,7 @@ from typing import Any
 
 import torch
 
+from spireshift.entity_adapter import identity as adapter_identity
 from spireshift.entity_encoder import ENCODER_ID
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_game_build import identity as game_build_identity
@@ -563,6 +564,8 @@ class Trainer:
                 self.root, self.plan.get("game_build")
             ):
                 raise ValueError("The game build differs from this run's record")
+            if progress.get("adapter") != adapter_identity(self.root, self.plan.get("host")):
+                raise ValueError("The helper add-on differs from this run's record")
         else:
             model = new_model(self.config, seed=20261130)
             ema = new_model(self.config, seed=20261130)
@@ -630,6 +633,7 @@ class Trainer:
                 "projection": projection_identity(self.root, self.plan.get("projection")),
                 "host": host_identity(self.root, self.plan.get("host")),
                 "game_build": game_build_identity(self.root, self.plan.get("game_build")),
+                "adapter": adapter_identity(self.root, self.plan.get("host")),
                 "continued_from": None
                 if origin is None
                 else {**origin, "model_id": model_identity(model), "ema_id": model_identity(ema)},
@@ -1149,6 +1153,7 @@ class Trainer:
             "projection": projection_identity(self.root, self.plan.get("projection")),
             "host": host_identity(self.root, self.plan.get("host")),
             "game_build": game_build_identity(self.root, self.plan.get("game_build")),
+            "adapter": adapter_identity(self.root, self.plan.get("host")),
             "games": [
                 {k: r.get(k) for k in ("seed", "status", "maximum_floor", "decisions", "error")}
                 for r in results[:games]
@@ -1195,6 +1200,7 @@ class Trainer:
             "weights": str(checkpoint),
             "projection": projection_identity(self.root, self.plan.get("projection")),
             "host": host_identity(self.root, self.plan.get("host")),
+            "adapter": adapter_identity(self.root, self.plan.get("host")),
             "seeds": seeds,
             "hosts": {},
         }
@@ -1406,7 +1412,15 @@ def main() -> None:
         if args.checkpoint is None or not 1 <= args.games <= 16 or not 0 <= args.fights <= 16:
             raise SystemExit("Name the weights, 1 to 16 games and 0 to 16 practice fights")
         report = trainer.screens(args.checkpoint, args.games, args.fights)
-        keys = ("projection", "host", "game_build", "games", "practice_fights", "card_numbers")
+        keys = (
+            "projection",
+            "host",
+            "game_build",
+            "adapter",
+            "games",
+            "practice_fights",
+            "card_numbers",
+        )
         print(json.dumps({k: report[k] for k in keys}, indent=1))
     elif args.command == "handoff":
         if args.checkpoint is None or not 1 <= args.games <= 16:

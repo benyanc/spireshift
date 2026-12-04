@@ -64,8 +64,9 @@ def init_worker(
     one. ``test_host_report`` is only for the hand-off check: it plays a host build
     report directly, test-only builds included, and never with ``host``. ``game_build``
     a declared game build made from the host (see entity_game_build), applied after it.
+    Any host other than host60 then loads the helper add-on re-pinned to it.
     """
-    from spireshift import entity_host
+    from spireshift import entity_adapter, entity_host
     from spireshift.entity_game_build import apply as apply_build
     from spireshift.entity_projection import apply
     from spireshift.native_combat_intent_model import using_intent_encoder
@@ -87,6 +88,8 @@ def init_worker(
     else:
         base = entity_host.apply(path, base, host)
     base = apply_build(path, base, game_build)
+    # A newer host needs the helper add-on re-pinned to it (see entity_adapter).
+    base = entity_adapter.apply(path, base)
     stack = ExitStack()
     for manager in (using_correction_scoring(), using_cycle_guard(), using_intent_encoder()):
         stack.enter_context(manager)
