@@ -44,6 +44,7 @@ import torch
 
 from spireshift.entity_encoder import ENCODER_ID
 from spireshift.entity_game import HP_BUCKETS, start_key
+from spireshift.entity_game_build import identity as game_build_identity
 from spireshift.entity_host import handoff_verdict, played
 from spireshift.entity_host import identity as host_identity
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
@@ -58,6 +59,7 @@ SOURCE_PLAYER = 3
 MAX_FAILED_FRACTION = 0.05
 PROJECTION_V4 = "configs/entity-learning/sts2-headless-public-card-projection-v4.json"
 HOST_V61 = "configs/entity-learning/sts2-cli-card-reward-handoff-v61.json"
+GAME_BUILD_V62 = "configs/entity-learning/sts2-cli-card-numbers-game-build-v62.json"
 
 
 def worlds(prefix: str, first: int, count: int, digits: int) -> list[str]:
@@ -198,6 +200,11 @@ PLANS["main-v7"] = {
     # training games a round). v61 waits for that exact reward to be taken. Game rules,
     # game choices and sts2.dll are unchanged (docs/entity-card-reward-handoff-v61.md).
     "host": HOST_V61,
+    # Game build v62 (made from host v61): pick-a-pack cards and draw/discard/exhaust pile
+    # cards carry numbers too (v60 and v61 leave them out). Practice fights replay the
+    # source model on the input as the frozen setup showed it (entity_frozen_view),
+    # checked by the start's identity (docs/entity-card-numbers-v4.md).
+    "game_build": GAME_BUILD_V62,
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -511,11 +518,14 @@ class Trainer:
         from spireshift.entity_game import init_worker
 
         host, test_host = (self.plan.get("host"), None) if hosts is None else hosts
+        # The declared game build is made from the declared host: the hand-off check,
+        # which compares hosts, plays them without it.
+        game_build = self.plan.get("game_build") if hosts is None else None
         return ProcessPoolExecutor(
             self.plan["processes"],
             mp_context=multiprocessing.get_context("spawn"),
             initializer=init_worker,
-            initargs=(str(self.root), self.plan.get("projection"), host, test_host),
+            initargs=(str(self.root), self.plan.get("projection"), host, test_host, game_build),
         )
 
     def train(self) -> dict[str, Any]:
@@ -549,6 +559,10 @@ class Trainer:
                 raise ValueError("The player projection differs from this run's record")
             if progress.get("host") != host_identity(self.root, self.plan.get("host")):
                 raise ValueError("The game host build differs from this run's record")
+            if progress.get("game_build") != game_build_identity(
+                self.root, self.plan.get("game_build")
+            ):
+                raise ValueError("The game build differs from this run's record")
         else:
             model = new_model(self.config, seed=20261130)
             ema = new_model(self.config, seed=20261130)
@@ -615,6 +629,7 @@ class Trainer:
                 "cycle_guard": self.plan.get("cycle_guard", "v2"),
                 "projection": projection_identity(self.root, self.plan.get("projection")),
                 "host": host_identity(self.root, self.plan.get("host")),
+                "game_build": game_build_identity(self.root, self.plan.get("game_build")),
                 "continued_from": None
                 if origin is None
                 else {**origin, "model_id": model_identity(model), "ema_id": model_identity(ema)},
@@ -1058,14 +1073,17 @@ class Trainer:
         atomic_json(target / "summary.json", report)
         return report
 
-    def screens(self, checkpoint: Path, games: int) -> dict[str, Any]:
+    def screens(self, checkpoint: Path, games: int, fights: int = 0) -> dict[str, Any]:
         """Greedy diagnostic games that keep every screen whole, then count card numbers.
 
         Plays ``games`` diagnostic worlds (trace worlds from 101 on: never trained on,
-        not development or final) with this plan's projection, keeps up to
-        SCREEN_FRAMES model inputs per game, fights included, and counts, for each
+        not development or final) with this plan's projection and game build, keeps up
+        to SCREEN_FRAMES model inputs per game, fights included, and counts, for each
         place a card is shown (hand, run deck, draw/discard/exhaust piles, offered
-        cards), how many cards carry the game's number block. Reports only.
+        cards), how many cards carry the game's number block. It also plays ``fights``
+        greedy practice fights from the first verified starts (alternating boss and
+        elite), which replay the frozen source model and check each start's identity.
+        Reports only: nothing is trained or recorded as experience.
         """
         from spireshift.entity_game import episode
 
@@ -1090,6 +1108,31 @@ class Trainer:
             }
             for i, seed in enumerate(worlds(TRACE_PREFIX, 101, games, 4), 1)
         ]
+        if fights:
+            pools = {
+                kind: sorted(
+                    (s for s in self.starts() if s["type"] == kind),
+                    key=lambda s: (s["seed"], s["index"]),
+                )
+                for kind in ("boss", "elite")
+            }
+            chosen = [pools[("boss", "elite")[i % 2]][i // 2] for i in range(fights)]
+            jobs += [
+                {
+                    "kind": "fight",
+                    "seed": s["seed"],
+                    "start": s,
+                    "source_path": str(self.source_path),
+                    "stream": f"{s['seed']}#{s['index']}|entity-screens",
+                    "tag": f"screens-{checkpoint.stem}-{s['type']}-{s['seed'][-4:]}-{s['index']}",
+                    "model_path": str(checkpoint),
+                    "out": str(self.out),
+                    "greedy": True,
+                    "record": False,
+                    "trace": "screens",
+                }
+                for s in chosen
+            ]
         pool = self.pool()
         try:
             results = list(pool.map(episode, jobs))
@@ -1105,9 +1148,14 @@ class Trainer:
             "weights": str(checkpoint),
             "projection": projection_identity(self.root, self.plan.get("projection")),
             "host": host_identity(self.root, self.plan.get("host")),
+            "game_build": game_build_identity(self.root, self.plan.get("game_build")),
             "games": [
                 {k: r.get(k) for k in ("seed", "status", "maximum_floor", "decisions", "error")}
-                for r in results
+                for r in results[:games]
+            ],
+            "practice_fights": [
+                {"tag": job["tag"], **{k: r.get(k) for k in ("status", "error")}}
+                for job, r in zip(jobs[games:], results[games:], strict=True)
             ],
             "card_numbers": card_numbers(results),
         }
@@ -1208,12 +1256,23 @@ def card_numbers(games: list[dict[str, Any]]) -> dict[str, Any]:
     """
     from spireshift.entity_policy import unpack
 
-    def numbered(card: dict[str, Any]) -> bool:
+    def numbers(card: dict[str, Any]) -> Any:
         views = [card, *(card.get("public_card_views") or {}).values()]
-        return any(isinstance(v, dict) and bool(v.get("stats")) for v in views)
+        return next((v["stats"] for v in views if isinstance(v, dict) and v.get("stats")), None)
+
+    def numbered(card: dict[str, Any]) -> bool:
+        return numbers(card) is not None
+
+    def same_card(card: dict[str, Any]) -> str:
+        return json.dumps(
+            [card.get(k) for k in ("definition_id", "is_upgraded", "cost", "existing_enchantment")]
+        )
 
     places: dict[str, Counter[str]] = {}
     missing: Counter[str] = Counter()
+    # Pile cards against a hand card of the same kind on the same fight screen: both
+    # show the card's current numbers, so they should agree (per-card changes aside).
+    against_hand: Counter[str] = Counter()
 
     def count(place: str, cards: list[Any]) -> None:
         tally = places.setdefault(place, Counter())
@@ -1233,8 +1292,13 @@ def card_numbers(games: list[dict[str, Any]]) -> dict[str, Any]:
             public = unpack(base64.b64decode(row["public"]))
             interaction = public["context"]["interaction"]
             content = interaction.get("content", {})
+            hand_numbers: dict[str, Any] = {}
             if interaction["kind"] == "combat_turn":
-                count("hand", content.get("context", {}).get("player", {}).get("hand", []))
+                hand = content.get("context", {}).get("player", {}).get("hand", [])
+                count("hand", hand)
+                for card in hand:
+                    if isinstance(card, dict) and numbered(card):
+                        hand_numbers.setdefault(same_card(card), numbers(card))
             surface = content.get("surface") or {}
             offered = [c.get("card", c) for c in surface.get("cards", []) if isinstance(c, dict)]
             offered += [c for b in surface.get("bundles", []) for c in b.get("cards", [])]
@@ -1247,9 +1311,15 @@ def card_numbers(games: list[dict[str, Any]]) -> dict[str, Any]:
                 elif body.get("kind") == "combat_piles":
                     for zone in body.get("zones", []):
                         count(f"{zone.get('zone')} pile", zone.get("cards", []))
+                        for card in zone.get("cards", []):
+                            seen = hand_numbers.get(same_card(card))
+                            if isinstance(card, dict) and seen is not None and numbered(card):
+                                against_hand["compared"] += 1
+                                against_hand["agree"] += numbers(card) == seen
     return {
         "places": {k: dict(v) for k, v in sorted(places.items())},
         "cards_without_numbers": dict(missing.most_common(40)),
+        "pile_numbers_against_hand": dict(against_hand),
     }
 
 
@@ -1304,6 +1374,9 @@ def main() -> None:
         "--games", type=int, default=16, help="trace/screens/handoff: diagnostic games to play"
     )
     parser.add_argument(
+        "--fights", type=int, default=0, help="screens: practice fights to play as well"
+    )
+    parser.add_argument(
         "--cycle-guard",
         choices=("v2", "v3"),
         help="trace: play with this cycle guard instead of the plan's (reports only)",
@@ -1330,10 +1403,11 @@ def main() -> None:
         report = trainer.trace(args.checkpoint, args.games, args.dev_capped, args.cycle_guard)
         print(json.dumps({"deck": report["deck"], "trace": report["trace"]}, indent=1))
     elif args.command == "screens":
-        if args.checkpoint is None or not 1 <= args.games <= 16:
-            raise SystemExit("Name the weights and between 1 and 16 games")
-        report = trainer.screens(args.checkpoint, args.games)
-        print(json.dumps({k: report[k] for k in ("projection", "games", "card_numbers")}, indent=1))
+        if args.checkpoint is None or not 1 <= args.games <= 16 or not 0 <= args.fights <= 16:
+            raise SystemExit("Name the weights, 1 to 16 games and 0 to 16 practice fights")
+        report = trainer.screens(args.checkpoint, args.games, args.fights)
+        keys = ("projection", "host", "game_build", "games", "practice_fights", "card_numbers")
+        print(json.dumps({k: report[k] for k in keys}, indent=1))
     elif args.command == "handoff":
         if args.checkpoint is None or not 1 <= args.games <= 16:
             raise SystemExit("Name the weights and between 1 and 16 games")

@@ -1,0 +1,48 @@
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -2297,7 +2297,10 @@
+                 ["native_ref"] = NativeObjectIdentity.Get(bundle),
+                 ["cards"] = bundle.Select(card =>
+                 {
+-                    return VisibleSelectionCard(card, false);
++                    // Pack cards are ordinary new cards: show their numbers and upgrade
++                    // preview as card rewards do. If reading them fails, keep the plain view.
++                    try { return VisibleSelectionCard(card, true); }
++                    catch { return VisibleSelectionCard(card, false); }
+                 }).ToList(),
+             }).ToList();
+ 
+@@ -2918,18 +2921,19 @@
+             ["cards"] = cards.Select((card, index) =>
+             {
+                 var stats = new Dictionary<string, object?>();
+-                try
+-                {
+-                    foreach (var variable in card.DynamicVars.Values)
+-                        stats[variable.Name] = (int)variable.BaseValue;
+-                }
+-                catch { }
+                 string description;
+                 try
+                 {
+                     // A normally displayed combat pile card reflects current public powers.
+                     card.DynamicVars.ClearPreview();
+                     card.UpdateDynamicVarPreview(CardPreviewMode.Normal, card.CurrentTarget, card.DynamicVars);
++                    // The numbers this card shows now, read like hand cards (current powers included).
++                    try
++                    {
++                        foreach (var variable in card.DynamicVars.Values)
++                            stats[variable.Name.ToLowerInvariant()] = (int)variable.PreviewValue;
++                    }
++                    catch { stats.Clear(); }
+                     description = StripVisibleText(card.GetDescriptionForPile(card.Pile?.Type ?? PileType.None))!;
+                 }
+                 finally { card.DynamicVars.ClearPreview(); }
+@@ -2944,6 +2948,7 @@
+                         ? "X"
+                         : card.EnergyCost.GetAmountToSpend().ToString(),
+                     ["description"] = description,
++                    ["stats"] = stats.Count > 0 ? stats : null,
+                     ["rarity"] = card.Rarity.ToString(),
+                     ["is_upgraded"] = card.IsUpgraded,
+             ["keywords"] = card.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToArray() is { Length: > 0 } keywords ? keywords : null,

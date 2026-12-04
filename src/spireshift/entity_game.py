@@ -23,7 +23,7 @@ import math
 import os
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
@@ -55,15 +55,18 @@ def init_worker(
     projection: str | None = None,
     host: str | None = None,
     test_host_report: str | None = None,
+    game_build: str | None = None,
 ) -> None:
     """Load frozen inputs once per process and bind the same contracts as the parent.
 
     ``projection`` names a declared newer player projection (see entity_projection);
     ``host`` a declared newer game host build (see entity_host); None keeps the frozen
     one. ``test_host_report`` is only for the hand-off check: it plays a host build
-    report directly, test-only builds included, and never with ``host``.
+    report directly, test-only builds included, and never with ``host``. ``game_build``
+    a declared game build made from the host (see entity_game_build), applied after it.
     """
     from spireshift import entity_host
+    from spireshift.entity_game_build import apply as apply_build
     from spireshift.entity_projection import apply
     from spireshift.native_combat_intent_model import using_intent_encoder
     from spireshift.native_normalization_inputs_v2 import context, load
@@ -83,10 +86,13 @@ def init_worker(
         base = entity_host.swap(path, base, report)
     else:
         base = entity_host.apply(path, base, host)
+    base = apply_build(path, base, game_build)
     stack = ExitStack()
     for manager in (using_correction_scoring(), using_cycle_guard(), using_intent_encoder()):
         stack.enter_context(manager)
     WORKER.update(stack=stack, root=path, ctx={**base, "config": {"plan": cfg["game_limits"]}})
+    # Practice-fight prefixes then replay on the input as the frozen setup showed it.
+    WORKER["newer_inputs"] = projection is not None or game_build is not None
     WORKER.setdefault("players", {})
     WORKER.setdefault("sources", {})
 
@@ -117,9 +123,18 @@ def load_source(path: str) -> Any:
 class Switch:
     """Frozen source replay up to the start row, then the entity player."""
 
-    def __init__(self, source: AnswerPolicy | None, start: dict[str, Any] | None, entity: Any):
+    def __init__(
+        self,
+        source: AnswerPolicy | None,
+        start: dict[str, Any] | None,
+        entity: Any,
+        view: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ):
+        """``view`` maps each replayed frame to the input the source model was recorded
+        with (see entity_frozen_view) when the game build or projection is newer."""
         self.source, self.start = source, start
         self.entity_factory = entity
+        self.view = view
         self.player: EntityAnswer | None = None if source is not None else entity(None)
         self.rows = 0
 
@@ -133,14 +148,18 @@ class Switch:
     def choose(self, frame: dict[str, Any]) -> dict[str, Any]:
         if self.player is None:
             assert self.source is not None and self.start is not None
+            replayed = frame if self.view is None else self.view(frame)
             if self.rows == self.start["index"]:
                 if self.source.planning or self.source.core.pending is not None:
                     raise ValueError("A fight start cannot fall inside an unfinished answer")
-                if manifest_identifier(frame["public_input"]) != self.start["public_input_id"]:
+                if manifest_identifier(replayed["public_input"]) != self.start["public_input_id"]:
                     raise ValueError("The replayed prefix differs from the source game")
                 navigation = self.source.core.chooser.navigation
                 guard = copy.deepcopy(navigation) if isinstance(navigation, CycleGuard) else None
                 self.player = self.entity_factory(guard)
+            else:
+                self.rows += 1
+                return self.source.choose(replayed)
         self.rows += 1
         return self.active.choose(frame)
 
@@ -150,6 +169,7 @@ class Switch:
 
 def episode(job: dict[str, Any]) -> dict[str, Any]:
     """Play one declared episode in this worker; failures are returned, never retried."""
+    from spireshift.entity_frozen_view import frozen_frame
     from spireshift.native_fight_curriculum_v1 import enemy_hp
     from spireshift.native_lookahead_diagnostic_v1 import HEAD_POLICY, STARTUP, fight_step
     from spireshift.native_qualified_learning_worker_v1 import LearningWorker
@@ -174,7 +194,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         if kind == "fight":
             game = {"kind": "natural_training", "save_path": None, "seed": seed}
             source = HEAD_POLICY(ctx, game, "own_policy", load_source(job["source_path"]))
-            policy = Switch(AnswerPolicy(source.core), job["start"], entity)
+            view = frozen_frame if WORKER.get("newer_inputs") else None
+            policy = Switch(AnswerPolicy(source.core), job["start"], entity, view)
         elif kind == "run":
             policy = Switch(None, None, entity)
         else:

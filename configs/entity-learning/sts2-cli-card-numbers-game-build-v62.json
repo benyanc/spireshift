@@ -1,0 +1,19 @@
+{
+ "schema_version": "entity-game-build-v1",
+ "label": "card-numbers-game-build-v62",
+ "purpose": "Made from host v61 (card-reward hand-off). Pick-a-pack cards and draw, discard and exhaust pile cards carry the game's own number block (and pack cards the upgrade preview), as offered and hand cards already do. Nothing else changes.",
+ "replaces": {
+  "report": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/report.json",
+  "report_id": "sha256:5e00257a0a9321e520f3c359c52319a24354646fff2bebb2b7ecaeae9491a406",
+  "candidate": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/candidate",
+  "artifact_sha256": "52ce0051d785a0b566601dbc7c0c74e3003aad525dacc6ada179d0ed571414f9",
+  "artifact_mvid": "e2db3464-7510-4e10-aefd-768bb7744bce"
+ },
+ "build": {
+  "report": "artifacts/entity-learning/game-build-v62/report.json",
+  "report_id": null,
+  "patch": "backend-patches/headless-card-numbers-v1/card-numbers.patch",
+  "patch_sha256": "04a53e299efda1446f2d722daa8f02a7de77698f6e85afaf4dd58060780ee4da"
+ },
+ "evidence": "docs/entity-card-numbers-v4.md"
+}

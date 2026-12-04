@@ -1,4 +1,4 @@
-# Deck-card numbers for the entity player (projection v4, main-v7)
+# Card numbers for the entity player (projection v4, game build v62, main-v7)
 
 ## What was missing
 
@@ -72,33 +72,82 @@ attribute cap is reached (largest state 161 of 384 tokens). Deck numbers use the
 same labels the model already learns from for hand and offered cards
 (`public_card_views/view/stats/damage`, ...).
 
+## Game build v62: pick-a-pack and pile numbers
+
+Two gaps were in the game's own output, so a projection version could not fix them.
+`backend-patches/headless-card-numbers-v1/card-numbers.patch` changes one file
+(`RunSimulator.cs`) of host v61, which is build 60 plus the card-reward hand-off
+repair main-v7 also takes (docs/entity-card-reward-handoff-v61.md), in two places
+(details in that folder's README):
+
+1. **Pick-a-pack (Scroll Boxes) cards** were built with
+   `VisibleSelectionCard(card, false)`, which leaves out the numbers and upgrade
+   preview. The original sts2-cli code sent numbers here; our transition-views patch
+   (v46) moved the screen onto the shared helper with the switch off. v62 passes
+   `true`, as card rewards and the shop do, and falls back to the old plain view for a
+   card whose numbers cannot be read, so the screen cannot crash on this change.
+   This is the Iron Wave / Headbutt gap. It is rare: 35 of 60,725 decisions in 338
+   saved main-v6 games, every pack card new (none upgraded or enchanted).
+2. **Draw, discard and exhaust piles.** `VisiblePile` computed each card's numbers
+   and never wrote them out. v62 writes `stats` with the numbers the card shows now,
+   read like hand cards (current powers included). Projection v4 already keeps
+   `stats` on pile cards when the game sends it.
+
+`src/spireshift/entity_game_build.py` builds v62 the way v60 and v61 were built:
+two copies of v61 with the patch, compiled with the pinned compiler, which must agree
+byte for byte; the game DLL and Godot support DLL must be unchanged, and v61 is
+checked unchanged before and after. `configs/entity-learning/sts2-cli-card-numbers-game-build-v62.json`
+declares the swap. It names v61's report and pins, and pins v62's report id once
+built (null until then, and a plan using it refuses to start). Each game process
+swaps build 60 for host v61 (entity_host), then v61 for v62, replacing only the
+candidate folder and the build pins, in memory. The patch was written against v61's
+source and also applies to build 60 (only line offsets differ: the two patches touch
+different parts of the file).
+
+## Practice fights under main-v7
+
+A practice fight replays the frozen source model up to a verified start and checks
+that the model input at the start is identical to the recorded one. With more numbers
+on screen that check would fail on every practice fight. `entity_frozen_view` gives
+the source model, and the start check, the input as the frozen setup showed it:
+`stats` and `after_upgrade` back to null on run-deck and pile cards, and on pack cards
+on the pick-a-pack screen. Nothing else changes; from the start on, the entity player
+sees the numbers. The start check still compares the whole input, so any difference
+the view missed stops the fight.
+
+## Offline checks of v62 and the frozen view
+
+The game build cannot run in the cloud or the Mac's Linux shell, so v62's output was
+simulated on saved main-v6 games: each raw game state got placeholder numbers on
+pile and pack cards, then went through the real v4 projection, surface projectors,
+converter v16 and entity encoder (`scripts/simulate-entity-card-numbers-v1.mjs`,
+`scripts/convert-entity-simulated-pairs-v1.mjs`, `scripts/check-entity-frozen-view-v1.py`).
+73 games (all 34 with a pick-a-pack screen, plus 39 others), 12,859 screens:
+
+- Pile and pack numbers reach the model with the same labels as hand and offered
+  cards (`public_card_views/view/stats/...`).
+- **The frozen view returns exactly the frozen model input on all 12,859 screens**,
+  and leaves frozen input unchanged on all of them.
+- Encoder, 18 games, 3,109 screens: every screen encodes; token layout unchanged
+  except on pick-a-pack screens, which gain the 18 number tokens a card reward screen
+  already has; no state or attribute cap reached (largest state 250 of 384 tokens).
+
 ## Live check before main-v7
 
-The offline checks use real game states but not a live v4 worker. After main-v6
-stops (the command refuses while other games run), play two greedy diagnostic
-games that keep every screen and count numbers per place, once with each plan:
+After main-v6 stops (these commands refuse while other games run), on the Mac:
 
 ```bash
+uv run python -m spireshift.entity_game_build   # builds artifacts/entity-learning/game-build-v62
+# then pin the new report_id in configs/entity-learning/sts2-cli-card-numbers-game-build-v62.json
 scripts/run-entity-learning-v1.sh screens main-v6 --checkpoint artifacts/entity-learning/main-v6/weights/ema-rNNNN.pt --games 2 --processes 2
-scripts/run-entity-learning-v1.sh screens main-v7 --checkpoint artifacts/entity-learning/main-v6/weights/ema-rNNNN.pt --games 2 --processes 2
+scripts/run-entity-learning-v1.sh screens main-v7 --checkpoint artifacts/entity-learning/main-v6/weights/ema-rNNNN.pt --games 4 --fights 8 --processes 4
 ```
 
-Expected: `run deck` near 0% with numbers under main-v6 and about 90% under
-main-v7; hand and offered cards unchanged; piles 0% under both (see below).
-About 10-15 minutes in all. Then `train main-v7`.
+Expected under main-v7: run deck about 90% with numbers, piles about 90%, pack cards
+numbered when a pack screen comes up, pile numbers equal to a hand card of the same
+kind (`pile_numbers_against_hand`), and every practice fight past its start check.
 
-## Not fixed here: gaps in the game's own output
+## Still without numbers
 
-These need a new patched game build (sts2-cli `RunSimulator.cs`), a bigger
-frozen-rule step than a projection version:
-
-1. **Draw, discard and exhaust piles.** `VisiblePile` computes each card's
-   numbers and then never writes them out. Adding `stats` to its output, and
-   the projection keeping it (v4 already does when present), would cover about
-   6,700 pile entries per game.
-2. **Pick-a-pack (Scroll Boxes) cards.** `bundle_select` builds each card with
-   `VisibleSelectionCard(card, false)`, which skips numbers and the upgrade
-   preview. This is the Iron Wave / Headbutt gap seen in saved main-v5 menus
-   (one bundle screen each). Passing `true`, as card rewards do, would fix it.
-3. **Relic card previews and event tooltip cards** carry no numbers. Small;
-   descriptions still show the numbers as text.
+Relic card previews and event tooltip cards. Small; their descriptions still show
+the numbers as text.

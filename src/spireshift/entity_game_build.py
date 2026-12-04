@@ -1,0 +1,276 @@
+"""A labelled newer game build for the entity player, and its in-memory swap.
+
+The frozen learning context pins one patched game build (sts2-cli Soul Nexus build
+v60); main-v7 first swaps it for host v61 (card-reward hand-off, see entity_host).
+Build v62 is host v61 plus one declared source patch
+(``backend-patches/headless-card-numbers-v1``): pick-a-pack cards and draw, discard
+and exhaust pile cards carry the game's number block, as offered and hand cards
+already do. Building copies v61 twice into a new folder, applies the patch, compiles
+both copies with the pinned compiler and requires them to agree byte for byte; v60,
+v61, the game's own DLL and the Godot support DLL stay unchanged and are checked.
+A plan names the declaration in ``configs/entity-learning/``; ``apply`` then replaces
+exactly the build pins of the (host-swapped) context, in memory, in each game
+process. The frozen context, its recipes, v60 and v61 are never edited.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from spireshift import entity_host
+from spireshift.engine_learning import identified
+from spireshift.engine_native import _private_path
+from spireshift.engine_qualification import _inventory, _sha_file
+from spireshift.native_win4_game import write
+from spireshift.native_win5_build import source_inventory
+
+SCHEMA = "entity-game-build-v1"
+REPORT_SCHEMA = "entity-card-numbers-game-build-v62"
+STATUS = "card_numbers_build_built"
+PATCH = "backend-patches/headless-card-numbers-v1/card-numbers.patch"
+PROJECT = "backend-patches/godot-node-index-v1/Probe.csproj"
+CHANGED_FILE = "Sts2Headless/RunSimulator.cs"
+# The declared host this build is made from (and must be played after).
+HOST = "configs/entity-learning/sts2-cli-card-reward-handoff-v61.json"
+WORKSPACE = "artifacts/entity-learning/game-build-v62"
+TOOLCHAIN_REPORT = "artifacts/native-entry-text-repair/native-build-v56/report.json"
+PINS = ("artifact_sha256", "artifact_mvid")
+
+
+def parent_build(root: Path) -> tuple[dict[str, Any], Path]:
+    """The declared host v61 report and its candidate, checked unchanged on disk."""
+    doc = entity_host.declaration(root, HOST)
+    report = entity_host.built(root, doc["host"]["report"])
+    if report["report_id"] != doc["host"]["report_id"]:
+        raise ValueError("The host build on disk is not the declared host v61")
+    return report, _private_path(root, report["builds"][0]["candidate"])
+
+
+def build(root: Path, out: Path, source: Path | None = None) -> dict[str, Any]:
+    """Compile v62 twice from host v61 plus the declared patch (pinned dotnet SDK).
+
+    ``source`` is the checkout holding this script and the patch (default ``root``),
+    so the build can run from a checkout of this branch while the outputs land in the
+    working tree that plays the games. The patch is recorded by path and bytes.
+    """
+    from spireshift.native_normalization_inputs_v2 import context, load
+
+    source = root if source is None else source
+    parent, old = parent_build(root)
+    ctx = entity_host.apply(root, context(root, load(root)), HOST)
+    native = ctx["native"]
+    first = parent["builds"][0]
+    if Path(native["candidate"]).resolve() != old.resolve() or any(
+        native["build"][key] != first[key] for key in PINS
+    ):
+        raise ValueError("The entity player's context with host v61 does not play that build")
+    toolchain = identified(root / TOOLCHAIN_REPORT)["build"]["toolchain"]
+    sdk = subprocess.check_output(["dotnet", "--version"], text=True, timeout=10).strip()
+    if sdk != toolchain["sdk_version"]:
+        raise ValueError("Pinned compiler SDK changed")
+    listed = subprocess.check_output(["dotnet", "--list-sdks"], text=True, timeout=10)
+    sdk_dir = next(
+        line.split("[", 1)[1].rstrip("]")
+        for line in listed.splitlines()
+        if line.startswith(sdk + " [")
+    )
+    if _sha_file(Path(sdk_dir) / sdk / "Roslyn/bincore/csc.dll") != toolchain["csc_sha256"]:
+        raise ValueError("Pinned compiler bytes changed")
+    out.mkdir(parents=True, exist_ok=False)
+    step = 0
+
+    def run(command: list[str], cwd: Path = root) -> str:
+        nonlocal step
+        result = subprocess.run(
+            command,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=600,
+            # The workspace sits inside this repository's ignored artifacts/ tree. Without
+            # a ceiling, `git apply` in a candidate finds the outer repository, treats the
+            # patch paths as relative to its root and skips them while exiting 0.
+            env={**os.environ, "DOTNET_ROLL_FORWARD": "Major", "GIT_CEILING_DIRECTORIES": str(out)},
+            check=False,
+        )
+        (out / f"step-{step:02d}.log").write_text(result.stdout + result.stderr)
+        step += 1
+        if result.returncode:
+            raise ValueError("Game build or ABI probe failed. See the recorded step log.")
+        return result.stdout
+
+    run(["dotnet", "build", str(root / PROJECT), "--artifacts-path", str(out / "probe"), "-v:q"])
+    probe = next((out / "probe/bin").rglob("Probe.dll"))
+    runtime = str(Path(native["runtime"]) / "dotnet")
+
+    def inspect(artifact: Path) -> dict[str, Any]:
+        output = run([runtime, str(probe), "fingerprint", str(artifact)])
+        return dict(json.loads(output.strip().splitlines()[-1]))
+
+    original_sources = source_inventory(old)
+    builds: list[dict[str, Any]] = []
+    for name in ("candidate", "independent-build"):
+        candidate = out / name
+        shutil.copytree(old, candidate, ignore=shutil.ignore_patterns(".git", "bin", "obj"))
+        run(
+            ["git", "apply", "-v", "--no-index", "--whitespace=error-all", str(source / PATCH)],
+            candidate,
+        )
+        sources = source_inventory(candidate)
+        changed = sorted(
+            k
+            for k in original_sources.keys() | sources.keys()
+            if original_sources.get(k) != sources.get(k)
+        )
+        if changed != [CHANGED_FILE]:
+            raise ValueError("The game patch changed an undeclared source file")
+        # Reuse the parent's Godot reference and runtime DLLs, as v60 and v61 did.
+        for part in ("bin/Release/net9.0", "obj/Release/net9.0/ref"):
+            directory = Path("src/GodotStubs") / part
+            shutil.copytree(old / directory, candidate / directory)
+        run(
+            [
+                "dotnet",
+                "build",
+                "src/Sts2Headless/Sts2Headless.csproj",
+                "-c",
+                "Release",
+                "-v:q",
+                "-p:BuildProjectReferences=false",
+                "-p:EnableSourceControlManagerQueries=false",
+            ],
+            candidate,
+        )
+        artifact = candidate / "src/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll"
+        checked = inspect(artifact)
+        game_hash = _sha_file(candidate / "lib/sts2.dll")
+        stub = candidate / "src/Sts2Headless/bin/Release/net9.0/GodotSharp.dll"
+        if game_hash != first["runtime_sts2_sha256"]:
+            raise ValueError("Frozen game assembly changed")
+        if _sha_file(stub) != first["godot_stub_sha256"]:
+            raise ValueError("Pinned Godot support library changed")
+        builds.append(
+            {
+                "candidate": str(candidate.relative_to(root)),
+                "artifact_sha256": checked["sha256"],
+                "artifact_mvid": checked["mvid"],
+                "godot_stub_sha256": _sha_file(stub),
+                "runtime_sts2_sha256": game_hash,
+            }
+        )
+    if {k: v for k, v in builds[0].items() if k != "candidate"} != {
+        k: v for k, v in builds[1].items() if k != "candidate"
+    }:
+        raise ValueError("Independent game builds disagree")
+    if builds[0]["artifact_sha256"] == first["artifact_sha256"]:
+        raise ValueError("The patch did not change the game build")
+    parent_build(root)  # host v61 is still byte for byte what its report recorded
+    return write(
+        out / "report.json",
+        {
+            "schema_version": REPORT_SCHEMA,
+            "status": STATUS,
+            "parent_report_id": parent["report_id"],
+            "parent_candidate": first["candidate"],
+            "builds": builds,
+            "candidate_inventory": _inventory(root / builds[0]["candidate"]),
+            "changed_production_source_files": [CHANGED_FILE],
+            "sources": {
+                PATCH: _sha_file(source / PATCH),
+                PROJECT: _sha_file(root / PROJECT),
+                "src/spireshift/entity_game_build.py": _sha_file(Path(__file__).resolve()),
+            },
+            "evidence": {
+                str(path.relative_to(root)): _sha_file(path)
+                for path in sorted(out.glob("step-*.log"))
+            },
+            "new_games": 0,
+            "optimizer_updates": 0,
+        },
+    )
+
+
+def declaration(root: Path, path: str) -> dict[str, Any]:
+    """Read a game-build declaration and check its patch bytes."""
+    doc: dict[str, Any] = json.loads((root / path).read_text())
+    if (
+        doc.get("schema_version") != SCHEMA
+        or set(doc) != {"schema_version", "label", "purpose", "replaces", "build", "evidence"}
+        or set(doc["replaces"]) != {"report", "report_id", "candidate", *PINS}
+        or set(doc["build"]) != {"report", "report_id", "patch", "patch_sha256"}
+    ):
+        raise ValueError("Unexpected game build declaration")
+    if _sha_file(root / doc["build"]["patch"]) != doc["build"]["patch_sha256"]:
+        raise ValueError("The declared game patch bytes changed")
+    return doc
+
+
+def built(root: Path, doc: dict[str, Any]) -> dict[str, Any]:
+    """The declared build's report, checked against the declaration and the files on disk."""
+    new, old = doc["build"], doc["replaces"]
+    if not new["report_id"]:
+        raise ValueError("The declared game build has not been built and pinned yet")
+    report = identified(root / new["report"])
+    first = report["builds"][0]
+    if (
+        report["report_id"] != new["report_id"]
+        or report["schema_version"] != REPORT_SCHEMA
+        or report["status"] != STATUS
+        or report["parent_report_id"] != old["report_id"]
+        or report["changed_production_source_files"] != [CHANGED_FILE]
+        or report["sources"].get(new["patch"]) != new["patch_sha256"]
+        or len(report["builds"]) != 2
+        or {k: v for k, v in first.items() if k != "candidate"}
+        != {k: v for k, v in report["builds"][1].items() if k != "candidate"}
+    ):
+        raise ValueError("The game build report does not match its declaration")
+    if _inventory(_private_path(root, first["candidate"])) != report["candidate_inventory"]:
+        raise ValueError("The declared game build changed on disk")
+    return report
+
+
+def apply(root: Path, ctx: dict[str, Any], path: str | None) -> dict[str, Any]:
+    """The context with its game build pins replaced as declared (unchanged when None)."""
+    if path is None:
+        return ctx
+    doc = declaration(root, path)
+    old, native = doc["replaces"], ctx["native"]
+    if Path(native["candidate"]).resolve() != (root / old["candidate"]).resolve() or any(
+        native["build"][key] != old[key] for key in PINS
+    ):
+        raise ValueError("The frozen game build is not the one this declaration replaces")
+    report = built(root, doc)
+    first = report["builds"][0]
+    frozen_dlls = ("runtime_sts2_sha256", "godot_stub_sha256")
+    if any(native["build"][key] != first[key] for key in frozen_dlls):
+        raise ValueError("Frozen game or Godot support DLL differs")
+    swapped = {
+        **native,
+        "candidate": _private_path(root, first["candidate"]),
+        "candidate_before": report["candidate_inventory"],
+        "build": {**native["build"], **{key: first[key] for key in PINS}},
+    }
+    return {**ctx, "native": swapped}
+
+
+def identity(root: Path, path: str | None) -> dict[str, Any] | None:
+    """What a progress record keeps about the game build a run plays with."""
+    if path is None:
+        return None
+    doc = declaration(root, path)
+    return {"declaration": path, "label": doc["label"], **doc["build"]}
+
+
+if __name__ == "__main__":
+    import sys
+
+    here = Path.cwd()
+    # This script's own checkout (src/spireshift/ -> repository root) holds the patch.
+    checkout = Path(__file__).resolve().parents[2]
+    result = build(here, here / (sys.argv[1] if len(sys.argv) > 1 else WORKSPACE), checkout)
+    print(json.dumps({k: result[k] for k in ("status", "report_id", "builds")}, indent=1))
