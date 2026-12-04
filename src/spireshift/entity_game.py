@@ -388,9 +388,11 @@ def start_key(start: dict[str, Any]) -> str:
 
 
 def serialize(step: Step) -> dict[str, Any]:
-    # Guarded menus stay as compressed public inputs; the learner re-encodes them exactly.
+    # Guarded menus stay as compressed public inputs, shipped with the encodings the
+    # player scored; the learner re-encodes a fixed sample and requires identical arrays.
     return {
         "factors": [(blob, action) for blob, action in step.factors],
+        "encoded": step.encoded,
         "log_probability": step.log_probability,
         "value": step.value,
         "facts": step.facts,
