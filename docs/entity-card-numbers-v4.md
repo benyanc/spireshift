@@ -89,9 +89,14 @@ repair main-v7 also takes (docs/entity-card-reward-handoff-v61.md), in two place
    This is the Iron Wave / Headbutt gap. It is rare: 35 of 60,725 decisions in 338
    saved main-v6 games, every pack card new (none upgraded or enchanted).
 2. **Draw, discard and exhaust piles.** `VisiblePile` computed each card's numbers
-   and never wrote them out. v62 writes `stats` with the numbers the card shows now,
-   read like hand cards (current powers included). Projection v4 already keeps
-   `stats` on pile cards when the game sends it.
+   and never wrote them out. v62 writes `stats` with the numbers the card shows in
+   its pile, read the same way as hand cards. Projection v4 already keeps `stats` on
+   pile cards when the game sends it. The live check found that the game applies the
+   player's Weak and Frail only to cards in hand. A pile card shows its printed
+   number (Strike 6, Defend 5), and the hand copy shows the reduced number (Strike 4,
+   Defend 3). The pile numbers always equal the pile card's own description, which
+   is what the game shows in its pile view. So pile numbers mean "the card's number
+   before this turn's debuffs", and the hand gives the current one.
 
 `src/spireshift/entity_game_build.py` builds v62 the way v60 and v61 were built:
 two copies of v61 with the patch, compiled with the pinned compiler, which must agree
@@ -158,8 +163,14 @@ the full output of both checks and the first line of any game error. Never start
 `train main-v7` from these steps.
 
 Expected under main-v7: run deck about 90% with numbers, piles about 90%, pack cards
-numbered when a pack screen comes up, pile numbers equal to a hand card of the same
-kind (`pile_numbers_against_hand`), and every practice fight past its start check.
+numbered when a pack screen comes up, and every practice fight past its start check.
+
+Result (2026-12-04, ema-r0160): deck 94%, draw 95%, discard 99%, exhaust 36% (mostly
+Ascender's Bane), pick-a-pack 12 of 12; 8 of 8 practice fights past the start check;
+hand-off verdict as expected. `pile_numbers_against_hand` was 63% (3,369 of 5,360).
+`scripts/compare-entity-pile-hand-numbers-v1.py` showed that every disagreement
+was a pile card at its printed number against a hand copy reduced by Weak or Frail.
+Each pile card's numbers matched its own description.
 
 ## The helper add-on, re-pinned (found by the first live check)
 
