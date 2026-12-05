@@ -73,6 +73,10 @@ GAME_BUILD_V63 = "configs/entity-learning/sts2-cli-event-facts-game-build-v63.js
 ADAPTER_V2 = "configs/entity-learning/headless-adapter-repinned-v2.json"
 
 
+# A plateau window no run reaches: the learning rate is held (changed only by hand).
+NEVER = 10**9
+
+
 def worlds(prefix: str, first: int, count: int, digits: int) -> list[str]:
     return [f"{prefix}{i:0{digits}d}" for i in range(first, first + count)]
 
@@ -301,6 +305,31 @@ PLANS["control-v9b"] = {
         "event_option": 1,
     },
 }
+# main-v10 (docs/entity-learning-v10.md): main-v9 with the value scale undone (it made
+# the value term pull about 11x harder than the policy on the shared layers, against 3%
+# in main-v8), each branch decision capped at 16 ordinary ones, and the learning rate
+# held: no automatic halving, which judged sampled training floors. Starts again from
+# main-v8's round 60 (its best test), not from main-v9's weights.
+PLANS["main-v10"] = {
+    **PLANS["main-v9"],
+    "area": "artifacts/entity-learning/main-v10",
+    "train_prefix": "SP1RESH1FTA8EM",
+    "continue_from": {
+        "area": "artifacts/entity-learning/main-v8",
+        "round": 60,
+        "inherit_schedule": True,
+    },
+    "plateau_rounds": NEVER,
+    "ppo": {**PLANS["main-v9"]["ppo"], "value_scale": 1.0, "branch_weight_cap": 16.0},
+}
+# Short live check of main-v10 (about 2 minutes), like control-v9b: new area and worlds.
+PLANS["control-v10"] = {
+    **PLANS["control-v9b"],
+    "area": "artifacts/entity-learning/control-v10",
+    "train_prefix": "SP1RESH1FTA8EN",
+    "continue_from": {"area": "artifacts/entity-learning/main-v8", "round": 60},
+    "ppo": PLANS["main-v10"]["ppo"],
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -447,8 +476,37 @@ def test_banner(development: dict[str, Any]) -> str:
         f"=== TEST round {d['round']}{finished} ({d.get('games')} fixed games): "
         f"mean floor {d.get('mean_floor')} | Act 1 clears {d.get('act1_clears')} | "
         f"Act 2 clears {d.get('act2_clears')} | wins {d.get('wins')} | "
-        f"failed {d.get('failed')} ==="
+        f"failed {d.get('failed')}{last_three(d)} ==="
     )
+
+
+def last_three(development: dict[str, Any]) -> str:
+    recent = development.get("last_3_tests")
+    if not recent or recent.get("mean_floor") is None:
+        return ""
+    first, last = recent["rounds"][0], recent["rounds"][-1]
+    return f" | last 3 tests (rounds {first}-{last}) {recent['mean_floor']}"
+
+
+def recent_tests(developments: list[dict[str, Any]], count: int = 3) -> dict[str, Any] | None:
+    """Mean floor of the last ``count`` tests, averaged per fixed game (failed games out).
+
+    One 128-game test resolves about 2 floors (95%); the average of three about 1.3.
+    """
+    recent = developments[-count:]
+    if len(recent) < count:
+        return None
+    floors: dict[str, list[int]] = {}
+    for d in recent:
+        for g in d.get("games_detail", []):
+            if g.get("maximum_floor") is not None:
+                floors.setdefault(g["seed"], []).append(g["maximum_floor"])
+    complete = [statistics.fmean(v) for v in floors.values() if len(v) == count]
+    return {
+        "rounds": [d["round"] for d in recent],
+        "games": len(complete),
+        "mean_floor": round(statistics.fmean(complete), 3) if complete else None,
+    }
 
 
 def mean_of(values: list[float]) -> float | None:
@@ -1028,6 +1086,9 @@ class Trainer:
                     development["round"] = r
                     development["finished_at"] = round(time.time(), 1)
                     development["memory_detail"] = watch.report()
+                    development["last_3_tests"] = recent_tests(
+                        [*progress["development"], development]
+                    )
                     progress["development"].append(development)
                     self.prune_ema(progress)
                     atomic_json(progress_path, progress)

@@ -297,7 +297,7 @@ def test_main_v8_is_main_v7_with_the_adapter_fixes() -> None:
     assert all(
         "adapter" not in p
         for n, p in PLANS.items()
-        if n not in ("main-v8", "main-v9", "control-v9", "control-v9b")
+        if n not in ("main-v8", "main-v9", "control-v9", "control-v9b", "main-v10", "control-v10")
     )
     prefixes = [p["train_prefix"] for p in PLANS.values()]
     assert len(prefixes) == len(set(prefixes))
