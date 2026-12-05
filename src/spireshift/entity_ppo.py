@@ -468,7 +468,7 @@ def branch_credit(
     branch games. Only a single-menu answer drawn as a pair is credited; a pair missing
     a side (a failed game) is skipped.
     """
-    sides: dict[str, dict[int, tuple[Prepared, float, tuple[int, ...], float]]] = {}
+    sides: dict[str, dict[int, tuple[Prepared, float, tuple[int, ...], float, dict[str, Any]]]] = {}
     unweighted = 0
     for steps, episode, next_facts, index in branches:
         weight = episode["branch"].get("weight")
@@ -484,15 +484,18 @@ def branch_credit(
             result,
             answer,
             float(weight),
+            episode,
         )
     out: list[Prepared] = []
+    by_menu: dict[str, dict[str, Any]] = {}
+    detail: list[dict[str, Any]] = []
     same = unpaired = mismatched = 0
     gaps: list[float] = []
     for pair in sides.values():
         if sorted(pair) != [0, 1]:
             unpaired += 1
             continue
-        (a, ra, xa, wa), (b, rb, xb, wb) = pair[0], pair[1]
+        (a, ra, xa, wa, ea), (b, rb, xb, wb, eb) = pair[0], pair[1]
         if xa == xb or not math.isclose(wa, wb, rel_tol=1e-9):
             same += xa == xb  # neither happens when both sides drew as a pair
             mismatched += xa != xb
@@ -500,6 +503,19 @@ def branch_credit(
         # Unbiased credit for two answers drawn without replacement (``pair_weight``).
         a.advantage, b.advantage = wa * (ra - rb), wa * (rb - ra)
         gaps.append(abs(ra - rb))
+        menu = ea["branch"].get("menu")
+        row = by_menu.setdefault(str(menu), {"compared": 0, "gaps": []})
+        row["compared"] += 1
+        row["gaps"].append(abs(ra - rb))
+        better, worse = (ea, eb) if ra >= rb else (eb, ea)
+        detail.append(
+            {
+                "menu": menu,
+                "better": answer_label(better),
+                "worse": answer_label(worse),
+                "gap": round(abs(ra - rb), 4),
+            }
+        )
         for step in (a, b):
             step.branch = step.big_picture = True
             step.target = step.behavior_value
@@ -515,8 +531,26 @@ def branch_credit(
             not_paired_draws=unweighted,
             weight_mismatch=mismatched,
             mean_result_gap=round(statistics.fmean(gaps), 5) if gaps else None,
+            by_menu={
+                k: {
+                    "compared": v["compared"],
+                    "mean_result_gap": round(statistics.fmean(v["gaps"]), 5),
+                }
+                for k, v in sorted(by_menu.items())
+            },
+            compared_pairs=detail,
         )
     return out
+
+
+def answer_label(episode: dict[str, Any]) -> str | None:
+    """The label of the answer a branch game gave at its branch menu (reports only)."""
+    blob, action = episode["steps"][0]["factors"][0]
+    candidates = unpack(blob)["candidates"]
+    if not 0 <= int(action) < len(candidates):
+        return None
+    label = candidates[int(action)].get("label")
+    return None if label is None else str(label)
 
 
 def value_check(steps: Sequence[Prepared]) -> dict[str, Any]:
