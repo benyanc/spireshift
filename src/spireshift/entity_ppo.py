@@ -455,19 +455,26 @@ def branch_credit(
     settings: Settings,
     report: dict[str, Any] | None = None,
 ) -> list[Prepared]:
-    """One step per branch decision, credited by its pair (leave-one-out over two samples).
+    """One step per branch decision, credited by its pair.
 
-    Both games of a pair start from the same recorded game at the same menu; each drew
-    its own answer there from its own stream, then both played on with shared draws to
-    the end of the next boss fight (status "horizon", which bootstraps from the judge,
-    like a capped game), a death or a victory. A side's result is the sum of its
-    declared rewards plus that bootstrap; its advantage is its result minus the other
-    side's. Nothing else is learned from branch games. A pair whose two answers were the
-    same carries no comparison and is skipped; a pair missing a side (a failed game) is
-    skipped too.
+    Both games of a pair start from the same recorded game at the same menu. Their two
+    answers there were drawn from the policy without replacement (so they differ), then
+    both played on with shared draws to the end of the next boss fight (status
+    "horizon", which bootstraps from the judge, like a capped game), a death or a
+    victory. A side's result is the sum of its declared rewards plus that bootstrap.
+    Answer a's advantage is ``w * (R_a - R_b)`` and b's the negative, with the pair's
+    recorded weight ``w`` (``entity_policy.pair_weight``): an unbiased policy-gradient
+    estimate for two answers drawn without replacement. Nothing else is learned from
+    branch games. Only a single-menu answer drawn as a pair is credited; a pair missing
+    a side (a failed game) is skipped.
     """
-    sides: dict[str, dict[int, tuple[Prepared, float, tuple[int, ...]]]] = {}
+    sides: dict[str, dict[int, tuple[Prepared, float, tuple[int, ...], float]]] = {}
+    unweighted = 0
     for steps, episode, next_facts, index in branches:
+        weight = episode["branch"].get("weight")
+        if not weight or len(episode["steps"][0]["factors"]) != 1:
+            unweighted += 1  # only single-menu answers drawn as a pair are credited
+            continue
         rewards = episode_rewards(episode, next_facts, settings.hp_reward)
         last = bootstrap.get(index, 0.0) if episode["status"] in BOOTSTRAPPED else 0.0
         result = settings.value_scale * math.fsum(rewards) + last
@@ -476,19 +483,22 @@ def branch_credit(
             steps[0],
             result,
             answer,
+            float(weight),
         )
     out: list[Prepared] = []
-    same = unpaired = 0
+    same = unpaired = mismatched = 0
     gaps: list[float] = []
     for pair in sides.values():
         if sorted(pair) != [0, 1]:
             unpaired += 1
             continue
-        (a, ra, xa), (b, rb, xb) = pair[0], pair[1]
-        if xa == xb:
-            same += 1
+        (a, ra, xa, wa), (b, rb, xb, wb) = pair[0], pair[1]
+        if xa == xb or not math.isclose(wa, wb, rel_tol=1e-9):
+            same += xa == xb  # neither happens when both sides drew as a pair
+            mismatched += xa != xb
             continue
-        a.advantage, b.advantage = ra - rb, rb - ra
+        # Unbiased credit for two answers drawn without replacement (``pair_weight``).
+        a.advantage, b.advantage = wa * (ra - rb), wa * (rb - ra)
         gaps.append(abs(ra - rb))
         for step in (a, b):
             step.branch = step.big_picture = True
@@ -502,6 +512,8 @@ def branch_credit(
             compared=len(gaps),
             same_answer=same,
             missing_side=unpaired,
+            not_paired_draws=unweighted,
+            weight_mismatch=mismatched,
             mean_result_gap=round(statistics.fmean(gaps), 5) if gaps else None,
         )
     return out

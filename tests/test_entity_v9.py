@@ -15,7 +15,12 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from spireshift.entity_game import BranchAnswer, Switch, recorded_source  # noqa: E402
+from spireshift.entity_game import (  # noqa: E402
+    BranchAnswer,
+    Switch,
+    branch_answer,
+    recorded_source,
+)
 from spireshift.entity_model import model_identity, new_model  # noqa: E402
 from spireshift.entity_policy import (  # noqa: E402
     Chooser,
@@ -24,7 +29,9 @@ from spireshift.entity_policy import (  # noqa: E402
     Player,
     ReplayChooser,
     effective_digest,
+    pair_weight,
     replay_core,
+    sample,
 )
 from spireshift.entity_ppo import (  # noqa: E402
     Prepared,
@@ -156,19 +163,72 @@ def test_own_practice_starts_at_the_fight_and_the_player_owns_every_later_choice
         drive(switch, script())
 
 
-def test_branches_draw_their_own_first_answer_then_share_draws() -> None:
+def branch_job(pair: str, side: int) -> dict[str, Any]:
+    return {
+        "stream": f"{pair}-x{side}",
+        "pair_streams": [f"{pair}-x0", f"{pair}-x1"],
+        "common_stream": f"{pair}-common",
+        "branch": {"pair": pair, "side": side},
+    }
+
+
+def test_branches_draw_two_different_first_answers_then_share_draws() -> None:
     player = Player(new_model(SMALL, 23))
-    answers: list[BranchAnswer] = []
-    for side in range(2):
-        branch = BranchAnswer(Core(player, f"x{side}", new_guard("v3")), "common")
-        drive(branch, script()[:3])
-        chooser = branch.core.chooser
-        assert isinstance(chooser, Chooser) and chooser.seed == "common"
-        assert chooser.draws == 2  # two later answers, both from the shared stream
-        answers.append(branch)
-    # Same model, same menus after the first answer: the shared draws agree.
-    keys = [[s.factors[0][1] for s in a.steps[1:]] for a in answers]
-    assert keys[0] == keys[1]
+    for pair in ("a", "b", "c", "d"):
+        answers: list[BranchAnswer] = []
+        for side in range(2):
+            branch = branch_answer(player, branch_job(pair, side), new_guard("v3"))
+            drive(branch, script()[:3])
+            chooser = branch.core.chooser
+            assert isinstance(chooser, Chooser) and chooser.seed == f"{pair}-common"
+            assert chooser.draws == 2  # two later answers, both from the shared stream
+            assert branch.weight is not None and 0 < branch.weight <= 0.5
+            answers.append(branch)
+        first = [a.steps[0].factors[0][1] for a in answers]
+        assert first[0] != first[1]  # drawn without replacement
+        # Side 0's answer is exactly what an independent draw from its stream gives.
+        alone = BranchAnswer(Core(player, f"{pair}-x0", new_guard("v3")), "other")
+        drive(alone, script()[:1])
+        assert alone.steps[0].factors[0][1] == first[0]
+        # Same model, same menus after the first answer: the shared draws agree.
+        later = [[s.factors[0][1] for s in a.steps[1:]] for a in answers]
+        assert later[0] == later[1]
+
+
+def test_pair_credit_is_an_unbiased_policy_gradient() -> None:
+    probabilities = [0.7, 0.2, 0.08, 0.02]
+    logs = [math.log(p) for p in probabilities]
+    results = [1.0, -2.0, 3.5, 0.25]
+    n = len(logs)
+    # The true gradient of sum_a pi(a) R(a) with respect to the logits.
+    mean = math.fsum(p * r for p, r in zip(probabilities, results, strict=True))
+    truth = [probabilities[j] * (results[j] - mean) for j in range(n)]
+    # The expected pair update over every ordered draw without replacement.
+    expected = [0.0] * n
+    for a in range(n):
+        for b in range(n):
+            if a == b:
+                continue
+            chance = probabilities[a] * probabilities[b] / (1 - probabilities[a])
+            w = pair_weight(logs, a, b)
+            for side, other in ((a, b), (b, a)):
+                advantage = w * (results[side] - results[other])
+                for j in range(n):  # d log pi(side) / d logit j
+                    expected[j] += chance * advantage * ((j == side) - probabilities[j])
+    for got, want in zip(expected, truth, strict=True):
+        assert math.isclose(got, want, abs_tol=1e-12)
+    # The sampler draws two different answers with the declared probabilities.
+    rng = random.Random(5)
+    counts = [[0] * n for _ in range(n)]
+    trials = 40_000
+    for _ in range(trials):
+        first = sample(logs, rng.random())
+        second = sample(logs, rng.random(), excluded=first)
+        counts[first][second] += 1
+    for a in range(n):
+        for b in range(n):
+            chance = 0.0 if a == b else probabilities[a] * probabilities[b] / (1 - probabilities[a])
+            assert abs(counts[a][b] / trials - chance) < 0.01
 
 
 def test_sources_follow_the_declared_counts_with_shortfalls_recorded(tmp_path: Path) -> None:
@@ -200,11 +260,11 @@ def test_sources_follow_the_declared_counts_with_shortfalls_recorded(tmp_path: P
 
 
 def branch_episode(player: Player, side: int, pair: str, status: str) -> dict[str, Any]:
-    branch = BranchAnswer(Core(player, f"{pair}-x{side}", new_guard("v3")), f"{pair}-common")
+    branch = branch_answer(player, branch_job(pair, side), new_guard("v3"))
     drive(branch, script()[4:8])
     episode = episode_from(branch, status, kind="branch")
     episode["steps"] = episode["steps"][:1] + [{"facts": s["facts"]} for s in episode["steps"][1:]]
-    return {**episode, "branch": {"pair": pair, "side": side}}
+    return {**episode, "branch": {"pair": pair, "side": side, "weight": branch.weight}}
 
 
 def test_branch_credit_compares_the_two_sides_and_nothing_else() -> None:
@@ -216,8 +276,8 @@ def test_branch_credit_compares_the_two_sides_and_nothing_else() -> None:
     settings = Settings(credit="two_level", branch_share=0.1)
     steps = prepare(episodes, lambda items: [0.25] * len(items), settings, report=report)
     assert report["pairs"] == pair + 1 and report["missing_side"] == 1
-    assert report["compared"] + report["same_answer"] == pair
-    assert len(steps) == 2 * report["compared"]
+    assert report["compared"] == pair and report["same_answer"] == 0
+    assert len(steps) == 2 * pair
     for x, y in zip(steps[::2], steps[1::2], strict=True):
         assert x.branch and y.branch and x.big_picture
         assert x.advantage == -y.advantage
@@ -234,8 +294,15 @@ def test_branch_credit_compares_the_two_sides_and_nothing_else() -> None:
         {0: 0.25, 1: 0.25},
         settings,
     )
-    if prepared:
-        assert math.isclose(prepared[0].advantage, result - other, abs_tol=1e-12)
+    a, b = prepared
+    weight = side["branch"]["weight"]
+    assert weight == episodes[1]["branch"]["weight"]  # both sides computed the same pair
+    assert math.isclose(a.advantage, weight * (result - other), abs_tol=1e-12)
+    assert b.advantage == -a.advantage
+    # A draw that was not made as a pair (no weight recorded) carries no credit.
+    plain = {**side, "branch": {"pair": "p0", "side": 0}}
+    none = branch_credit([([Prepared([], 0.0, 0.0)], plain, facts, 0)], {0: 0.25}, settings)
+    assert none == []
 
 
 def test_value_scale_multiplies_credit_and_the_head_conversion_keeps_predictions() -> None:
@@ -302,8 +369,7 @@ def test_fit_gives_branch_decisions_their_declared_share() -> None:
     settings = Settings(credit="two_level", branch_share=0.1, minibatch_steps=8)
     steps = prepare(runs + pairs, value_function(model, torch.device("cpu")), settings)
     paired = [s for s in steps if s.branch]
-    if not paired:
-        pytest.skip("every pair drew the same answer for this seed")
+    assert len(paired) == 12
     ema = new_model(SMALL, 28)
     ema.load_state_dict(model.state_dict())
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
@@ -349,16 +415,14 @@ def own_game(job: dict[str, Any], module: Any, model_id: str) -> dict[str, Any]:
         assert switch.player is not None
         return {**episode_from(switch.player, "fight_won"), **common, "decisions": 2}
     assert job["kind"] == "branch"
-    switch = Switch(
-        recorded_source(player, job),
-        start,
-        lambda g: BranchAnswer(Core(player, job["stream"], g), job["common_stream"]),
-    )
+    switch = Switch(recorded_source(player, job), start, lambda g: branch_answer(player, job, g))
     drive(switch, replayed)
-    assert switch.player is not None
-    episode = episode_from(switch.player, "horizon", kind="branch")
+    branched = switch.player
+    assert isinstance(branched, BranchAnswer) and branched.weight is not None
+    episode = episode_from(branched, "horizon", kind="branch")
     episode["steps"] = episode["steps"][:1] + [{"facts": s["facts"]} for s in episode["steps"][1:]]
-    return {**episode, **common, "branch": job["branch"], "decisions": 3}
+    branch = {**job["branch"], "weight": branched.weight}
+    return {**episode, **common, "branch": branch, "decisions": 3}
 
 
 def test_rounds_add_own_practice_and_branches_on_top_of_full_runs(
@@ -399,6 +463,7 @@ def test_rounds_add_own_practice_and_branches_on_top_of_full_runs(
             "act2": {"fights": 2, "failed": 0, "won": 2},
         }
         assert r["branches"]["games"]["games"] == 6 and r["branches"]["pairs"] == 3
+        assert r["branches"]["compared"] == 3 and r["branches"]["same_answer"] == 0
         assert set(r["seconds_by_kind"]) == {"run", "own_fight", "branch"}
         assert r["runs"]["deck"]["card_reward_skip_rate"] == 0.5
         assert "big_picture" in r["fit"]["value_check"]

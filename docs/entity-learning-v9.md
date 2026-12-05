@@ -73,18 +73,27 @@ offered, opened, done and cancelled.
 turn off).
 
 After each round, the trainer picks 32 menus outside fights from that round's own runs:
-10 card rewards, 6 campfires, 6 shop screens, 4 events, 4 map choices and 2 card
-selections, each with at least two answers. For each one, the next round plays two
-games that replay the same recorded game to that menu. Each game draws its own
-answer there from its own random stream, then both play on with one shared stream,
-to the end of the next boss fight (or a death or a win). The end value is the judge's
-value of the state after that boss.
+12 card rewards, 6 campfires, 6 shop screens, 4 events and 4 map choices, each with
+at least two answers. For each one, the next round plays two games that replay the
+same recorded game to that menu. There the pair's two answers are drawn from the
+policy without replacement, so they always differ (`PairChooser`): side 0's is the
+ordinary draw from its stream, side 1's a draw with side 0's answer removed. Both
+then play on with one shared stream, to the end of the next boss fight (or a death or
+a win). The end value is the judge's value of the state after that boss.
 
-Each side's result is the sum of its rewards plus that end value. The branch
-decision's advantage is its result minus the other side's (an unbiased comparison of
-two samples from the same state). If both sides picked the same answer, the pair says
-nothing and is skipped. Only the branch decision is learned from a branch game: none
-of its later moves are, and it has no value target.
+Each side's result is the sum of its rewards plus that end value. Answer a's
+advantage is `w * (R_a - R_b)` and b's is the negative, with
+`w = 1 / (1/(1 - p_a) + 1/(1 - p_b))` from the two answers' policy probabilities. This
+is the unordered-set policy-gradient estimator with its built-in baseline (Kool, van
+Hoof and Welling, ICLR 2020) for a set of two: an unbiased policy-gradient estimate.
+A test checks this exactly over every possible pair. Only the branch decision is
+learned from a branch game: none of its later moves are, and it has no value target.
+Only single-menu answers are branch points (multi-part card selections are left out).
+
+**Found by the first live check:** control-v9 first let each side draw independently.
+All 4 pairs drew the same answer (the policy is very sure at most of these menus), so
+nothing was compared. control-v9b, with pairs drawn without replacement, compared
+6 of 6.
 
 Branch decisions are normalized as their own group and get `branch_share` = 10% of
 the round's big-picture policy loss. With about 38,000 ordinary big-picture steps and
@@ -132,7 +141,7 @@ compared seed by seed with main-v8 (excluding failed games). The first checks ar
 
 - `own_fights` Act 2 boss win rate should rise over the rounds.
 - `fit.value_check` explained variance should stay positive and rise.
-- `branches.compared` should be most of the 32 pairs.
+- `branches.compared` should be all 32 pairs (fewer only if a branch game fails).
 - Deck stats should start to move: starter cards at the first boss, upgrades, skip
   and removal rates.
 

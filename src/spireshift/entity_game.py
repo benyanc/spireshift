@@ -37,6 +37,7 @@ from spireshift.entity_policy import (
     Chooser,
     Core,
     EntityAnswer,
+    PairChooser,
     Player,
     ReplayChooser,
     Step,
@@ -140,19 +141,23 @@ def load_source(path: str) -> Any:
 
 
 class BranchAnswer(EntityAnswer):
-    """The entity player at a branch point: its first decision draws from the branch's
-    own stream (so two branches sample independently from the same policy); every later
-    draw comes from a stream both branches share (common random numbers)."""
+    """The entity player at a branch point. Its first decision is one of the pair's two
+    answers, drawn from the policy without replacement (``PairChooser``; a plain chooser
+    draws independently); every later draw comes from a stream both branches share
+    (common random numbers). ``weight`` keeps the pair's credit weight."""
 
     def __init__(self, core: Core, common: str) -> None:
         super().__init__(core)
         self.common: str | None = common
+        self.weight: float | None = None
 
     def acknowledge(self, receipt: dict[str, Any]) -> None:
         super().acknowledge(receipt)
         if self.common is not None and self.steps:
             chooser = self.core.chooser
             assert isinstance(chooser, Chooser)
+            if isinstance(chooser, PairChooser):
+                self.weight = chooser.weight
             chooser.seed, chooser.draws = self.common, 0
             self.common = None
 
@@ -222,6 +227,16 @@ class Switch:
         self.active.acknowledge(receipt)
 
 
+def branch_answer(player: Player, job: dict[str, Any], guard: CycleGuard) -> BranchAnswer:
+    """The player at a branch point: its side of the pair's two different answers."""
+    first, second = job["pair_streams"]
+    core = Core(player, job["stream"], guard)
+    core.chooser = PairChooser(
+        player, job["stream"], guard, pair=(first, second), side=job["branch"]["side"]
+    )
+    return BranchAnswer(core, job["common_stream"])
+
+
 def episode(job: dict[str, Any]) -> dict[str, Any]:
     """Play one declared episode in this worker; failures are returned, never retried."""
     from spireshift.entity_frozen_view import frozen_frame
@@ -257,7 +272,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
 
             def brancher(guard: CycleGuard | None) -> EntityAnswer:
                 assert guard is not None
-                return BranchAnswer(Core(player, stream, guard), job["common_stream"])
+                return branch_answer(player, job, guard)
 
             policy = Switch(recorded_source(player, job), job["start"], brancher)
         elif kind == "run":
@@ -428,7 +443,11 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "fights": fights,
             "rest_sites": rest_sites,
             "choices": choices,
-            **({"branch": job["branch"]} if "branch" in job else {}),
+            **(
+                {"branch": {**job["branch"], "weight": getattr(answer, "weight", None)}}
+                if "branch" in job
+                else {}
+            ),
             "decisions": len(steps),
             "steps": recorded_steps(steps, job.get("record", True)),
             "final_public": None if final_public is None else pack(final_public),

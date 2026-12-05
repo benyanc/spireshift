@@ -287,6 +287,20 @@ PLANS["control-v9"] = {
     "branch_points": {"card_reward_selection": 2, "rest_site": 1, "shop_inventory": 1},
     "plateau_rounds": 1000,
 }
+# control-v9's live check found every branch pair drawing the same answer (the policy is
+# peaked at most menus), so no pair compared anything. Pairs now draw two different
+# answers (PairChooser). Same short check on new worlds, with a few more pairs.
+PLANS["control-v9b"] = {
+    **PLANS["control-v9"],
+    "area": "artifacts/entity-learning/control-v9b",
+    "train_prefix": "SP1RESH1FTA8ER",
+    "branch_points": {
+        "card_reward_selection": 3,
+        "rest_site": 1,
+        "shop_inventory": 1,
+        "event_option": 1,
+    },
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1137,6 +1151,7 @@ class Trainer:
                         "start": s,
                         "stream": f"{start_key(s)}|entity-{pair}-x{side}",
                         "common_stream": f"{start_key(s)}|entity-{pair}-common",
+                        "pair_streams": [f"{start_key(s)}|entity-{pair}-x{x}" for x in (0, 1)],
                         "branch": {
                             "pair": pair,
                             "side": side,

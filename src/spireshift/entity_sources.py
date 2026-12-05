@@ -36,12 +36,11 @@ FIGHT_TYPES = ("boss", "elite")
 # toward deck choices. Reward claims and chests are left out: almost always one sensible
 # answer. A kind that offers too few menus in a round is recorded, never refilled.
 BRANCH_KINDS = {
-    "card_reward_selection": 10,
+    "card_reward_selection": 12,
     "rest_site": 6,
     "shop_inventory": 6,
     "event_option": 4,
     "map_navigation": 4,
-    "card_selection": 2,
 }
 
 
