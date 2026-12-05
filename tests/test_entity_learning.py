@@ -1005,8 +1005,10 @@ def test_printed_lines_lead_with_floor_and_clears() -> None:
     entry: dict[str, Any] = {"round": 7, "runs": runs, "round_interval_seconds": 900.0}
     entry |= {"fit": {}, "failed": [{"tag": "x"}], "memory_detail": {"samples": 3}}
     line = round_line(entry)
-    assert list(line)[:9] == [
+    assert list(line)[:11] == [
         "round",
+        "finished",
+        "next_round_about",
         "mean_floor",
         "act1_clears",
         "act2_clears",
@@ -1019,7 +1021,7 @@ def test_printed_lines_lead_with_floor_and_clears() -> None:
     assert line["mean_floor"] == 21.5 and line["minutes"] == 15.0
     assert "memory_detail" not in line and line["failed"] == 1
     test = test_line({**runs, "round": 10, "games_detail": [1, 2], "model_id": "m"})
-    assert list(test)[:2] == ["test_round", "mean_floor"]
+    assert list(test)[:3] == ["test_round", "finished", "mean_floor"]
     assert "games_detail" not in test["development"]
     banner = test_banner({**runs, "round": 10})
     assert banner.startswith("=== TEST round 10 (384 fixed games): mean floor 21.5 |")

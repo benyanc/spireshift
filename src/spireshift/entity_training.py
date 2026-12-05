@@ -302,6 +302,11 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+def clock(at: float | None = None) -> str:
+    """Local wall-clock time as printed on the console (the Mac's own time zone)."""
+    return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(at))
+
+
 def atomic_json(path: Path, value: Any) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(value, indent=1) + "\n")
@@ -391,9 +396,16 @@ def headline(summary: dict[str, Any]) -> dict[str, Any]:
 def round_line(entry: dict[str, Any]) -> dict[str, Any]:
     """A round as printed: the floors and clears first, in the same place every round."""
     interval = entry.get("round_interval_seconds")
-    rest = {k: v for k, v in entry.items() if k not in {"round", "failed", "memory_detail"}}
+    hidden = {"round", "finished_at", "failed", "memory_detail"}
+    rest = {k: v for k, v in entry.items() if k not in hidden}
+    finished = entry.get("finished_at")
     return {
         "round": entry["round"],
+        "finished": None if finished is None else clock(finished),
+        # The next round usually takes about as long as this one did.
+        "next_round_about": None
+        if finished is None or interval is None
+        else clock(finished + interval),
         **headline(entry["runs"]),
         "minutes": None if interval is None else round(interval / 60, 1),
         **rest,
@@ -402,16 +414,23 @@ def round_line(entry: dict[str, Any]) -> dict[str, Any]:
 
 def test_line(development: dict[str, Any]) -> dict[str, Any]:
     """A development test as printed: the same headline first, without the per-game list."""
-    hidden = {"round", "games_detail", "memory_detail"}
+    hidden = {"round", "games_detail", "memory_detail", "finished_at"}
     rest = {k: v for k, v in development.items() if k not in hidden}
-    return {"test_round": development["round"], **headline(development), "development": rest}
+    finished = development.get("finished_at")
+    return {
+        "test_round": development["round"],
+        "finished": None if finished is None else clock(finished),
+        **headline(development),
+        "development": rest,
+    }
 
 
 def test_banner(development: dict[str, Any]) -> str:
     """A plain-text line that makes a development test easy to spot among the rounds."""
     d = development
+    finished = "" if d.get("finished_at") is None else f" [{clock(d['finished_at'])}]"
     return (
-        f"=== TEST round {d['round']} ({d.get('games')} fixed games): "
+        f"=== TEST round {d['round']}{finished} ({d.get('games')} fixed games): "
         f"mean floor {d.get('mean_floor')} | Act 1 clears {d.get('act1_clears')} | "
         f"Act 2 clears {d.get('act2_clears')} | wins {d.get('wins')} | "
         f"failed {d.get('failed')} ==="
@@ -961,6 +980,7 @@ class Trainer:
                         )
                     ),
                     "round_seconds": round(time.monotonic() - began, 1),
+                    "finished_at": round(time.time(), 1),
                     "round_interval_seconds": None
                     if last_end is None
                     else round(time.monotonic() - last_end, 1),
@@ -992,6 +1012,7 @@ class Trainer:
                     watch.phase = "development_panel"
                     development = self.panel(pool, path, self.plan["development_worlds"], "dev")
                     development["round"] = r
+                    development["finished_at"] = round(time.time(), 1)
                     development["memory_detail"] = watch.report()
                     progress["development"].append(development)
                     self.prune_ema(progress)

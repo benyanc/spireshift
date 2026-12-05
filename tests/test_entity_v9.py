@@ -437,3 +437,21 @@ def test_main_v9_is_main_v8_with_the_three_switches() -> None:
     prefixes = [p["train_prefix"] for p in PLANS.values()]
     assert len(prefixes) == len(set(prefixes))
     Settings(**v9["ppo"])  # every switch is a declared setting
+
+
+def test_round_and_test_lines_show_when_they_finished() -> None:
+    import time
+
+    from spireshift.entity_training import clock, round_line, test_banner, test_line
+
+    at = time.mktime((2026, 12, 4, 21, 3, 0, 0, 0, -1))
+    entry = {"round": 61, "runs": {"mean_floor": 23.4}, "finished_at": at}
+    line = round_line({**entry, "round_interval_seconds": 1500.0})
+    assert list(line)[:3] == ["round", "finished", "next_round_about"]
+    assert line["finished"] == clock(at) and line["finished"].startswith("2026-12-04 21:03")
+    assert line["next_round_about"].startswith("2026-12-04 21:28")
+    assert "finished_at" not in line
+    assert round_line({"round": 1, "runs": {}})["finished"] is None  # older records
+    development = {"round": 60, "games": 128, "finished_at": at}
+    assert test_line(development)["finished"] == clock(at)
+    assert "[2026-12-04 21:03" in test_banner(development)
