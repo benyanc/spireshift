@@ -33,7 +33,18 @@ import torch
 from spireshift.core.manifest import manifest_identifier
 from spireshift.entity_encoder import pack_encoded
 from spireshift.entity_model import EntityPolicy, ModelConfig
-from spireshift.entity_policy import Core, EntityAnswer, Player, Step, pack
+from spireshift.entity_policy import (
+    Chooser,
+    Core,
+    EntityAnswer,
+    PairChooser,
+    Player,
+    ReplayChooser,
+    Step,
+    effective_digest,
+    pack,
+    replay_core,
+)
 from spireshift.native_cycle_guard_v2 import CycleGuard, using_cycle_guard
 from spireshift.native_cycle_guard_v3 import new_guard
 from spireshift.native_win4_plan import AnswerPolicy
@@ -41,6 +52,10 @@ from spireshift.native_win4_plan import AnswerPolicy
 SCHEMA = "entity-native-episode-v1"
 RUN_WALL_SECONDS = 3600
 FIGHT_WALL_SECONDS = 300
+# A practice fight from the player's own game first replays that game's recorded
+# answers up to the fight (up to a few thousand menus for an Act 3 boss).
+OWN_FIGHT_WALL_SECONDS = 900
+PRACTICE = frozenset({"fight", "own_fight"})
 # At most this many games start at once across all worker processes. Starting many
 # at the same moment on a memory-tight Mac stalls them past the game's own 15 s
 # start deadline; the gate only orders startups and never changes a game.
@@ -125,6 +140,35 @@ def load_source(path: str) -> Any:
     return sources[path]
 
 
+class BranchAnswer(EntityAnswer):
+    """The entity player at a branch point. Its first decision is one of the pair's two
+    answers, drawn from the policy without replacement (``PairChooser``; a plain chooser
+    draws independently); every later draw comes from a stream both branches share
+    (common random numbers). ``weight`` keeps the pair's credit weight."""
+
+    def __init__(self, core: Core, common: str) -> None:
+        super().__init__(core)
+        self.common: str | None = common
+        self.weight: float | None = None
+
+    def acknowledge(self, receipt: dict[str, Any]) -> None:
+        super().acknowledge(receipt)
+        if self.common is not None and self.steps:
+            chooser = self.core.chooser
+            assert isinstance(chooser, Chooser)
+            if isinstance(chooser, PairChooser):
+                self.weight = chooser.weight
+            chooser.seed, chooser.draws = self.common, 0
+            self.common = None
+
+
+def recorded_source(player: Player, job: dict[str, Any]) -> AnswerPolicy:
+    """Replays the player's own recorded game (see ReplayChooser) up to the start."""
+    guard = new_guard(job.get("cycle_guard", "v2"))
+    recorded = [(str(d), int(a)) for d, a in job["start"]["recorded"]]
+    return AnswerPolicy(replay_core(player, guard, recorded))  # type: ignore[arg-type]
+
+
 class Switch:
     """Frozen source replay up to the start row, then the entity player."""
 
@@ -157,9 +201,20 @@ class Switch:
             if self.rows == self.start["index"]:
                 if self.source.planning or self.source.core.pending is not None:
                     raise ValueError("A fight start cannot fall inside an unfinished answer")
-                if manifest_identifier(replayed["public_input"]) != self.start["public_input_id"]:
-                    raise ValueError("The replayed prefix differs from the source game")
                 navigation = self.source.core.chooser.navigation
+                if "effective_digest" in self.start:
+                    # A start from the player's own recorded game: the guarded menu at the
+                    # start must be the recorded one, after every recorded answer replayed.
+                    chooser = self.source.core.chooser
+                    if not isinstance(chooser, ReplayChooser) or chooser.position != len(
+                        chooser.recorded
+                    ):
+                        raise ValueError("The recorded prefix was not replayed exactly")
+                    effective = copy.deepcopy(navigation).view(replayed["public_input"])[0]
+                    if effective_digest(pack(effective)) != self.start["effective_digest"]:
+                        raise ValueError("The replayed prefix differs from the recorded game")
+                elif manifest_identifier(replayed["public_input"]) != self.start["public_input_id"]:
+                    raise ValueError("The replayed prefix differs from the source game")
                 guard = copy.deepcopy(navigation) if isinstance(navigation, CycleGuard) else None
                 self.player = self.entity_factory(guard)
             else:
@@ -170,6 +225,16 @@ class Switch:
 
     def acknowledge(self, receipt: dict[str, Any]) -> None:
         self.active.acknowledge(receipt)
+
+
+def branch_answer(player: Player, job: dict[str, Any], guard: CycleGuard) -> BranchAnswer:
+    """The player at a branch point: its side of the pair's two different answers."""
+    first, second = job["pair_streams"]
+    core = Core(player, job["stream"], guard)
+    core.chooser = PairChooser(
+        player, job["stream"], guard, pair=(first, second), side=job["branch"]["side"]
+    )
+    return BranchAnswer(core, job["common_stream"])
 
 
 def episode(job: dict[str, Any]) -> dict[str, Any]:
@@ -201,6 +266,15 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             source = HEAD_POLICY(ctx, game, "own_policy", load_source(job["source_path"]))
             view = frozen_frame if WORKER.get("newer_inputs") else None
             policy = Switch(AnswerPolicy(source.core), job["start"], entity, view)
+        elif kind == "own_fight":
+            policy = Switch(recorded_source(player, job), job["start"], entity)
+        elif kind == "branch":
+
+            def brancher(guard: CycleGuard | None) -> EntityAnswer:
+                assert guard is not None
+                return branch_answer(player, job, guard)
+
+            policy = Switch(recorded_source(player, job), job["start"], brancher)
         elif kind == "run":
             policy = Switch(None, None, entity)
         else:
@@ -216,12 +290,15 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 [ctx["node"], str(root / "scripts/engine-shared-input-v16.mjs")],
                 target / "converter.log",
             )
-        wall = FIGHT_WALL_SECONDS if kind == "fight" else RUN_WALL_SECONDS
+        wall = {"fight": FIGHT_WALL_SECONDS, "own_fight": OWN_FIGHT_WALL_SECONDS}.get(
+            kind, RUN_WALL_SECONDS
+        )
         boundary = time.monotonic() + wall
         result: dict[str, Any] = {"status": None, "won": False}
         fights: list[dict[str, Any]] = []
         rest_sites: dict[str, int] = {}
-        after_smith = False
+        choices: dict[str, int] = {}
+        after_smith = after_removal = False
         inside, here, fight = False, None, None
         final_public: dict[str, Any] | None = None
         try:
@@ -235,6 +312,12 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 timing["project"] += time.monotonic() - t
                 public = frame["public_input"]
                 owned = policy.player is not None
+                if kind == "own_fight" and not owned:
+                    # The practiced fight's first menu is the one the player takes over, so
+                    # it is recorded as the fight (the "fight" kind records the next fight
+                    # it meets after taking over; kept unchanged for the earlier runs).
+                    assert policy.start is not None
+                    owned = policy.rows == policy.start["index"]
                 if frame["terminal"]:
                     victory = (frame.get("ending") or {}).get("victory")
                     if type(victory) is not bool:
@@ -267,9 +350,15 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     if not now and inside:
                         player_now = public["context"]["persistent"]["player"]
                         fight.update(won=True, hp_end=player_now["hp"], max_hp=player_now["max_hp"])
-                        if kind == "fight":
+                        if kind in PRACTICE:
                             final_public = public
                             result.update(status="fight_won", won=True)
+                            inside = now
+                            break
+                        if kind == "branch" and fight["type"] == "boss":
+                            # A branch is followed to the end of its next boss fight.
+                            final_public = public
+                            result.update(status="horizon")
                             inside = now
                             break
                 inside = now
@@ -296,6 +385,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                         after_smith = chosen == "Smith"
                     elif after_smith:
                         after_smith = count_upgrade(rest_sites, public, choice["action_index"])
+                    if not now:
+                        after_removal = count_choice(
+                            choices, public, choice["action_index"], after_removal
+                        )
                     if tracer is not None:
                         tracer.add(public, choice, now)
                 binding = frame["actions"][choice["action_index"]]
@@ -349,8 +442,14 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             **result,
             "fights": fights,
             "rest_sites": rest_sites,
+            "choices": choices,
+            **(
+                {"branch": {**job["branch"], "weight": getattr(answer, "weight", None)}}
+                if "branch" in job
+                else {}
+            ),
             "decisions": len(steps),
-            "steps": [serialize(s) for s in steps] if job.get("record", True) else [],
+            "steps": recorded_steps(steps, job.get("record", True)),
             "final_public": None if final_public is None else pack(final_public),
             "maximum_floor": max([s.facts["floor"] for s in steps], default=None),
             "completed_acts": completed_acts(fights),
@@ -549,6 +648,42 @@ def startup_slot(folder: Path) -> Iterator[None]:
         time.sleep(0.05)
 
 
+REMOVAL = "Choose a card to remove"
+
+
+def count_choice(
+    tally: dict[str, int], public: dict[str, Any], index: int, after_removal: bool
+) -> bool:
+    """Count card-reward skips and shop card removals the player chose (reports only).
+
+    Returns True while a removal the player opened is still waiting for its card.
+    """
+    kind = public["context"]["interaction"]["kind"]
+    labels = [str(c.get("label") or "") for c in public["candidates"]]
+    chosen = labels[index] if 0 <= index < len(labels) else ""
+
+    def add(key: str) -> None:
+        tally[key] = tally.get(key, 0) + 1
+
+    if after_removal:
+        verb = str(public["candidates"][index].get("verb"))
+        if verb == "confirm":
+            add("removal_done")
+        elif verb == "cancel":
+            add("removal_cancelled")
+        return verb == "select"
+    if kind == "card_reward_selection":
+        add("card_reward_offered")
+        if chosen == "Skip":
+            add("card_reward_skipped")
+    elif kind == "shop_inventory" and any(x.startswith(REMOVAL) for x in labels):
+        add("removal_menus")
+        if chosen.startswith(REMOVAL):
+            add("removal_opened")
+            return True
+    return False
+
+
 def start_key(start: dict[str, Any]) -> str:
     return f"{start['seed']}#{start['index']}"
 
@@ -563,6 +698,14 @@ def serialize(step: Step) -> dict[str, Any]:
         "value": step.value,
         "facts": step.facts,
     }
+
+
+def recorded_steps(steps: list[Step], record: bool | str) -> list[dict[str, Any]]:
+    """Every step whole; none (a test panel); or, for a branch, its first decision
+    whole and only the public facts of the rest (the learner needs nothing more)."""
+    if record == "branch":
+        return [serialize(s) for s in steps[:1]] + [{"facts": s.facts} for s in steps[1:]]
+    return [serialize(s) for s in steps] if record else []
 
 
 def completed_acts(fights: list[dict[str, Any]]) -> int:

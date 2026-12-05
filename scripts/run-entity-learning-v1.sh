@@ -10,6 +10,7 @@
 #   scripts/run-entity-learning-v1.sh train main-v6 --processes 10   # main-v5 + overlapped rounds
 #   scripts/run-entity-learning-v1.sh train main-v7 --processes 8    # main-v6 + card numbers (projection v4, host v61, game build v62)
 #   scripts/run-entity-learning-v1.sh train main-v8 --processes 8    # main-v7 + adapter fixes (encoder v2, projection v5, game build v63, add-on v2)
+#   scripts/run-entity-learning-v1.sh train main-v9 --processes 8    # main-v8 + own-run practice, value units x10, paired branches
 #   scripts/run-entity-learning-v1.sh trace main-v5 --checkpoint PATH --games 16 --processes 8   # greedy menu trace
 #   scripts/run-entity-learning-v1.sh screens main-v7 --checkpoint PATH --games 2 --fights 4   # keep every screen, count card numbers, play practice fights
 #   scripts/run-entity-learning-v1.sh handoff main-v7 --checkpoint PATH --games 4   # card-reward hand-off check (host v61)

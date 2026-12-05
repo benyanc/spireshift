@@ -36,7 +36,7 @@ import statistics
 import time
 from collections import Counter
 from concurrent.futures import Future, ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +51,13 @@ from spireshift.entity_host import identity as host_identity
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
 from spireshift.entity_ppo import Settings, fit, prepare, reward_id, value_function
 from spireshift.entity_projection import identity as projection_identity
+from spireshift.entity_sources import (
+    BRANCH_KINDS,
+    load_sources,
+    save_sources,
+    select_sources,
+    summarize_own,
+)
 from spireshift.memory_watch import MemoryWatch, learner_holdings, release_free_memory
 
 SCHEMA = "entity-learning-v1"
@@ -233,6 +240,67 @@ PLANS["main-v8"] = {
     "game_build": GAME_BUILD_V63,
     "adapter": ADAPTER_V2,
 }
+# main-v8 with three changes, each a switch in this plan (docs/entity-learning-v9.md):
+# 1. Own practice ("own_fight_starts"/"own_fight_attempts"): elite and boss fights from
+#    this run's own games of the round before, by act, replayed exactly from the recorded
+#    answers, replace the old player's Act 1 starts ("fight_starts": {} turns those off).
+# 2. Value units ("value_scale"): rewards are learned on a 10x scale so the value term
+#    pulls on the shared layers about as hard as the policy term; every round reports how
+#    well values fit (explained variance per level) and the card-skip/removal rates.
+# 3. Paired branches ("branch_points", "branch_share"): two games from the same recorded
+#    menu outside fights each draw their own answer, then play on with shared draws to the
+#    end of the next boss fight; each answer is credited by its result minus the other's.
+# Full runs stay at the inherited count; practice and branches are added on top. It
+# continues from a copy of main-v8's player where main-v8 was stopped, with its schedule.
+PLANS["main-v9"] = {
+    **PLANS["main-v8"],
+    "area": "artifacts/entity-learning/main-v9",
+    "train_prefix": "SP1RESH1FTA8EK",
+    "continue_from": {
+        "area": "artifacts/entity-learning/main-v8",
+        "round": "latest",
+        "inherit_schedule": True,
+    },
+    "fight_starts": {},
+    "own_fight_starts": {
+        "boss": {"1": 8, "2": 8, "3": 4},
+        "elite": {"1": 6, "2": 8, "3": 4},
+    },
+    "own_fight_attempts": {"boss": 2, "elite": 1},
+    "branch_points": dict(BRANCH_KINDS),
+    "ppo": {**PLANS["main-v8"]["ppo"], "value_scale": 10.0, "branch_share": 0.1},
+}
+# Short live check of main-v9's three changes together (about 5 minutes): main-v8's
+# latest weights, two tiny rounds of 8 runs, so round 2 plays own practice fights and
+# paired branches chosen from round 1. Its own area and worlds; nothing is promoted.
+PLANS["control-v9"] = {
+    **PLANS["main-v9"],
+    "area": "artifacts/entity-learning/control-v9",
+    "train_prefix": "SP1RESH1FTA8EQ",
+    "continue_from": {"area": "artifacts/entity-learning/main-v8", "round": "latest"},
+    "rounds": 2,
+    "runs_per_round": 8,
+    "max_runs_per_round": 8,
+    "development_every": 1000,
+    "own_fight_starts": {"boss": {"1": 2, "2": 1}, "elite": {"1": 1, "2": 1}},
+    "own_fight_attempts": {"boss": 1, "elite": 1},
+    "branch_points": {"card_reward_selection": 2, "rest_site": 1, "shop_inventory": 1},
+    "plateau_rounds": 1000,
+}
+# control-v9's live check found every branch pair drawing the same answer (the policy is
+# peaked at most menus), so no pair compared anything. Pairs now draw two different
+# answers (PairChooser). Same short check on new worlds, with a few more pairs.
+PLANS["control-v9b"] = {
+    **PLANS["control-v9"],
+    "area": "artifacts/entity-learning/control-v9b",
+    "train_prefix": "SP1RESH1FTA8ER",
+    "branch_points": {
+        "card_reward_selection": 3,
+        "rest_site": 1,
+        "shop_inventory": 1,
+        "event_option": 1,
+    },
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -246,6 +314,11 @@ PLANS["main-v3"] = {
 
 def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def clock(at: float | None = None) -> str:
+    """Local wall-clock time as printed on the console (the Mac's own time zone)."""
+    return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(at))
 
 
 def atomic_json(path: Path, value: Any) -> None:
@@ -337,9 +410,16 @@ def headline(summary: dict[str, Any]) -> dict[str, Any]:
 def round_line(entry: dict[str, Any]) -> dict[str, Any]:
     """A round as printed: the floors and clears first, in the same place every round."""
     interval = entry.get("round_interval_seconds")
-    rest = {k: v for k, v in entry.items() if k not in {"round", "failed", "memory_detail"}}
+    hidden = {"round", "finished_at", "failed", "memory_detail"}
+    rest = {k: v for k, v in entry.items() if k not in hidden}
+    finished = entry.get("finished_at")
     return {
         "round": entry["round"],
+        "finished": None if finished is None else clock(finished),
+        # The next round usually takes about as long as this one did.
+        "next_round_about": None
+        if finished is None or interval is None
+        else clock(finished + interval),
         **headline(entry["runs"]),
         "minutes": None if interval is None else round(interval / 60, 1),
         **rest,
@@ -348,16 +428,23 @@ def round_line(entry: dict[str, Any]) -> dict[str, Any]:
 
 def test_line(development: dict[str, Any]) -> dict[str, Any]:
     """A development test as printed: the same headline first, without the per-game list."""
-    hidden = {"round", "games_detail", "memory_detail"}
+    hidden = {"round", "games_detail", "memory_detail", "finished_at"}
     rest = {k: v for k, v in development.items() if k not in hidden}
-    return {"test_round": development["round"], **headline(development), "development": rest}
+    finished = development.get("finished_at")
+    return {
+        "test_round": development["round"],
+        "finished": None if finished is None else clock(finished),
+        **headline(development),
+        "development": rest,
+    }
 
 
 def test_banner(development: dict[str, Any]) -> str:
     """A plain-text line that makes a development test easy to spot among the rounds."""
     d = development
+    finished = "" if d.get("finished_at") is None else f" [{clock(d['finished_at'])}]"
     return (
-        f"=== TEST round {d['round']} ({d.get('games')} fixed games): "
+        f"=== TEST round {d['round']}{finished} ({d.get('games')} fixed games): "
         f"mean floor {d.get('mean_floor')} | Act 1 clears {d.get('act1_clears')} | "
         f"Act 2 clears {d.get('act2_clears')} | wins {d.get('wins')} | "
         f"failed {d.get('failed')} ==="
@@ -391,6 +478,7 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "boss_deck_upgraded": mean_of([f["upgraded"] for f in arrivals]),
         "boss_deck_starter_cards": mean_of([f["basic"] for f in arrivals]),
         "boss_relics": mean_of([f["relics"] for f in arrivals]),
+        **choice_rates(runs),
         "campfire_by_hp": {
             band: {
                 what: sum(x.get(f"{band}:{what}", 0) for x in rest)
@@ -398,6 +486,72 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
             }
             for _, band in HP_BUCKETS
         },
+    }
+
+
+def choice_rates(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Card-reward skips and shop card removals the players chose (reports only)."""
+    tally: Counter[str] = Counter()
+    for r in runs:
+        tally.update(r.get("choices") or {})
+    offered, menus = tally["card_reward_offered"], tally["removal_menus"]
+    return {
+        "card_rewards_offered": offered,
+        "card_reward_skip_rate": round(tally["card_reward_skipped"] / offered, 3)
+        if offered
+        else None,
+        "removal_offered": menus,
+        "removal_opened": tally["removal_opened"],
+        "removal_done": tally["removal_done"],
+        "removal_cancelled": tally["removal_cancelled"],
+    }
+
+
+def branch_summary(results: list[dict[str, Any]], kinds: list[str]) -> dict[str, Any] | None:
+    """Branch games by menu kind and how each ended (reports only)."""
+    group = [r for r, k in zip(results, kinds, strict=True) if k == "branch"]
+    if not group:
+        return None
+    ends = Counter(r["status"] for r in group)
+    menus = Counter(r["branch"]["menu"] for r in group if "branch" in r)
+    return {"games": len(group), "ended": dict(ends), "menus": dict(menus)}
+
+
+def seconds_by_kind(results: list[dict[str, Any]], kinds: list[str]) -> dict[str, float]:
+    """Summed game seconds per job kind: how the round's compute was split."""
+    out: Counter[str] = Counter()
+    for r, k in zip(results, kinds, strict=True):
+        family = "own_fight" if k.startswith("own-") else k if k in {"run", "branch"} else "fight"
+        out[family] += r.get("seconds", 0.0)
+    return {k: round(v, 1) for k, v in sorted(out.items())}
+
+
+def convert_value_head(
+    model: EntityPolicy, optimizer: torch.optim.Optimizer | None, factor: float
+) -> None:
+    """Rescale the run-value output by ``factor`` so its predictions are unchanged in the
+    new value units (``Settings.value_scale``); Adam's moments for those weights follow
+    (first moment by factor, second by its square). Side predictions are untouched."""
+    last = model.values[-1]
+    assert isinstance(last, torch.nn.Linear)
+    with torch.no_grad():
+        for param in (last.weight, last.bias):
+            param[0].mul_(factor)
+            state = {} if optimizer is None else optimizer.state.get(param, {})
+            if "exp_avg" in state:
+                state["exp_avg"][0].mul_(factor)
+                state["exp_avg_sq"][0].mul_(factor * factor)
+
+
+def value_conversion(earlier: dict[str, Any], settings: Settings) -> dict[str, Any] | None:
+    """The value-output rescale a continued run applies once (None when units agree)."""
+    before = float(earlier.get("value_scale", 1.0))
+    if before == settings.value_scale:
+        return None
+    return {
+        "from_scale": before,
+        "to_scale": settings.value_scale,
+        "factor": settings.value_scale / before,
     }
 
 
@@ -488,6 +642,7 @@ class Launched:
     kinds: list[str]
     futures: list[Future[dict[str, Any]]]
     began: float
+    sources: dict[str, Any] | None = field(default_factory=dict)
 
     def results(self) -> list[dict[str, Any]]:
         return [f.result() for f in self.futures]
@@ -501,6 +656,8 @@ class Trainer:
         self.settings = Settings(**self.plan["ppo"])
         self.config = ModelConfig(**self.plan["model"])
         self.start_filter: dict[str, Any] | None = None
+        # main-v9: practice fights and branch points from this run's own recent games.
+        self.own_sources = bool(self.plan.get("own_fight_starts") or self.plan.get("branch_points"))
 
     def guards(self) -> tuple[Any, Any, Any]:
         from spireshift.engine_native import _running_games, _shared_snapshot
@@ -602,6 +759,9 @@ class Trainer:
                 self.root, self.plan.get("host"), self.plan.get("adapter")
             ):
                 raise ValueError("The helper add-on differs from this run's record")
+            if progress["settings"].get("value_scale", 1.0) != self.settings.value_scale:
+                raise ValueError("The value scale differs from this run's record")
+            converted = not state_path.exists()  # restarted from the earlier run's state
         else:
             model = new_model(self.config, seed=20261130)
             ema = new_model(self.config, seed=20261130)
@@ -624,6 +784,7 @@ class Trainer:
                     raise ValueError("The earlier run is not at the declared round")
                 model.load_state_dict(saved["model"])
                 ema.load_state_dict(saved["ema"])
+            converted = origin is not None
             schedule = {
                 "learning_rate": self.settings.learning_rate,
                 "runs_per_round": self.plan["runs_per_round"],
@@ -675,6 +836,9 @@ class Trainer:
                 "continued_from": None
                 if origin is None
                 else {**origin, "model_id": model_identity(model), "ema_id": model_identity(ema)},
+                "value_head_conversion": None
+                if origin is None
+                else value_conversion(earlier["settings"], self.settings),
                 "next_world": 1,
                 "interrupted_rounds": [],
                 "rounds": [],
@@ -691,6 +855,17 @@ class Trainer:
             optimizer.load_state_dict(saved["optimizer"])
         for group in optimizer.param_groups:
             group["lr"] = progress["schedule"]["learning_rate"]
+        conversion = progress.get("value_head_conversion")
+        if converted and conversion is not None:
+            # The earlier run's value output in this run's value units (recorded at start).
+            convert_value_head(model, optimizer, conversion["factor"])
+            convert_value_head(ema, None, conversion["factor"])
+            if (model_identity(model), model_identity(ema)) != (
+                conversion.get("model_id", model_identity(model)),
+                conversion.get("ema_id", model_identity(ema)),
+            ):
+                raise ValueError("The converted value output differs from this run's record")
+            conversion.update(model_id=model_identity(model), ema_id=model_identity(ema))
         for key in ("round_in_progress", "round_ahead"):
             if progress.get(key):
                 # An interrupted round's worlds stay used; its episodes never become experience.
@@ -716,6 +891,26 @@ class Trainer:
                 played = time.monotonic() - launched.began
                 watch.mark("results_received")
                 watch.phase = "preparing"
+                taken = None
+                if self.own_sources:
+                    # This round's own runs give the next round's practice fights and branch
+                    # points (chosen from public facts with a declared stream, never outcomes).
+                    own_runs = [
+                        x for x, k in zip(results, launched.kinds, strict=True) if k == "run"
+                    ]
+                    sources = select_sources(
+                        own_runs,
+                        self.plan,
+                        random.Random(f"entity-{self.name}-sources-{launched.label}"),
+                        r,
+                    )
+                    save_sources(self.out / "sources", sources)
+                    taken = {
+                        "own_fights": len(sources["own_fights"]),
+                        "branches": len(sources["branches"]),
+                        "shortfall": sources["shortfall"],
+                    }
+                    del own_runs, sources
                 if overlap and r < self.plan["rounds"]:
                     # The next round starts now with the weights from before this update:
                     # always exactly one update behind, however long either side takes.
@@ -743,19 +938,27 @@ class Trainer:
                 # prepared rather than being held through the update.
                 runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
                 fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
-                summaries = {
+                summaries: dict[str, Any] = {
                     "runs": run_summary(runs),
                     "fights": fight_summary([x for x, _ in fights], [k for _, k in fights]),
                     "timing": timing(results),
                 }
+                if self.own_sources:
+                    summaries.update(
+                        own_fights=summarize_own(results, kinds),
+                        branch_games=branch_summary(results, kinds),
+                        seconds_by_kind=seconds_by_kind(results, kinds),
+                    )
                 clean = [x for x in results if x["status"] != "failed"]
                 del runs, fights, results
                 t = time.monotonic()
+                pairing: dict[str, Any] = {}
                 steps = prepare(
                     clean,
                     value_function(model, device),
                     self.settings,
                     encoder_for(self.config.encoder),
+                    pairing,
                 )
                 episodes, prepared_steps = len(clean), len(steps)
                 del clean
@@ -791,6 +994,7 @@ class Trainer:
                         )
                     ),
                     "round_seconds": round(time.monotonic() - began, 1),
+                    "finished_at": round(time.time(), 1),
                     "round_interval_seconds": None
                     if last_end is None
                     else round(time.monotonic() - last_end, 1),
@@ -798,6 +1002,14 @@ class Trainer:
                     "failed": failed,
                     "device": str(device),
                 }
+                if self.own_sources:
+                    entry.update(
+                        own_fights=summaries["own_fights"],
+                        branches={**pairing, "games": summaries["branch_games"]},
+                        seconds_by_kind=summaries["seconds_by_kind"],
+                        sources_played=launched.sources,
+                        sources_taken=taken,
+                    )
                 self.update_schedule(progress, entry, optimizer)
                 progress["rounds"].append(entry)
                 progress.pop("round_in_progress", None)
@@ -814,6 +1026,7 @@ class Trainer:
                     watch.phase = "development_panel"
                     development = self.panel(pool, path, self.plan["development_worlds"], "dev")
                     development["round"] = r
+                    development["finished_at"] = round(time.time(), 1)
                     development["memory_detail"] = watch.report()
                     progress["development"].append(development)
                     self.prune_ema(progress)
@@ -891,11 +1104,73 @@ class Trainer:
                         }
                     )
                     kinds.append(kind)
+        played = self.own_jobs(jobs, kinds, r, label, play_path) if self.own_sources else None
         taken = [j["tag"] for j in jobs if (self.out / "probes" / j["tag"]).exists()]
         if taken:
             raise ValueError(f"Probe folders already exist, refusing to reuse: {taken[:3]}")
         futures = [pool.submit(episode, job) for job in jobs]
-        return Launched(r, label, play_id, first, count, kinds, futures, began)
+        return Launched(r, label, play_id, first, count, kinds, futures, began, played)
+
+    def own_jobs(
+        self, jobs: list[dict[str, Any]], kinds: list[str], r: int, label: str, play_path: Path
+    ) -> dict[str, Any] | None:
+        """Practice fights and paired branches from the newest earlier round's own runs.
+
+        Returns which saved sources were used (None before any round has saved some).
+        """
+        sources = load_sources(self.out / "sources", r)
+        if sources is None:
+            return None
+        common = {
+            "model_path": str(play_path),
+            "out": str(self.out),
+            "cycle_guard": self.plan.get("cycle_guard", "v2"),
+        }
+        attempts = self.plan.get("own_fight_attempts") or {}
+        for j, s in enumerate(sources["own_fights"]):
+            for a in range(attempts.get(s["type"], 1)):
+                jobs.append(
+                    {
+                        **common,
+                        "kind": "own_fight",
+                        "seed": s["seed"],
+                        "start": s,
+                        "stream": f"{start_key(s)}|entity-{label}-own-a{a:02d}",
+                        "tag": f"{label}-own-{s['type']}-{j:03d}-{a:02d}",
+                    }
+                )
+                kinds.append(f"own-{s['type']}:{s['act']}")
+        for j, s in enumerate(sources["branches"]):
+            pair = f"{label}-b{j:03d}"
+            for side in (0, 1):
+                jobs.append(
+                    {
+                        **common,
+                        "kind": "branch",
+                        "seed": s["seed"],
+                        "start": s,
+                        "stream": f"{start_key(s)}|entity-{pair}-x{side}",
+                        "common_stream": f"{start_key(s)}|entity-{pair}-common",
+                        "pair_streams": [f"{start_key(s)}|entity-{pair}-x{x}" for x in (0, 1)],
+                        "branch": {
+                            "pair": pair,
+                            "side": side,
+                            "start": start_key(s),
+                            "menu": s["kind"],
+                            "act": s["act"],
+                            "floor": s["floor"],
+                        },
+                        "tag": f"{pair}-x{side}",
+                        "record": "branch",
+                        "maximum_decisions": self.plan["run_maximum_decisions"],
+                    }
+                )
+                kinds.append("branch")
+        return {
+            "from_round": sources["from_round"],
+            "own_fights": len(sources["own_fights"]),
+            "branch_pairs": len(sources["branches"]),
+        }
 
     def panel(
         self, pool: ProcessPoolExecutor, path: Path, seeds: list[str], label: str

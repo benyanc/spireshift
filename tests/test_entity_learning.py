@@ -729,7 +729,6 @@ def test_interrupted_overlap_retires_both_rounds(tmp_path: Any, monkeypatch: Any
 def test_rounds_without_overlap_still_play_the_latest_weights(
     tmp_path: Any, monkeypatch: Any
 ) -> None:
-
     trainer = fake_trainer(tmp_path, monkeypatch, rounds=3, overlap=False)
     starts: list[str] = []
     from spireshift.entity_ppo import fit as real_fit
@@ -788,10 +787,10 @@ def test_trace_explains_menus_that_come_back_changed() -> None:
     assert changed_paths({"a": [1, 2]}, {"a": [1, 2, 3]}) == ["/a"]
 
 
-def test_only_main_v6_to_v8_declare_cycle_guard_v3() -> None:
+def test_only_main_v6_to_v9_declare_cycle_guard_v3() -> None:
     from spireshift.entity_training import PLANS
 
-    later = {"main-v6", "main-v7", "main-v8"}
+    later = {"main-v6", "main-v7", "main-v8", "main-v9", "control-v9", "control-v9b"}
     assert all(PLANS[n]["cycle_guard"] == "v3" for n in later)
     assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n not in later)
 
@@ -804,7 +803,11 @@ def test_main_v7_is_main_v6_with_projection_v4_host_v61_and_game_build_v62() -> 
     assert v7["host"] == HOST_V61
     assert v7["game_build"] == GAME_BUILD_V62
     for key in ("projection", "host", "game_build"):
-        assert all(key not in p for n, p in PLANS.items() if n not in ("main-v7", "main-v8"))
+        assert all(
+            key not in p
+            for n, p in PLANS.items()
+            if n not in ("main-v7", "main-v8", "main-v9", "control-v9", "control-v9b")
+        )
     assert v7["continue_from"] == {**v6["continue_from"], "area": v6["area"]}
     different = {k for k in set(v6) | set(v7) if v6.get(k) != v7.get(k)}
     assert different == {
@@ -1002,8 +1005,10 @@ def test_printed_lines_lead_with_floor_and_clears() -> None:
     entry: dict[str, Any] = {"round": 7, "runs": runs, "round_interval_seconds": 900.0}
     entry |= {"fit": {}, "failed": [{"tag": "x"}], "memory_detail": {"samples": 3}}
     line = round_line(entry)
-    assert list(line)[:9] == [
+    assert list(line)[:11] == [
         "round",
+        "finished",
+        "next_round_about",
         "mean_floor",
         "act1_clears",
         "act2_clears",
@@ -1016,7 +1021,7 @@ def test_printed_lines_lead_with_floor_and_clears() -> None:
     assert line["mean_floor"] == 21.5 and line["minutes"] == 15.0
     assert "memory_detail" not in line and line["failed"] == 1
     test = test_line({**runs, "round": 10, "games_detail": [1, 2], "model_id": "m"})
-    assert list(test)[:2] == ["test_round", "mean_floor"]
+    assert list(test)[:3] == ["test_round", "finished", "mean_floor"]
     assert "games_detail" not in test["development"]
     banner = test_banner({**runs, "round": 10})
     assert banner.startswith("=== TEST round 10 (384 fixed games): mean floor 21.5 |")

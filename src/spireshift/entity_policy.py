@@ -75,17 +75,8 @@ class Chooser:
         total = math.log(math.fsum(math.exp(v - top) for v in logits)) + top
         logs = [v - total for v in logits]
         key = f"{CONTRACT}|{self.seed}|{self.draws}"
-        draw = random.Random(int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big"))
         self.draws += 1
-        if self.model.greedy:
-            selected = max(range(len(logs)), key=lambda i: (logs[i], -i))
-        else:
-            u, cumulative, selected = draw.random(), 0.0, len(logs) - 1
-            for i, logp in enumerate(logs):
-                cumulative += math.exp(logp)
-                if u < cumulative:
-                    selected = i
-                    break
+        selected = self.select(logs, key)
         self.last = Scored(pack(effective), encoded, selected, logs[selected], values[0])
         action = indices[selected]
         self.navigation.advance(public, action)
@@ -105,6 +96,114 @@ class Chooser:
             "draw_key": key,
             "optimizer_updates": 0,
         }
+
+    def select(self, logs: list[float], key: str) -> int:
+        if self.model.greedy:
+            return max(range(len(logs)), key=lambda i: (logs[i], -i))
+        return sample(logs, uniform(key))
+
+
+def uniform(key: str) -> float:
+    """The declared draw for one stream position (a fixed function of its key)."""
+    return random.Random(int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")).random()
+
+
+def sample(logs: list[float], u: float, excluded: int | None = None) -> int:
+    """Inverse-CDF sample from a log-softmax; ``excluded`` removes one answer first."""
+    scale = 1.0 if excluded is None else 1.0 - math.exp(logs[excluded])
+    cumulative = 0.0
+    candidates = [i for i in range(len(logs)) if i != excluded]
+    for i in candidates:
+        cumulative += math.exp(logs[i]) / scale
+        if u < cumulative:
+            return i
+    return candidates[-1]
+
+
+def pair_weight(logs: list[float], a: int, b: int) -> float:
+    """Credit weight of two answers drawn from the policy without replacement.
+
+    The unordered-set policy-gradient estimator with its built-in baseline (Kool, van
+    Hoof and Welling, ICLR 2020) has, for a set of two, the closed form
+    ``w * (R_a - R_b)`` on answer a's log-probability (and the negative on b's), with
+    ``w = 1 / (1 / (1 - p_a) + 1 / (1 - p_b))``. It is an unbiased estimate of the
+    policy gradient, whatever the pair's draw order.
+    """
+    pa, pb = math.exp(logs[a]), math.exp(logs[b])
+    return 1.0 / (1.0 / max(1e-12, 1.0 - pa) + 1.0 / max(1e-12, 1.0 - pb))
+
+
+@dataclass
+class PairChooser(Chooser):
+    """A paired branch's chooser: the pair's two first answers are drawn from the policy
+    without replacement, so the two sides always differ. Side 0's answer is the
+    ordinary draw from its own stream; side 1's is a draw from its own stream with side
+    0's answer removed. Each side computes both draws (same menu, weights and keys, so
+    the same answers) and records the pair's credit weight (``pair_weight``). Later
+    draws are ordinary."""
+
+    pair: tuple[str, str] | None = None
+    side: int = 0
+    weight: float | None = None
+
+    def select(self, logs: list[float], key: str) -> int:
+        if self.pair is None or self.model.greedy or len(logs) < 2:
+            return super().select(logs, key)
+        if key != f"{CONTRACT}|{self.pair[self.side]}|0":
+            raise ValueError("A branch's first answer must be its stream's first draw")
+        first = sample(logs, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
+        second = sample(logs, uniform(f"{CONTRACT}|{self.pair[1]}|0"), excluded=first)
+        self.weight = pair_weight(logs, first, second)
+        self.pair = None
+        return (first, second)[self.side]
+
+
+def effective_digest(blob: bytes) -> str:
+    """Short identity of one recorded guarded menu (its packed public input)."""
+    return hashlib.sha256(zlib.decompress(blob)).hexdigest()[:24]
+
+
+@dataclass
+class ReplayChooser(Chooser):
+    """Replays a recorded game's own answers, factor by factor, with no model call.
+
+    Each recorded factor names its guarded menu by ``effective_digest`` and the
+    answer's index in it. The guard sees and advances on exactly the same menus and
+    answers as in the recorded game, so its memory at the end of the prefix is the
+    recorded game's. Any menu that differs from the record stops the replay.
+    """
+
+    recorded: tuple[tuple[str, int], ...] = ()
+    position: int = 0
+
+    def __call__(self, public: dict[str, Any]) -> dict[str, Any]:
+        effective, indices, forced = self.navigation.view(public)
+        if forced or not effective["candidates"]:
+            raise ValueError("A replayed menu must be an unforced, nonempty menu")
+        if self.position >= len(self.recorded):
+            raise ValueError("The replay ran past its recorded answers")
+        digest, selected = self.recorded[self.position]
+        if effective_digest(pack(effective)) != digest:
+            raise ValueError("The replayed prefix differs from the recorded game")
+        self.position += 1
+        action = indices[selected]
+        self.navigation.advance(public, action)
+        return {
+            "action_index": action,
+            "effective_action_index": selected,
+            "public_input_id": manifest_identifier(public),
+            "policy_contract": "entity_recorded_replay_v1",
+            "behavior": "recorded_replay",
+            "log_probability": 0.0,
+            "optimizer_updates": 0,
+        }
+
+
+def replay_core(model: Player, navigation: CycleGuard, recorded: list[tuple[str, int]]) -> Core:
+    """A core that answers from a recorded game's factors (see ReplayChooser)."""
+    core = Core(model, "recorded-replay", navigation)
+    core.chooser = ReplayChooser(model, "recorded-replay", navigation, recorded=tuple(recorded))
+    return core
 
 
 class Core:
