@@ -44,7 +44,7 @@ from typing import Any
 import torch
 
 from spireshift.entity_adapter import identity as adapter_identity
-from spireshift.entity_encoder import ENCODER_ID, ENCODER_V2, encoder_for
+from spireshift.entity_encoder import ENCODER_ID, ENCODER_V2, ENCODER_V3, encoder_for
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_game_build import identity as game_build_identity
 from spireshift.entity_host import handoff_verdict, played
@@ -386,6 +386,17 @@ PLANS["control-v11"] = {
 #    deck and relics at each boss, for every training game and test game.
 # 5. A fixed learning-rate schedule: cosine from 1.5e-4 to 3e-5 over 60 rounds, then
 #    held. It never reacts to results.
+# 6. Encoder v3 with the act map: outside fights the rooms still reachable from the
+#    player's position, in fights a one-item summary (floors to the boss; for elites,
+#    rest sites, shops, treasure and unknown rooms, reachable or not and the nearest),
+#    remembered from the map screen and following Winged Boots' remaining charges
+#    (entity_map). v3 also stops copying an action target's items (statuses, hand,
+#    relics) into the action, which could pass the 96-fact cap (entity_encoder_v2).
+# 7. Potion pairs, played to the end of the game: drink a potion now or do something
+#    else (8 a round, in fights), discard a potion or do something else (6 a round,
+#    outside fights); credited against the critic (entity_ppo.branch_credit).
+# 8. The Discard part of a big-picture menu's entropy keeps main-v11's weight 0.01.
+# 9. The first 4 training runs and 2 test games of each round keep their whole record.
 # Continues from main-v11's latest saved state; everything else is main-v11's.
 BRANCH_KINDS_V12 = {
     "card_reward_selection": 16,
@@ -403,16 +414,26 @@ PLANS["main-v12"] = {
     "train_prefix": "SP1RESH1FTA8EU",
     "continue_from": {"area": "artifacts/entity-learning/main-v11", "round": "latest"},
     "branch_points": dict(BRANCH_KINDS_V12),
+    "potion_pairs": {"drink": 8, "discard": 6},
     "branch_horizon": "run",
     "choice_log": True,
+    "kept_records": 4,
+    "kept_test_records": 2,
     "learning_rate_decay": {"to": 3e-5, "rounds": 60},
-    "ppo": {**PLANS["main-v11"]["ppo"], "entropy": 0.02, "run_lam": 0.998},
+    "model": {**PLANS["main-v11"]["model"], "encoder": ENCODER_V3},
+    "ppo": {
+        **PLANS["main-v11"]["ppo"],
+        "entropy": 0.02,
+        "run_lam": 0.998,
+        "discard_entropy": 0.01,
+    },
 }
 # Short live check of main-v12: main-v11's latest state, two tiny rounds of 8 runs, so
-# round 2 plays own practice and whole-game branches. Nothing is promoted.
+# round 2 plays own practice and whole-game branches. Nothing is promoted. Its area is
+# control-v12b: control-v12 holds the check of main-v12's first five switches.
 PLANS["control-v12"] = {
     **PLANS["control-v11"],
-    "area": "artifacts/entity-learning/control-v12",
+    "area": "artifacts/entity-learning/control-v12b",
     "train_prefix": "SP1RESH1FTA8EB",
     "continue_from": {"area": "artifacts/entity-learning/main-v11", "round": "latest"},
     "branch_points": {
@@ -423,9 +444,13 @@ PLANS["control-v12"] = {
         "relic_choice": 1,
         "reward_claim": 1,
     },
+    "potion_pairs": {"drink": 1, "discard": 1},
     "branch_horizon": "run",
     "choice_log": True,
+    "kept_records": 1,
+    "kept_test_records": PLANS["main-v12"]["kept_test_records"],
     "learning_rate_decay": PLANS["main-v12"]["learning_rate_decay"],
+    "model": PLANS["main-v12"]["model"],
     "ppo": PLANS["main-v12"]["ppo"],
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
@@ -1302,6 +1327,8 @@ class Trainer:
                     "maximum_decisions": self.plan["run_maximum_decisions"],
                     "cycle_guard": self.plan.get("cycle_guard", "v2"),
                     "choice_log": bool(self.plan.get("choice_log")),
+                    # main-v12: the first few runs of a round keep their whole record.
+                    "keep_record": i < self.plan.get("kept_records", 0),
                 }
             )
             kinds.append("run")
@@ -1374,9 +1401,10 @@ class Trainer:
                             "pair": pair,
                             "side": side,
                             "start": start_key(s),
-                            "menu": s["kind"],
+                            "menu": f"potion_{s['potion']}" if s.get("potion") else s["kind"],
                             "act": s["act"],
                             "floor": s["floor"],
+                            **({"potion": s["potion"]} if s.get("potion") else {}),
                         },
                         "tag": f"{pair}-x{side}",
                         "branch_horizon": self.plan.get("branch_horizon", "boss"),
@@ -1410,6 +1438,7 @@ class Trainer:
                 "maximum_decisions": self.plan["run_maximum_decisions"],
                 "cycle_guard": self.plan.get("cycle_guard", "v2"),
                 "choice_log": bool(self.plan.get("choice_log")),
+                "keep_record": i <= self.plan.get("kept_test_records", 0),
             }
             for i, seed in enumerate(seeds, 1)
         ]

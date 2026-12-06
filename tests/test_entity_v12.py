@@ -15,6 +15,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from spireshift.entity_game import boss_deck, log_choice  # noqa: E402
+from spireshift.entity_ppo import Settings  # noqa: E402
 from spireshift.entity_training import (  # noqa: E402
     BRANCH_KINDS_V12,
     PLANS,
@@ -27,7 +28,7 @@ from test_entity_learning import fake_trainer  # noqa: E402
 from test_entity_v9 import own_game  # noqa: E402
 
 
-def test_main_v12_is_main_v11_with_five_switches() -> None:
+def test_main_v12_is_main_v11_with_its_declared_switches() -> None:
     v11, v12 = PLANS["main-v11"], PLANS["main-v12"]
     different = {k for k in set(v11) | set(v12) if v11.get(k) != v12.get(k)}
     assert different == {
@@ -35,16 +36,25 @@ def test_main_v12_is_main_v11_with_five_switches() -> None:
         "train_prefix",
         "continue_from",
         "branch_points",
+        "potion_pairs",
         "branch_horizon",
         "choice_log",
+        "kept_records",
+        "kept_test_records",
         "learning_rate_decay",
+        "model",
         "ppo",
     }
     assert v12["continue_from"] == {"area": v11["area"], "round": "latest"}
+    assert v12["model"] == {**v11["model"], "encoder": "entity-public-items-v3"}
+    assert v12["potion_pairs"] == {"drink": 8, "discard": 6}
+    assert (v12["kept_records"], v12["kept_test_records"]) == (4, 2)
     assert {k: v for k, v in v12["ppo"].items() if v11["ppo"].get(k) != v} == {
         "entropy": 0.02,
         "run_lam": 0.998,
+        "discard_entropy": 0.01,
     }
+    assert Settings(**v11["ppo"]).entropy == 0.01  # Discard keeps main-v11's weight
     assert v12["ppo"]["fight_entropy"] == 0.003
     assert v12["branch_horizon"] == "run"
     assert v12["branch_points"] == BRANCH_KINDS_V12
@@ -55,6 +65,7 @@ def test_main_v12_is_main_v11_with_five_switches() -> None:
     assert control["continue_from"] == v12["continue_from"]
     assert control["learning_rate_decay"] == v12["learning_rate_decay"]
     assert control["branch_horizon"] == "run" and control["choice_log"]
+    assert control["model"] == v12["model"] and control["potion_pairs"]
     prefixes = [p["train_prefix"] for p in PLANS.values()]
     assert len(prefixes) == len(set(prefixes))
 

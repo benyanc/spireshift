@@ -368,6 +368,8 @@ def encode(public: dict[str, Any]) -> Encoded:
 
 
 ENCODER_V2 = "entity-public-items-v2"
+ENCODER_V3 = "entity-public-items-v3"  # main-v12: v2 without copied target statuses
+ENCODERS = (ENCODER_ID, ENCODER_V2, ENCODER_V3)
 
 
 def encoder_for(name: str) -> Callable[[dict[str, Any]], Encoded]:
@@ -378,4 +380,8 @@ def encoder_for(name: str) -> Callable[[dict[str, Any]], Encoded]:
         from spireshift.entity_encoder_v2 import encode as encode_v2
 
         return encode_v2
+    if name == ENCODER_V3:
+        from spireshift.entity_encoder_v2 import encode_v3
+
+        return encode_v3
     raise ValueError(f"Unknown entity encoder: {name}")

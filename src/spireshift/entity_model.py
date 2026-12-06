@@ -26,7 +26,7 @@ from numpy.typing import NDArray
 from torch import Tensor, nn
 
 from spireshift.core.manifest import manifest_identifier
-from spireshift.entity_encoder import ENCODER_ID, ENCODER_V2, SLOT_ROWS, TABLE_ROWS, Encoded
+from spireshift.entity_encoder import ENCODER_ID, ENCODERS, SLOT_ROWS, TABLE_ROWS, Encoded
 
 MODEL_SCHEMA = "entity-transformer-policy-v1"
 VALUE_HEADS = ("value", "fight_win", "fight_hp", "run_floor", "run_win")
@@ -46,7 +46,7 @@ class ModelConfig:
     def as_dict(self) -> dict[str, Any]:
         fields = asdict(self)
         encoder = fields.pop("encoder")
-        if encoder not in (ENCODER_ID, ENCODER_V2):
+        if encoder not in ENCODERS:
             raise ValueError(f"Unknown entity encoder: {encoder}")
         return {**fields, "encoder_id": encoder, "table_rows": TABLE_ROWS}
 

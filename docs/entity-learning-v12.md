@@ -10,7 +10,7 @@ later could not show its worth. TESTs were 28.76 (round 10) and 27.38 (round 20)
 training floors were flat at about 26 from round 16. main-v11 was stopped during round
 29 (its state is round 28).
 
-main-v12 continues from main-v11's latest saved state and changes five things, all in
+main-v12 continues from main-v11's latest saved state and changes nine things, all in
 `PLANS["main-v12"]`. Nothing chooses for the player: no card or choice rules.
 
 ## Changes
@@ -42,6 +42,41 @@ main-v12 continues from main-v11's latest saved state and changes five things, a
 5. **Fixed learning-rate schedule.** Cosine from 1.5e-4 (round 1) to 3e-5 (round 61),
    then held. It is set in advance and never reacts to training floors or tests.
 
+6. **The act map on every screen (encoder v3).** The game shows the map only on the
+   map screen. The player now remembers what that screen last showed and where its own
+   map choices took it (`entity_map.MapMemory`), and every other screen of the act gets
+   one more read: outside fights, `map_memory` (its position, floors to the boss and
+   every room it can still reach, each with its row, column, type and the reachable
+   rooms it leads to); in fights, one `map_summary` item (floors to the boss, and for
+   elites, rest sites, shops, treasure and unknown rooms whether one can still be
+   reached and the nearest distance). Reachability follows the map's paths, or, while
+   Winged Boots has charges left (its public counter), any later room. Only public
+   facts are used. Measured on saved games: about 17 extra items per screen outside
+   fights (at most 68; largest screen 307 of 384), one in fights, about 10% more
+   inference and 20% more learning time.
+   Encoder v3 also fixes an input-limit risk found while checking: each item keeps at
+   most 96 facts, and the largest real items had 91 (enemies with many statuses, and
+   actions whose target carried all its statuses). Extra facts would have been dropped
+   silently, starting with the action's history and target role. v3 keeps an action
+   target's own items (statuses, relics) on that target's own item, keeping only the
+   count on the action, and puts verb, label, history and subject first. The largest
+   real item is now 81 facts. main-v11's weights load unchanged.
+7. **Paired tries at potion choices.** Two new pair kinds per round: drink now versus
+   keep (8 pairs, at fight turns with a usable potion) and keep versus throw away
+   (6 pairs, at menus outside fights offering Discard). One side draws from the
+   player's own answers in the potion group, the other from the rest; both play to the
+   end of the game. Each side's credit is its group's probability times (its result
+   minus the critic's value of the menu), which is unbiased; potion pairs are scaled
+   on their own (no shift).
+8. **Normal exploration for Discard.** Outside fights the entropy bonus is 0.02 (item
+   2), which also pushed up Discard (the player threw away 55% of its potions, 93% with
+   a free slot). Discard answers now get the old 0.01 weight: the group's share of the
+   entropy is weighted 0.01, the rest of the menu keeps 0.02.
+9. **Full records for a few games.** Each round keeps the full game record of its
+   first 4 training games and first 2 test games, whatever the ending, under the
+   round's probe folder (records are otherwise deleted when a game ends normally).
+   Reports only; not an input or a training target.
+
 Everything else is main-v11's: 384 runs a round, 4,096-decision minibatches, separate
 critic, own practice fights, game build v64 and add-on v3, Trial-safe replay identity.
 
@@ -50,7 +85,10 @@ critic, own practice fights, game build v64 and add-on v3, Trial-safe replay ide
 Branch games were about 7% of main-v11's game time (about 790 of 11,700 game-seconds
 a round). Playing them to the end of the game at 56 pairs should take about 2,400
 game-seconds, about 13% more game time a round: rounds of about 22 to 25 minutes
-instead of about 22. The choice log adds a few hundred kilobytes a round.
+instead of about 22. The 14 potion pairs add about 600 more game-seconds, and the
+map reads about 10% to inference and 20% to learning, so rounds of about 25 to 28
+minutes. The choice log adds a few hundred kilobytes a round; the kept records a few
+megabytes.
 
 ## Judging
 
@@ -64,8 +102,9 @@ TESTs use the greedy average weights.
 
 `control-v12` (two rounds of 8 runs, round 2 plays own practice and whole-game
 branches) must show: branch games ending as died or victory (not horizon), compared
-pairs for the new menu kinds, the choice-log files, per-level entropy, and the
-round-2 learning rate on the cosine.
+pairs for the new menu kinds and both potion kinds, the choice-log files, per-level
+entropy, the round-2 learning rate on the cosine, map reads in the kept records and the
+kept record folders.
 
 ## Start
 

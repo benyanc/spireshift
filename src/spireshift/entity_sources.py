@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from spireshift.entity_policy import effective_digest, unpack
+from spireshift.entity_policy import effective_digest, potion_answers, unpack
 
 SOURCES_SCHEMA = "entity-own-sources-v1"
 FIGHT_TYPES = ("boss", "elite")
@@ -73,6 +73,37 @@ def branch_points(episode: dict[str, Any], kinds: Sequence[str]) -> list[int]:
         for t, step in enumerate(episode["steps"])
         if not step["facts"].get("in_fight") and step["facts"].get("kind") in kinds
     ]
+
+
+def potion_pair_points(episode: dict[str, Any], potion: str) -> list[int]:
+    """Candidate steps for a potion pair (main-v12): "drink", a combat turn menu inside
+    a fight; "discard", a menu outside fights that offered a potion's Discard. Whether the
+    menu offers the potion answer and something else is checked when it is drawn
+    (``potion_menu``)."""
+    if potion == "drink":
+        return [
+            t
+            for t, step in enumerate(episode["steps"])
+            if step["facts"].get("in_fight") and step["facts"].get("kind") == "combat_turn"
+        ]
+    # The player records each menu's Discard answers in its step facts (entity_policy).
+    return [
+        t
+        for t, step in enumerate(episode["steps"])
+        if not step["facts"].get("in_fight") and step["facts"].get("discard")
+    ]
+
+
+def potion_menu(episode: dict[str, Any], t: int, potion: str) -> bool:
+    """The guarded menu at step t offers the pair's potion answer and another answer,
+    and its answer was one native decision."""
+    step = episode["steps"][t]
+    if len(step["factors"]) != 1:
+        return False
+    public = unpack(step["factors"][0][0])
+    use, discard = potion_answers(public)
+    group = use if potion == "drink" else discard
+    return bool(group) and len(group) < len(public["candidates"])
 
 
 def choices_at(episode: dict[str, Any], t: int) -> int:
@@ -155,6 +186,20 @@ def select_sources(
         if len(picked) < count:
             shortfall[f"branch:{kind}"] = count - len(picked)
         branches.extend(make_start(g, t, type="branch") for g, t in picked)
+    for potion, count in sorted((plan.get("potion_pairs") or {}).items()):
+        if potion not in ("drink", "discard"):
+            raise ValueError(f"Unknown potion pair: {potion}")
+        eligible = [(g, t) for g in games for t in potion_pair_points(g, potion)]
+        rng.shuffle(eligible)
+        picked = []
+        for g, t in eligible:  # menus are only unpacked until enough are found
+            if len(picked) == count:
+                break
+            if potion_menu(g, t, potion):
+                picked.append((g, t))
+        if len(picked) < count:
+            shortfall[f"potion:{potion}"] = count - len(picked)
+        branches.extend(make_start(g, t, type="branch", potion=potion) for g, t in picked)
     return {
         "schema_version": SOURCES_SCHEMA,
         "from_round": from_round,
