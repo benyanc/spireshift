@@ -1,0 +1,110 @@
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -283,6 +283,9 @@
+     private string? _restChoiceOptionId;
+     private bool _combatRewardsStarted;
+     private bool _rewardsProcessed;
++    // Game build v64: counts map moves, so a reward operation released after the
++    // player left its room cannot mark the next room's rewards as processed.
++    private int _mapMoves;
+     private int _lastKnownHp;
+     private readonly HeadlessCardSelector _cardSelector = new();
+     // Mirrors the shipped holder's DisableUntilPotionRemoved after discard enqueue.
+@@ -1257,6 +1260,7 @@
+         WaitForNativeCommit();
+         _rewardsSelector.NotifyStateChanged();
+         AdvancePendingHostOperation();
++        _mapMoves++;
+         _mapPresentationOpen = false;
+ 
+         // Reset tracking only after the native map vote has exited the prior
+@@ -2265,6 +2269,9 @@
+ 
+     private Dictionary<string, object?> DetectDecisionPoint()
+     {
++        // Game build v64: a reward set the game finished (for example skipped when
++        // the room was left) is released before anything is shown.
++        if (_rewardsSelector.ReleaseCompleted()) AdvancePendingHostOperation();
+         CompleteMerchantRemovalPresentation();
+         HeadlessMerchantPresentation.Refresh(_runState?.CurrentRoom,
+             !_mapPresentationOpen && !_cardSelector.HasPending && !_cardSelector.HasPendingReward
+@@ -2965,12 +2972,13 @@
+         if (!_combatRewardsStarted)
+         {
+             _combatRewardsStarted = true;
++            var moves = _mapMoves;
+             var task = BeginHostOperation(async () =>
+             {
+                 var rewardsSet = await RewardsCmd.GenerateForRoomEnd(player, combatRoom);
+                 await Hook.BeforeCombatRewardOffered(rewardsSet, player.RunState, combatRoom);
+                 await rewardsSet.Offer();
+-                _rewardsProcessed = true;
++                if (moves == _mapMoves) _rewardsProcessed = true;
+             });
+ 
+             for (int i = 0; i < 1000; i++)
+@@ -3630,6 +3638,9 @@
+ 
+         for (int i = 0; i < 5000 && !operation.IsCompleted; i++)
+         {
++            // Game build v64: the room exit may finish a reward set after the selector
++            // was last woken; release it so the operation can end.
++            _rewardsSelector.ReleaseCompleted();
+             _syncCtx.Pump();
+             if (_cardSelector.HasPending
+                 || _cardSelector.HasPendingReward
+@@ -4700,12 +4711,35 @@
+             }
+         }
+ 
++        // Game build v64: a set the game's synchronizer has finished is never awaiting
++        // a choice; selecting from it would fail with an empty native reward stack.
+         public bool IsAwaitingAction
+         {
+             get
+             {
+-                lock (_gate) return _stack.Count > 0 && _stack[^1].Request != null;
++                lock (_gate) return _stack.Count > 0 && _stack[^1].Request != null
++                    && !IsFinished(_stack[^1].Set);
++            }
++        }
++
++        private static bool IsFinished(RewardsSet set) =>
++            RunManager.Instance.RewardsSetSynchronizer.IsRewardsSetCompleted(set);
++
++        // Wakes every selection whose set the game has finished, so its loop ends.
++        public bool ReleaseCompleted()
++        {
++            var released = false;
++            lock (_gate)
++            {
++                foreach (var context in _stack)
++                {
++                    if (context.Request == null || !IsFinished(context.Set)) continue;
++                    var request = context.Request;
++                    context.Request = null;
++                    released |= request.TrySetResult(new RewardRequest(RequestKind.StateChanged));
++                }
+             }
++            return released;
+         }
+ 
+         public async Task SelectAsync(RewardsSet set)
+@@ -4766,7 +4800,7 @@
+         {
+             lock (_gate)
+             {
+-                if (_stack.Count == 0 || _stack[^1].Request == null)
++                if (_stack.Count == 0 || _stack[^1].Request == null || IsFinished(_stack[^1].Set))
+                 {
+                     error = "No native reward set is awaiting a selection";
+                     return false;
+@@ -4790,7 +4824,7 @@
+         {
+             lock (_gate)
+             {
+-                if (_stack.Count == 0 || _stack[^1].Request == null)
++                if (_stack.Count == 0 || _stack[^1].Request == null || IsFinished(_stack[^1].Set))
+                 {
+                     error = "No native reward set is awaiting a selection";
+                     return false;

@@ -1,0 +1,19 @@
+{
+ "schema_version": "entity-game-build-v1",
+ "label": "reward-release-game-build-v64",
+ "purpose": "Made from host v61 (card-reward hand-off) with the v62 card-numbers patch, the v63 event-facts patch and then the reward-release patch. Everything v63 adds, plus a reward set the game has already finished (skipped when the room was left) is released and never offered again. No game rule or choice changes.",
+ "replaces": {
+  "report": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/report.json",
+  "report_id": "sha256:5e00257a0a9321e520f3c359c52319a24354646fff2bebb2b7ecaeae9491a406",
+  "candidate": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/candidate",
+  "artifact_sha256": "52ce0051d785a0b566601dbc7c0c74e3003aad525dacc6ada179d0ed571414f9",
+  "artifact_mvid": "e2db3464-7510-4e10-aefd-768bb7744bce"
+ },
+ "build": {
+  "report": "artifacts/entity-learning/game-build-v64/report.json",
+  "report_id": "sha256:492cce2fc34fbe2b2127fc1db891fa663d64dc7cdcad3eb4cfff318b97f606a1",
+  "patch": "backend-patches/headless-reward-release-v1/reward-release.patch",
+  "patch_sha256": "771ff9859eca69e254ce0d4fa1b7f75c565cdeb33227f878ba53ced7cd632279"
+ },
+ "evidence": "docs/entity-learning-v11.md"
+}
