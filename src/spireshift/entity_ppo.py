@@ -899,6 +899,8 @@ def fit(
     totals: dict[str, list[Tensor]] = {"policy": [], "value": [], "auxiliary": [], "entropy": []}
     kl = 0.0
     level_kl: dict[str, float | None] = {}
+    # Mean answer entropy per level over every update (reports only).
+    level_entropy: dict[bool, list[Tensor]] = {True: [], False: []}
     waited = 0.0
     device_seen: dict[str, float] = {}
 
@@ -948,6 +950,7 @@ def fit(
                 None if item.entropy_weight is None else item.entropy_weight.to(device)
             )
             joint_all = torch.zeros(count, device=device)
+            entropy_all = torch.zeros(count, device=device)
             terms: dict[str, Tensor] = {}
             for positions, planned in item.pieces:
                 at = positions.to(device)
@@ -1003,6 +1006,7 @@ def fit(
                 )
                 loss.backward()
                 joint_all[at] = joint.detach()
+                entropy_all[at] = entropy.detach()
                 for name, value in (
                     ("policy", policy_loss),
                     ("value", value_loss),
@@ -1029,6 +1033,7 @@ def fit(
                 for flag, mine in item.levels.items():
                     if mine:
                         split_kls[flag].append(moved[mine].mean())
+                        level_entropy[flag].append(entropy_all[mine].mean())
             for name, value in terms.items():
                 totals[name].append(value)
         kl_values = [float(x) for x in kls]
@@ -1043,6 +1048,10 @@ def fit(
     model.eval()
     if critic is not None:
         critic.eval()
+    if two_level:
+        for flag, name in ((True, "big_picture"), (False, "fight")):
+            found = [float(x) for x in level_entropy[flag]]
+            level_kl[f"{name}_mean_entropy"] = sum(found) / len(found) if found else None
     mean_losses = {}
     for name, values_of in totals.items():
         total = 0.0

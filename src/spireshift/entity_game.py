@@ -298,6 +298,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         fights: list[dict[str, Any]] = []
         rest_sites: dict[str, int] = {}
         choices: dict[str, int] = {}
+        # main-v12: what a full run was offered and chose outside fights (reports only).
+        choice_log: list[dict[str, Any]] | None = [] if job.get("choice_log") else None
         after_smith = after_removal = False
         inside, here, fight = False, None, None
         final_public: dict[str, Any] | None = None
@@ -343,6 +345,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                         "won": None,
                         **deck_facts(public),
                     }
+                    if choice_log is not None and fight["type"] == "boss":
+                        fight.update(boss_deck(public))
                     fights.append(fight)
                 if fight is not None and fight["won"] is None:
                     if now and public["context"]["interaction"]["kind"] == "combat_turn":
@@ -355,8 +359,13 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                             result.update(status="fight_won", won=True)
                             inside = now
                             break
-                        if kind == "branch" and fight["type"] == "boss":
-                            # A branch is followed to the end of its next boss fight.
+                        if (
+                            kind == "branch"
+                            and fight["type"] == "boss"
+                            and job.get("branch_horizon", "boss") == "boss"
+                        ):
+                            # A branch is followed to the end of its next boss fight (main-v12
+                            # declares "run": to the end of the game instead).
                             final_public = public
                             result.update(status="horizon")
                             inside = now
@@ -389,6 +398,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                         after_removal = count_choice(
                             choices, public, choice["action_index"], after_removal
                         )
+                        if choice_log is not None:
+                            log_choice(choice_log, public, choice["action_index"])
                     if tracer is not None:
                         tracer.add(public, choice, now)
                 binding = frame["actions"][choice["action_index"]]
@@ -443,6 +454,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "fights": fights,
             "rest_sites": rest_sites,
             "choices": choices,
+            **({} if choice_log is None else {"choice_log": choice_log}),
             **(
                 {"branch": {**job["branch"], "weight": getattr(answer, "weight", None)}}
                 if "branch" in job
@@ -582,6 +594,62 @@ def deck_facts(public: dict[str, Any]) -> dict[str, Any]:
             curses=sum(c.get("type") in {"Curse", "Status"} for c in cards),
         )
     return out
+
+
+# Menus outside fights whose offers and answer a full run's choice log keeps (main-v12).
+LOGGED_KINDS = frozenset(
+    {
+        "card_reward_selection",
+        "card_selection",
+        "native_generated_card_choice",
+        "relic_choice",
+        "event_option",
+        "rest_site",
+        "shop_inventory",
+        "reward_claim",
+        "treasure_room",
+    }
+)
+
+
+def card_name(card: dict[str, Any]) -> str:
+    name = str(card.get("name") or card.get("definition_id") or "?")
+    return f"{name}+" if card.get("is_upgraded") and not name.endswith("+") else name
+
+
+def boss_deck(public: dict[str, Any]) -> dict[str, Any]:
+    """The public deck and relics when a boss fight begins, by name (reports only)."""
+    reads = public["context"].get("reads", [])
+    deck = next((r["content"] for r in reads if r.get("kind") == "run_deck"), None)
+    player = public["context"]["persistent"]["player"]
+    return {
+        "deck_cards": None if deck is None else sorted(card_name(c) for c in deck.get("cards", [])),
+        "relic_names": [str(r.get("name")) for r in player.get("relics", [])],
+        "hp": player.get("hp"),
+    }
+
+
+def log_choice(log: list[dict[str, Any]], public: dict[str, Any], index: int) -> None:
+    """One row per answered menu outside fights of a logged kind: where, what was on
+    offer (answer labels, and the cards a card menu showed) and the answer given.
+    Reports only: nothing here is ever an input or a training target."""
+    interaction = public["context"]["interaction"]
+    kind = interaction["kind"]
+    if kind not in LOGGED_KINDS:
+        return
+    run = public["context"]["persistent"]["run"]
+    labels = [str(c.get("label") or "") for c in public["candidates"]]
+    row: dict[str, Any] = {
+        "act": run.get("act"),
+        "floor": run.get("floor"),
+        "kind": kind,
+        "answers": labels,
+        "chosen": labels[index] if 0 <= index < len(labels) else None,
+    }
+    cards = (interaction.get("content") or {}).get("surface", {}).get("cards")
+    if isinstance(cards, list) and cards and kind != "card_selection":
+        row["cards"] = [card_name(c) for c in cards if isinstance(c, dict)]
+    log.append(row)
 
 
 HP_BUCKETS = ((0.4, "hp_under_40"), (0.7, "hp_40_to_69"), (math.inf, "hp_70_up"))
