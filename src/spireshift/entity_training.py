@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import json
 import math
 import multiprocessing
@@ -373,6 +374,60 @@ PLANS["control-v11"] = {
     "adapter": ADAPTER_V3,
     "ppo": PLANS["main-v11"]["ppo"],
 }
+# main-v12 (docs/entity-learning-v12.md): main-v11 with five changes aimed at the
+# choices outside fights, where main-v8 to main-v11 barely changed (deck building).
+# 1. Paired branches are played to the end of the game ("branch_horizon": "run"), not
+#    the next boss, at more menus (56 pairs a round, not 32), including card picks for
+#    removal and upgrades, relic choices and reward claims.
+# 2. More exploration outside fights: entropy 0.02 there (fights keep 0.003).
+# 3. Longer credit for choices outside fights: lambda per choice 0.998 (was 0.99), so a
+#    floor-2 pick keeps about 70% of the credit for how the run ends (was about 27%).
+# 4. A per-game choice log (reports only): offers and answers outside fights, and the
+#    deck and relics at each boss, for every training game and test game.
+# 5. A fixed learning-rate schedule: cosine from 1.5e-4 to 3e-5 over 60 rounds, then
+#    held. It never reacts to results.
+# Continues from main-v11's latest saved state; everything else is main-v11's.
+BRANCH_KINDS_V12 = {
+    "card_reward_selection": 16,
+    "rest_site": 8,
+    "shop_inventory": 8,
+    "event_option": 6,
+    "card_selection": 6,
+    "map_navigation": 4,
+    "relic_choice": 4,
+    "reward_claim": 4,
+}
+PLANS["main-v12"] = {
+    **PLANS["main-v11"],
+    "area": "artifacts/entity-learning/main-v12",
+    "train_prefix": "SP1RESH1FTA8EU",
+    "continue_from": {"area": "artifacts/entity-learning/main-v11", "round": "latest"},
+    "branch_points": dict(BRANCH_KINDS_V12),
+    "branch_horizon": "run",
+    "choice_log": True,
+    "learning_rate_decay": {"to": 3e-5, "rounds": 60},
+    "ppo": {**PLANS["main-v11"]["ppo"], "entropy": 0.02, "run_lam": 0.998},
+}
+# Short live check of main-v12: main-v11's latest state, two tiny rounds of 8 runs, so
+# round 2 plays own practice and whole-game branches. Nothing is promoted.
+PLANS["control-v12"] = {
+    **PLANS["control-v11"],
+    "area": "artifacts/entity-learning/control-v12",
+    "train_prefix": "SP1RESH1FTA8EB",
+    "continue_from": {"area": "artifacts/entity-learning/main-v11", "round": "latest"},
+    "branch_points": {
+        "card_reward_selection": 2,
+        "rest_site": 1,
+        "shop_inventory": 1,
+        "card_selection": 1,
+        "relic_choice": 1,
+        "reward_claim": 1,
+    },
+    "branch_horizon": "run",
+    "choice_log": True,
+    "learning_rate_decay": PLANS["main-v12"]["learning_rate_decay"],
+    "ppo": PLANS["main-v12"]["ppo"],
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -391,6 +446,41 @@ def now() -> str:
 def clock(at: float | None = None) -> str:
     """Local wall-clock time as printed on the console (the Mac's own time zone)."""
     return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(at))
+
+
+def decayed_rate(start: float, decay: dict[str, Any], r: int) -> float:
+    """The declared learning rate for round ``r`` (from 1): cosine from ``start`` to
+    ``decay["to"]`` over ``decay["rounds"]`` rounds, then held. Fixed in advance."""
+    done = min(max(r - 1, 0), int(decay["rounds"])) / int(decay["rounds"])
+    return float(decay["to"]) + (start - float(decay["to"])) * 0.5 * (1 + math.cos(math.pi * done))
+
+
+def write_choice_log(path: Path, games: list[dict[str, Any]]) -> None:
+    """Each game's choice log, bosses and ending, one compressed file (reports only)."""
+    rows = [
+        {
+            "seed": g.get("seed"),
+            "status": g.get("status"),
+            "won": g.get("won"),
+            "maximum_floor": g.get("maximum_floor"),
+            "completed_acts": g.get("completed_acts"),
+            "choices": g.get("choice_log"),
+            "bosses": [
+                {
+                    k: f.get(k)
+                    for k in ("floor", "enemies", "won", "hp", "deck_cards", "relic_names")
+                }
+                for f in g.get("fights", [])
+                if f.get("type") == "boss"
+            ],
+        }
+        for g in games
+        if g.get("status") != "failed"
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(gzip.compress(json.dumps(rows, separators=(",", ":")).encode()))
+    tmp.replace(path)
 
 
 def atomic_json(path: Path, value: Any) -> None:
@@ -895,7 +985,9 @@ class Trainer:
                     }
             converted = origin is not None
             schedule = {
-                "learning_rate": self.settings.learning_rate,
+                "learning_rate": self.settings.learning_rate
+                if self.plan.get("learning_rate_decay") is None
+                else decayed_rate(self.settings.learning_rate, self.plan["learning_rate_decay"], 1),
                 "runs_per_round": self.plan["runs_per_round"],
                 "best_floor": None,
                 "best_round": 0,
@@ -1053,6 +1145,8 @@ class Trainer:
                     "fights": fight_summary([x for x, _ in fights], [k for _, k in fights]),
                     "timing": timing(results),
                 }
+                if self.plan.get("choice_log"):
+                    write_choice_log(self.out / "choice-log" / f"{launched.label}.json.gz", runs)
                 if self.own_sources:
                     summaries.update(
                         own_fights=summarize_own(results, kinds),
@@ -1207,6 +1301,7 @@ class Trainer:
                     "out": str(self.out),
                     "maximum_decisions": self.plan["run_maximum_decisions"],
                     "cycle_guard": self.plan.get("cycle_guard", "v2"),
+                    "choice_log": bool(self.plan.get("choice_log")),
                 }
             )
             kinds.append("run")
@@ -1284,6 +1379,7 @@ class Trainer:
                             "floor": s["floor"],
                         },
                         "tag": f"{pair}-x{side}",
+                        "branch_horizon": self.plan.get("branch_horizon", "boss"),
                         "record": "branch",
                         "maximum_decisions": self.plan["run_maximum_decisions"],
                     }
@@ -1313,10 +1409,13 @@ class Trainer:
                 "record": False,
                 "maximum_decisions": self.plan["run_maximum_decisions"],
                 "cycle_guard": self.plan.get("cycle_guard", "v2"),
+                "choice_log": bool(self.plan.get("choice_log")),
             }
             for i, seed in enumerate(seeds, 1)
         ]
         results = list(pool.map(episode, jobs))
+        if self.plan.get("choice_log"):
+            write_choice_log(self.out / "choice-log" / f"{label}-{path.stem}.json.gz", results)
         return {
             "weights": str(path.relative_to(self.root)),
             "model_id": weights["model_id"],
@@ -1338,8 +1437,17 @@ class Trainer:
         optimizer: torch.optim.Optimizer,
         critic_optimizer: torch.optim.Optimizer | None = None,
     ) -> None:
-        """Halve the learning rate and double the runs when training floors stop improving."""
+        """Halve the learning rate and double the runs when training floors stop improving;
+        or, with a declared ``learning_rate_decay``, set the next round's fixed rate."""
         schedule = progress["schedule"]
+        decay = self.plan.get("learning_rate_decay")
+        if decay is not None:
+            rate = decayed_rate(self.settings.learning_rate, decay, entry["round"] + 1)
+            schedule["learning_rate"] = rate
+            for opt in (optimizer, critic_optimizer):
+                for group in [] if opt is None else opt.param_groups:
+                    group["lr"] = rate
+            return
         recent = [e["runs"]["mean_floor"] for e in progress["rounds"][-9:]]
         recent.append(entry["runs"]["mean_floor"])
         recent = [x for x in recent if x is not None]
