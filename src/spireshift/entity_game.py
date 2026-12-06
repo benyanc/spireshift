@@ -31,7 +31,8 @@ from typing import Any
 import torch
 
 from spireshift.core.manifest import manifest_identifier
-from spireshift.entity_encoder import pack_encoded
+from spireshift.entity_encoder import ENCODER_V3, pack_encoded
+from spireshift.entity_map import MapMemory, without_memory
 from spireshift.entity_model import EntityPolicy, ModelConfig
 from spireshift.entity_policy import (
     Chooser,
@@ -232,7 +233,12 @@ def branch_answer(player: Player, job: dict[str, Any], guard: CycleGuard) -> Bra
     first, second = job["pair_streams"]
     core = Core(player, job["stream"], guard)
     core.chooser = PairChooser(
-        player, job["stream"], guard, pair=(first, second), side=job["branch"]["side"]
+        player,
+        job["stream"],
+        guard,
+        pair=(first, second),
+        side=job["branch"]["side"],
+        potion=job["branch"].get("potion"),
     )
     return BranchAnswer(core, job["common_stream"])
 
@@ -255,6 +261,9 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
     tracer = Tracer(job.get("trace") == "screens") if job.get("trace") else None
     try:
         player = load_player(job["model_path"], job.get("greedy", False))
+        # Encoder v3 players (main-v12) also see the act map remembered from the map
+        # screen (entity_map); older players see the screens as the game sends them.
+        memory = MapMemory() if player.module.config.encoder == ENCODER_V3 else None
 
         def entity(guard: CycleGuard | None) -> EntityAnswer:
             # Runs start with the declared guard; a practice fight keeps the source's copy.
@@ -264,7 +273,16 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         if kind == "fight":
             game = {"kind": "natural_training", "save_path": None, "seed": seed}
             source = HEAD_POLICY(ctx, game, "own_policy", load_source(job["source_path"]))
-            view = frozen_frame if WORKER.get("newer_inputs") else None
+            view: Callable[[dict[str, Any]], dict[str, Any]] | None = (
+                frozen_frame if WORKER.get("newer_inputs") else None
+            )
+            if memory is not None:
+                older = view
+                view = (
+                    without_memory
+                    if older is None
+                    else (lambda f, older=older: older(without_memory(f)))
+                )
             policy = Switch(AnswerPolicy(source.core), job["start"], entity, view)
         elif kind == "own_fight":
             policy = Switch(recorded_source(player, job), job["start"], entity)
@@ -333,6 +351,9 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                         fight["won"] = False
                     break
                 now, here = fight_step(public, inside, here)
+                if memory is not None:
+                    frame = memory.frame(frame, now)
+                    public = frame["public_input"]
                 if now and not inside and owned:
                     context = public["context"]["interaction"]["content"]["context"]
                     fight = {
@@ -386,6 +407,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 t = time.monotonic()
                 choice = policy.choose(frame)
                 timing["model"] += time.monotonic() - t
+                if memory is not None:
+                    memory.chosen(public, choice["action_index"])
                 if policy.player is not None:
                     policy.player.facts.setdefault("in_fight", now)
                     if public["context"]["interaction"]["kind"] == "rest_site":
@@ -440,7 +463,13 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("The episode ended before the entity player's start")
         if answer.unfinished and result["status"] != "capped":
             raise ValueError("An episode ended inside an unfinished answer")
-        shutil.rmtree(target)  # determined by its declaration; failures stay on disk
+        kept = None
+        if job.get("keep_record"):
+            # main-v12: a few games a round keep their whole record (journals, receipts)
+            # for fight logs, wins and losses alike. Nothing reads it back.
+            kept = str(target)
+        else:
+            shutil.rmtree(target)  # determined by its declaration; failures stay on disk
         steps = answer.steps
         return {
             "schema_version": SCHEMA,
@@ -469,6 +498,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "timing": timing,
             "prefix_decisions": policy.rows - sum(len(s.factors) for s in steps),
             "cycle_guard": job.get("cycle_guard", "v2"),
+            **({} if kept is None else {"record": kept}),
             **({} if tracer is None else {"trace": tracer.rows}),
         }
     except Exception as error:  # noqa: BLE001 - one stuck episode must not end the run

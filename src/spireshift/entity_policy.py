@@ -56,6 +56,25 @@ class Scored:
     action: int  # index in the effective (guarded) menu
     log_probability: float
     value: float
+    discard: tuple[int, ...] = ()  # potion Discard answers in the effective menu
+
+
+def potion_answers(public: dict[str, Any]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Indices of the menu's potion answers: (drink, discard). A potion is drunk with the
+    verb "use"; its discard is the potion's "activate" answer the game labels "Discard"."""
+    use: list[int] = []
+    discard: list[int] = []
+    for i, candidate in enumerate(public["candidates"]):
+        subject = candidate.get("subject") or {}
+        if subject.get("role") != "potion":
+            continue
+        if candidate.get("verb") == "use":
+            use.append(i)
+        elif candidate.get("verb") == "activate" and str(candidate.get("label") or "").startswith(
+            "Discard "
+        ):
+            discard.append(i)
+    return tuple(use), tuple(discard)
 
 
 @dataclass
@@ -65,6 +84,8 @@ class Chooser:
     navigation: CycleGuard = field(default_factory=CycleGuard)
     draws: int = 0
     last: Scored | None = None
+    # The current menu's potion answers (drink, discard), set before each select.
+    potions: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
 
     def __call__(self, public: dict[str, Any]) -> dict[str, Any]:
         effective, indices, forced = self.navigation.view(public)
@@ -77,8 +98,11 @@ class Chooser:
         logs = [v - total for v in logits]
         key = f"{CONTRACT}|{self.seed}|{self.draws}"
         self.draws += 1
+        self.potions = potion_answers(effective)
         selected = self.select(logs, key)
-        self.last = Scored(pack(effective), encoded, selected, logs[selected], values[0])
+        self.last = Scored(
+            pack(effective), encoded, selected, logs[selected], values[0], self.potions[1]
+        )
         action = indices[selected]
         self.navigation.advance(public, action)
         return {
@@ -107,6 +131,17 @@ class Chooser:
 def uniform(key: str) -> float:
     """The declared draw for one stream position (a fixed function of its key)."""
     return random.Random(int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")).random()
+
+
+def sample_within(logs: list[float], allowed: tuple[int, ...] | list[int], u: float) -> int:
+    """Inverse-CDF sample from the policy restricted to ``allowed`` (renormalized)."""
+    scale = math.fsum(math.exp(logs[i]) for i in allowed)
+    cumulative = 0.0
+    for i in allowed:
+        cumulative += math.exp(logs[i]) / scale
+        if u < cumulative:
+            return i
+    return allowed[-1]
 
 
 def sample(logs: list[float], u: float, excluded: int | None = None) -> int:
@@ -146,12 +181,30 @@ class PairChooser(Chooser):
     pair: tuple[str, str] | None = None
     side: int = 0
     weight: float | None = None
+    # main-v12 potion pairs: "drink" (side 0 drinks a potion, side 1 does anything else)
+    # or "discard" (side 0 discards one, side 1 does anything else). Each side draws from
+    # the policy restricted to its group; ``weight`` is then the policy's probability of
+    # side 0's group (see entity_ppo.branch_credit). None: an ordinary pair.
+    potion: str | None = None
 
     def select(self, logs: list[float], key: str) -> int:
         if self.pair is None or self.model.greedy or len(logs) < 2:
+            if self.pair is not None and self.potion is not None:
+                raise ValueError("A potion pair's menu must offer two groups of answers")
             return super().select(logs, key)
         if key != f"{CONTRACT}|{self.pair[self.side]}|0":
             raise ValueError("A branch's first answer must be its stream's first draw")
+        if self.potion is not None:
+            use, discard = self.potions
+            group = {"drink": use, "discard": discard}[self.potion]
+            others = tuple(i for i in range(len(logs)) if i not in group)
+            if not group or not others:
+                raise ValueError("A potion pair's menu must offer two groups of answers")
+            first = sample_within(logs, group, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
+            second = sample_within(logs, others, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
+            self.weight = math.fsum(math.exp(logs[i]) for i in group)
+            self.pair = None
+            return (first, second)[self.side]
         first = sample(logs, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
         second = sample(logs, uniform(f"{CONTRACT}|{self.pair[1]}|0"), excluded=first)
         self.weight = pair_weight(logs, first, second)
@@ -338,6 +391,10 @@ class EntityAnswer(AnswerPolicy):
         if not self.factors:
             self.first_value = last.value
             self.facts = public_facts(frame["public_input"])
+            if last.discard:
+                # Potion Discard answers in this step's (first) guarded menu: the learner
+                # gives them their own entropy weight (Settings.discard_entropy).
+                self.facts["discard"] = list(last.discard)
         self.last = last
         return choice
 

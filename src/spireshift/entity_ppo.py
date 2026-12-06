@@ -120,6 +120,10 @@ class Settings:
     # terms, the critic only the value and auxiliary terms. Step values for credit are
     # recomputed with the critic when a round is prepared.
     separate_critic: bool = False
+    # main-v12: the entropy weight for the part of a big-picture menu's entropy that
+    # concerns its potion Discard answers (whether to discard, and which), so the raised
+    # ``entropy`` outside fights does not make discards more likely. None: no split.
+    discard_entropy: float | None = None
 
 
 def reward_id(settings: Settings) -> str:
@@ -140,6 +144,9 @@ class Prepared:
     branch: bool = False  # a paired branch decision (credited by its pair, not the judge)
     weight: float = 1.0  # loss weight relative to an ordinary step of its level
     value_mask: float = 1.0  # 0: no value target (branch decisions)
+    discard: tuple[int, ...] = ()  # potion Discard answers in the first menu (main-v12)
+    potion: bool = False  # a potion pair's decision (credited against the critic)
+    in_fight: bool = False  # a branch decision made inside a fight (fight entropy)
 
 
 # Every this-many shipped encodings, the learner re-encodes the recorded menu and
@@ -413,6 +420,7 @@ def prepare(
                 check.factors(s),
                 s["log_probability"],
                 s["value"],
+                discard=tuple(s["facts"].get("discard") or ()),
             )
             for s in recorded
         ]
@@ -521,12 +529,31 @@ def branch_credit(
             unpaired += 1
             continue
         (a, ra, xa, wa, ea), (b, rb, xb, wb, eb) = pair[0], pair[1]
-        if xa == xb or not math.isclose(wa, wb, rel_tol=1e-9):
+        potion = ea["branch"].get("potion")
+        if (
+            xa == xb
+            or not math.isclose(wa, wb, rel_tol=1e-9)
+            or potion != eb["branch"].get("potion")
+        ):
             same += xa == xb  # neither happens when both sides drew as a pair
             mismatched += xa != xb
             continue
-        # Unbiased credit for two answers drawn without replacement (``pair_weight``).
-        a.advantage, b.advantage = wa * (ra - rb), wa * (rb - ra)
+        if potion:
+            # A potion pair (main-v12): side a drew from the policy restricted to the
+            # potion answers G (drink, or discard), side b from the rest; w = P(G). For any
+            # baseline c fixed before the draws, P(G) (R_a - c) on a's log-probability
+            # plus (1 - P(G)) (R_b - c) on b's is an unbiased policy-gradient estimate
+            # (each side's draw reweighted to the full policy; the baseline terms sum to
+            # c * sum_x grad pi(x) = 0). c is the critic's value of the shared menu. The
+            # other side's result is not a valid baseline here: it would add
+            # grad P(G) (E[R | G] - E[R | not G]) a second time.
+            baseline = 0.5 * (a.behavior_value + b.behavior_value)
+            a.advantage, b.advantage = wa * (ra - baseline), (1 - wa) * (rb - baseline)
+            a.potion = b.potion = True
+            a.in_fight = b.in_fight = bool(ea["steps"][0]["facts"].get("in_fight"))
+        else:
+            # Unbiased credit for two answers drawn without replacement (``pair_weight``).
+            a.advantage, b.advantage = wa * (ra - rb), wa * (rb - ra)
         gaps.append(abs(ra - rb))
         menu = ea["branch"].get("menu")
         row = by_menu.setdefault(str(menu), {"compared": 0, "gaps": []})
@@ -614,18 +641,26 @@ class Planned:
     chosen: Tensor
     first: Tensor
     count: int
+    # (decision, answer) of every potion Discard answer in each step's first menu.
+    discard_rows: Tensor | None = None
+    discard_cols: Tensor | None = None
 
 
 def plan(steps: Sequence[Prepared]) -> Planned:
     flat = [e.encoded() for s in steps for e, _ in s.factors]
     groups = chunks(flat)
+    first = np.cumsum([0] + [len(s.factors) for s in steps])[:-1]
+    rows = [int(first[i]) for i, s in enumerate(steps) for _ in s.discard]
+    cols = [c for s in steps for c in s.discard]
     return Planned(
         groups,
         [collate([flat[i] for i in group]) for group in groups],
         torch.tensor([i for i, s in enumerate(steps) for _ in s.factors]),
         torch.tensor([a for s in steps for _, a in s.factors]),
-        torch.tensor(np.cumsum([0] + [len(s.factors) for s in steps])[:-1], dtype=torch.long),
+        torch.tensor(first, dtype=torch.long),
         len(steps),
+        torch.tensor(rows, dtype=torch.long) if rows else None,
+        torch.tensor(cols, dtype=torch.long) if cols else None,
     )
 
 
@@ -633,6 +668,19 @@ def evaluate_planned(
     model: EntityPolicy, planned: Planned, device: torch.device
 ) -> tuple[Tensor, Tensor, Tensor]:
     """Same arithmetic as ``forward_all`` followed by the joint answer probability."""
+    joint, spread, values, _ = evaluate_split(model, planned, device)
+    return joint, spread, values
+
+
+def evaluate_split(
+    model: EntityPolicy, planned: Planned, device: torch.device
+) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """``evaluate_planned`` plus each step's Discard part of its first menu's entropy.
+
+    With D the menu's potion Discard answers and P_D their total probability, the
+    entropy H splits exactly into H_D = -sum_{i in D} p_i log p_i - (1 - P_D) log(1 - P_D)
+    (whether to discard, and which) and H - H_D = (1 - P_D) H(answer | not a discard).
+    H_D is 0 on a menu without a Discard answer."""
     parts = []
     for group, batch in zip(planned.groups, planned.batches, strict=True):
         logits, values = model(batch.to(device))
@@ -653,7 +701,17 @@ def evaluate_planned(
     entropy = -(probability * logs.masked_fill(~torch.isfinite(logs), 0.0)).sum(-1)
     joint = torch.zeros(planned.count, device=device).index_add(0, owner, picked)
     spread = torch.zeros(planned.count, device=device).index_add(0, owner, entropy)
-    return joint, spread, values[planned.first.to(device)]
+    discard = torch.zeros(planned.count, device=device)
+    if planned.discard_rows is not None and planned.discard_cols is not None:
+        rows, cols = planned.discard_rows.to(device), planned.discard_cols.to(device)
+        p, lp = probability[rows, cols], logs[rows, cols]
+        decisions = logs.shape[0]
+        mass = torch.zeros(decisions, device=device).index_add(0, rows, p)
+        own = torch.zeros(decisions, device=device).index_add(0, rows, -(p * lp))
+        rest = (1 - mass).clamp(min=1e-12)
+        part = own - rest * torch.log(rest)
+        discard = discard.index_add(0, owner, part)
+    return joint, spread, values[planned.first.to(device)], discard
 
 
 def evaluate(
@@ -718,11 +776,14 @@ class Minibatch:
     levels: dict[bool, list[int]]
     value_mask: Tensor | None = None  # None: every step has a value target
     entropy_weight: Tensor | None = None  # per-step entropy weight (None: ``entropy``)
+    # Per-step extra weight on the Discard part of the entropy (None: no split).
+    discard_weight: Tensor | None = None
 
 
 def normalized(step: Prepared, scale: dict[Any, tuple[float, float]]) -> float:
-    """Advantage normalized within its group: fight, big-picture or paired branch."""
-    mean, std = scale["branch" if step.branch else step.big_picture]
+    """Advantage normalized within its group: fight, big-picture, paired branch or potion
+    pair."""
+    mean, std = scale[("potion" if step.potion else "branch") if step.branch else step.big_picture]
     return (step.advantage - mean) / std
 
 
@@ -754,7 +815,20 @@ def minibatch(
         None
         if settings.fight_entropy is None
         else torch.tensor(
-            [settings.entropy if s.big_picture else settings.fight_entropy for s in chunk]
+            [
+                settings.entropy if s.big_picture and not s.in_fight else settings.fight_entropy
+                for s in chunk
+            ]
+        ),
+        None
+        if settings.discard_entropy is None
+        else torch.tensor(
+            [
+                settings.discard_entropy - settings.entropy
+                if s.discard and s.big_picture and not s.in_fight
+                else 0.0
+                for s in chunk
+            ]
         ),
     )
 
@@ -850,8 +924,14 @@ def fit(
     branch_stats: dict[str, Any] = {}
     if paired:
         # Each pair's two advantages are opposite, so the group mean is zero by design.
-        gaps = np.array([s.advantage for s in paired])
-        scale["branch"] = (0.0, float(np.sqrt((gaps**2).mean())) + 1e-8)
+        # Potion pairs (credited against the critic) are scaled on their own, unshifted:
+        # a shift would change their unbiased estimate.
+        for key, members in (
+            ("branch", [s for s in paired if not s.potion]),
+            ("potion", [s for s in paired if s.potion]),
+        ):
+            gaps = np.array([s.advantage for s in members] or [0.0])
+            scale[key] = (0.0, float(np.sqrt((gaps**2).mean())) + 1e-8)
         ordinary = sum(s.big_picture for s in judged)
         multiplier = min(
             settings.branch_weight_cap,
@@ -861,7 +941,9 @@ def fit(
             s.weight = multiplier
         branch_stats = {
             "steps": len(paired),
+            "potion_steps": sum(s.potion for s in paired),
             "advantage_rms": scale["branch"][1],
+            "potion_advantage_rms": scale["potion"][1],
             "weight_multiplier": round(multiplier, 3),
             "share_of_big_picture_loss": round(
                 multiplier * len(paired) / (multiplier * len(paired) + ordinary), 4
@@ -949,6 +1031,9 @@ def fit(
             entropy_weight_all = (
                 None if item.entropy_weight is None else item.entropy_weight.to(device)
             )
+            discard_weight_all = (
+                None if item.discard_weight is None else item.discard_weight.to(device)
+            )
             joint_all = torch.zeros(count, device=device)
             entropy_all = torch.zeros(count, device=device)
             terms: dict[str, Tensor] = {}
@@ -960,7 +1045,7 @@ def fit(
                     """This piece's part of a whole-minibatch average."""
                     return x.sum() / n if piece_w is None else (x * piece_w).sum()
 
-                joint, entropy, values = evaluate_planned(model, planned, device)
+                joint, entropy, values, discard_part = evaluate_split(model, planned, device)
                 if (updates + 1) % DRAIN_EVERY == 0:
                     note_forward(device, device_seen)
                 old, adv = old_all[at], adv_all[at]
@@ -984,6 +1069,9 @@ def fit(
                     if entropy_weight_all is None
                     else share(entropy * entropy_weight_all[at])
                 )
+                if discard_weight_all is not None:
+                    # The Discard part of the entropy keeps the discard weight instead.
+                    entropy_term = entropy_term + share(discard_part * discard_weight_all[at])
                 if critic is not None:
                     # The policy network's own terms, then the critic's on the same piece.
                     own: Tensor = policy_loss - entropy_term
@@ -1015,7 +1103,7 @@ def fit(
                 ):
                     part = value.detach()
                     terms[name] = part if name not in terms else terms[name] + part
-                del joint, entropy, values, ratio, surrogate, aux, loss, entropy_term
+                del joint, entropy, values, ratio, surrogate, aux, loss, entropy_term, discard_part
             reference = old_all if proximal_all is None else proximal_all
             joint = joint_all
             nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)

@@ -59,6 +59,9 @@ from spireshift.entity_encoder import (
 ENCODER_ID = "entity-public-items-v2"
 # An action reads these first, so the cap can never cut what the action is.
 ACTION_FIRST = ("verb", "label", "subject")
+# v3 also reads the two history flags before the subject: a long subject (an event
+# option's tooltips) can never push them past the cap.
+ACTION_FIRST_V3 = ("verb", "label", "history", "subject")
 DIGITS = re.compile(r"-?\d+(?:\.\d+)?")
 SUMMARY_TEXT = 24  # longest text kept in a record summary
 MAX_TEXT_NUMBERS = 8
@@ -110,10 +113,16 @@ def is_identity(value: dict[str, Any]) -> bool:
 
 
 class Builder:
-    def __init__(self, split: bool = True, positions: dict[tuple[int, int], int] | None = None):
+    def __init__(
+        self,
+        split: bool = True,
+        positions: dict[tuple[int, int], int] | None = None,
+        version: int = 2,
+    ):
         self.tokens: list[Token] = []
         self.split = split  # actions fold everything into one token
         self.positions = positions or {}
+        self.version = version
 
     def token(self, kind: str, owner: int | None) -> Token:
         made = Token(kind, [], owner_slot=owner, references=[])
@@ -198,6 +207,14 @@ class Builder:
                         parent = token.own_slot if token.own_slot is not None else owner
                         self.item(item, f"{path}/{key}[]", parent)
                     elif nested:
+                        if self.version >= 3 and key.count("/") > 2:
+                            # v3: the items an argument entity holds (a player's hand cards,
+                            # relics and potions, a creature's statuses and powers) are on
+                            # that entity's state token, which the action links to; the
+                            # action keeps their count. v2 added a link per item and copied
+                            # statuses whole, so a targeted action could pass the 96-fact
+                            # cap and lose its last facts (its target role and history).
+                            continue
                         # Inside an action, an item nested in an argument is a link only.
                         slot = slot_of(item.get("entity_id")) or slot_of(
                             item.get("player_entity_id")
@@ -259,8 +276,9 @@ class Builder:
 
     def action(self, candidate: dict[str, Any]) -> Token:
         made = self.token("candidate", None)
-        names = [n for n in ACTION_FIRST if n in candidate]
-        names += sorted(n for n in candidate if n not in ACTION_FIRST)
+        first = ACTION_FIRST_V3 if self.version >= 3 else ACTION_FIRST
+        names = [n for n in first if n in candidate]
+        names += sorted(n for n in candidate if n not in first)
         for name in names:
             # Items with their own slot nested in an action are links to their state token.
             self.fold(made, candidate[name], clean_key(name), None, "candidate", True)
@@ -287,9 +305,9 @@ def positions_of(context: dict[str, Any]) -> dict[tuple[int, int], int]:
     return found
 
 
-def state_tokens(public: dict[str, Any]) -> list[Token]:
+def state_tokens(public: dict[str, Any], version: int = 2) -> list[Token]:
     context = public["context"]
-    state = Builder(positions=positions_of(context))
+    state = Builder(positions=positions_of(context), version=version)
     state.section(context.get("interaction", {}), "interaction")
     state.section(context.get("persistent", {}), "persistent")
     for read in context.get("reads", []):
@@ -298,8 +316,8 @@ def state_tokens(public: dict[str, Any]) -> list[Token]:
     return state.tokens
 
 
-def action_tokens(public: dict[str, Any]) -> list[Token]:
-    actions = Builder(split=False, positions=positions_of(public["context"]))
+def action_tokens(public: dict[str, Any], version: int = 2) -> list[Token]:
+    actions = Builder(split=False, positions=positions_of(public["context"]), version=version)
     for candidate in public["candidates"]:
         action = actions.action(candidate)
         subject = candidate.get("subject") or {}
@@ -309,15 +327,15 @@ def action_tokens(public: dict[str, Any]) -> list[Token]:
     return actions.tokens
 
 
-def encode(public: dict[str, Any]) -> Encoded:
+def encode(public: dict[str, Any], version: int = 2) -> Encoded:
     """Tokens for one public decision. Raise when the menu cannot be read whole."""
     candidates = public["candidates"]
     if not candidates:
         raise ValueError("Never encode an empty public menu")
     if len(candidates) > MAX_ACTION_TOKENS:
         raise ValueError("Public menu exceeds the declared action capacity")
-    tokens = state_tokens(public)[:MAX_STATE_TOKENS]
-    actions = action_tokens(public)
+    tokens = state_tokens(public, version)[:MAX_STATE_TOKENS]
+    actions = action_tokens(public, version)
     if len(actions) != len(candidates):
         raise ValueError("Every candidate must map to exactly one action token")
     every = tokens + actions
@@ -348,6 +366,11 @@ def encode(public: dict[str, Any]) -> Encoded:
         np.asarray(reference_token, dtype=np.int32),
         np.asarray(reference_slot, dtype=np.int32),
     )
+
+
+def encode_v3(public: dict[str, Any]) -> Encoded:
+    """Encoder v3 (main-v12): v2 with an argument entity's statuses linked, not copied."""
+    return encode(public, 3)
 
 
 assert MAX_ATTRIBUTES_PER_TOKEN == 96  # same caps as v1, so v1-trained weights load
