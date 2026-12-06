@@ -45,6 +45,10 @@ PINS = ("artifact_sha256", "artifact_mvid")
 # numbers bound into their text and the offered relic's id. It replaces v61 as v62
 # does; a plan declares one of them. Each build is named by its last patch.
 EVENT_PATCH = "backend-patches/headless-event-facts-v1/event-facts.patch"
+# Game build v64 (main-v11) is v63 plus the reward-release patch
+# (backend-patches/headless-reward-release-v1): a reward set the game has already
+# finished (skipped when the room was left) is released, never offered again.
+REWARD_PATCH = "backend-patches/headless-reward-release-v1/reward-release.patch"
 SPECS: dict[str, dict[str, Any]] = {
     PATCH: {
         "patches": (PATCH,),
@@ -57,6 +61,12 @@ SPECS: dict[str, dict[str, Any]] = {
         "report_schema": "entity-event-facts-game-build-v63",
         "status": "event_facts_build_built",
         "workspace": "artifacts/entity-learning/game-build-v63",
+    },
+    REWARD_PATCH: {
+        "patches": (PATCH, EVENT_PATCH, REWARD_PATCH),
+        "report_schema": "entity-reward-release-game-build-v64",
+        "status": "reward_release_build_built",
+        "workspace": "artifacts/entity-learning/game-build-v64",
     },
 }
 
@@ -73,7 +83,8 @@ def parent_build(root: Path) -> tuple[dict[str, Any], Path]:
 def build(root: Path, out: Path, source: Path | None = None, patch: str = PATCH) -> dict[str, Any]:
     """Compile a build twice from host v61 plus its declared patches (pinned dotnet SDK).
 
-    ``patch`` names the build (``PATCH`` for v62, ``EVENT_PATCH`` for v63); its patches
+    ``patch`` names the build (``PATCH`` for v62, ``EVENT_PATCH`` for v63,
+    ``REWARD_PATCH`` for v64); its patches
     apply in order. ``source`` is the checkout holding this script and the patches
     (default ``root``), so the build can run from a checkout of this branch while the
     outputs land in the working tree that plays the games. Patches are recorded by
@@ -313,10 +324,12 @@ if __name__ == "__main__":
     here = Path.cwd()
     # This script's own checkout (src/spireshift/ -> repository root) holds the patch.
     checkout = Path(__file__).resolve().parents[2]
-    # ``v63`` builds the event-facts build; otherwise v62 (an optional folder may follow).
+    # ``v63`` builds the event-facts build, ``v64`` the reward-release build; otherwise
+    # v62 (an optional folder may follow).
     args = sys.argv[1:]
-    chosen = EVENT_PATCH if args[:1] == ["v63"] else PATCH
-    args = args[1:] if args[:1] == ["v63"] else args
+    named = {"v63": EVENT_PATCH, "v64": REWARD_PATCH}
+    chosen = named.get(args[0], PATCH) if args else PATCH
+    args = args[1:] if args[:1] and args[0] in named else args
     folder = args[0] if args else SPECS[chosen]["workspace"]
     result = build(here, here / folder, checkout, chosen)
     print(json.dumps({k: result[k] for k in ("status", "report_id", "builds")}, indent=1))

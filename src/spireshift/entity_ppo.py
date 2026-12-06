@@ -112,6 +112,14 @@ class Settings:
     # judge), with at most ``branch_weight_cap`` times an ordinary big-picture step.
     branch_share: float = 0.0
     branch_weight_cap: float = 64.0
+    # main-v11: the entropy weight for in-fight steps (two-level credit); big-picture
+    # steps keep ``entropy``. None gives every step ``entropy``.
+    fight_entropy: float | None = None
+    # main-v11: values come from a separate network of the same shape (the critic),
+    # with its own optimizer: the policy network learns only the policy and entropy
+    # terms, the critic only the value and auxiliary terms. Step values for credit are
+    # recomputed with the critic when a round is prepared.
+    separate_critic: bool = False
 
 
 def reward_id(settings: Settings) -> str:
@@ -419,6 +427,10 @@ def prepare(
             final_index.append(i)
         (branches if branch else per_episode).append((steps, episode, next_facts, i))
     bootstrap = dict(zip(final_index, value_of(finals) if finals else [], strict=True))
+    if settings.separate_critic:
+        # The playing network's value outputs are not trained with a separate critic:
+        # every step's value is the critic's, read now on its recorded menu.
+        revalue([s for entries in (per_episode, branches) for e in entries for s in e[0]], value_of)
     prepared.extend(branch_credit(branches, bootstrap, settings, report))
     for steps, episode, next_facts, index in per_episode:
         rewards = episode_rewards(episode, next_facts, settings.hp_reward)
@@ -447,6 +459,19 @@ def prepare(
             steps[t].auxiliary, steps[t].auxiliary_mask = auxiliary[t]
         prepared.extend(steps)
     return prepared
+
+
+# Steps whose recorded menus are decoded and valued at once when a round is revalued.
+REVALUE_CHUNK = 2048
+
+
+def revalue(steps: Sequence[Prepared], value_of: Callable[[list[Encoded]], list[float]]) -> None:
+    """Set each step's value from ``value_of`` on its first recorded menu."""
+    for lo in range(0, len(steps), REVALUE_CHUNK):
+        chunk = steps[lo : lo + REVALUE_CHUNK]
+        values = value_of([s.factors[0][0].encoded() for s in chunk])
+        for step, value in zip(chunk, values, strict=True):
+            step.behavior_value = value
 
 
 def branch_credit(
@@ -692,6 +717,7 @@ class Minibatch:
     auxiliary_mask: Tensor
     levels: dict[bool, list[int]]
     value_mask: Tensor | None = None  # None: every step has a value target
+    entropy_weight: Tensor | None = None  # per-step entropy weight (None: ``entropy``)
 
 
 def normalized(step: Prepared, scale: dict[Any, tuple[float, float]]) -> float:
@@ -725,6 +751,11 @@ def minibatch(
         torch.tensor([s.value_mask for s in chunk])
         if any(s.value_mask != 1.0 for s in chunk)
         else None,
+        None
+        if settings.fight_entropy is None
+        else torch.tensor(
+            [settings.entropy if s.big_picture else settings.fight_entropy for s in chunk]
+        ),
     )
 
 
@@ -764,14 +795,18 @@ def prefetched(make: Callable[[list[int]], Minibatch], batches: list[list[int]])
         worker.join(timeout=5)
 
 
+PROXIMAL_CHUNK = 256
+
+
 def proximal_log_probabilities(
     model: EntityPolicy, steps: list[Prepared], settings: Settings, device: torch.device
 ) -> None:
     """Record each step's answer probability under the weights at the start of this update."""
     model.eval()
     with torch.inference_mode():
-        for lo in range(0, len(steps), settings.minibatch_steps):
-            chunk = steps[lo : lo + settings.minibatch_steps]
+        # Read in chunks of at most PROXIMAL_CHUNK steps, whatever the minibatch size.
+        for lo in range(0, len(steps), PROXIMAL_CHUNK):
+            chunk = steps[lo : lo + PROXIMAL_CHUNK]
             joint, _, _ = evaluate(model, chunk, device)
             for step, value in zip(chunk, joint.tolist(), strict=True):
                 step.proximal_log_probability = value
@@ -786,13 +821,22 @@ def fit(
     device: torch.device,
     seed: int,
     piece_budget: int = PIECE_BUDGET,
+    critic: EntityPolicy | None = None,
+    critic_optimizer: torch.optim.Optimizer | None = None,
 ) -> dict[str, Any]:
     """PPO epochs over one round of steps; stop early if the policy moves too far.
 
     With two-level credit, advantages are normalized within each level (their
     scales differ), every minibatch holds the same mix of the two levels, and
     each level gets its declared share of the policy, value and entropy terms.
+    With a separate critic (``settings.separate_critic``) the value and auxiliary
+    terms train ``critic`` with ``critic_optimizer``, and ``model`` learns only the
+    policy and entropy terms; each network's gradient is clipped on its own.
     """
+    if settings.separate_critic != (critic is not None) or (critic is None) != (
+        critic_optimizer is None
+    ):
+        raise ValueError("A separate critic needs its network and optimizer, and only then")
     if not steps:
         return {"steps": 0, "updates": 0, "stop_reason": "no_experience"}
     two_level = settings.credit == "two_level"
@@ -849,6 +893,8 @@ def fit(
             "weight_capped_fraction": float((weights > settings.stale_weight_cap).mean()),
         }
     model.train()
+    if critic is not None:
+        critic.train()
     updates, stop = 0, "epoch_limit"
     totals: dict[str, list[Tensor]] = {"policy": [], "value": [], "auxiliary": [], "entropy": []}
     kl = 0.0
@@ -896,6 +942,11 @@ def fit(
             aux_mask_all = item.auxiliary_mask.to(device)
             aux_total = aux_mask_all.sum().clamp(min=1)
             optimizer.zero_grad(set_to_none=True)
+            if critic_optimizer is not None:
+                critic_optimizer.zero_grad(set_to_none=True)
+            entropy_weight_all = (
+                None if item.entropy_weight is None else item.entropy_weight.to(device)
+            )
             joint_all = torch.zeros(count, device=device)
             terms: dict[str, Tensor] = {}
             for positions, planned in item.pieces:
@@ -924,6 +975,17 @@ def fit(
                         ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
                     )
                 policy_loss = -share(surrogate)
+                entropy_mean = share(entropy)
+                entropy_term = (
+                    settings.entropy * entropy_mean
+                    if entropy_weight_all is None
+                    else share(entropy * entropy_weight_all[at])
+                )
+                if critic is not None:
+                    # The policy network's own terms, then the critic's on the same piece.
+                    own: Tensor = policy_loss - entropy_term
+                    own.backward()  # type: ignore[no-untyped-call]
+                    _, _, values = evaluate_planned(critic, planned, device)
                 squared = (values[:, 0] - target_all[at]) ** 2
                 if item.value_mask is not None:
                     squared = squared * item.value_mask.to(device)[at]
@@ -932,12 +994,12 @@ def fit(
                     values[:, 1:], aux_target_all[at], reduction="none"
                 )
                 aux_loss = (aux * aux_mask_all[at]).sum() / aux_total
-                entropy_mean = share(entropy)
-                loss = (
-                    policy_loss
-                    + settings.value_coefficient * value_loss
+                value_terms = (
+                    settings.value_coefficient * value_loss
                     + settings.auxiliary_coefficient * aux_loss
-                    - settings.entropy * entropy_mean
+                )
+                loss = (
+                    value_terms if critic is not None else policy_loss + value_terms - entropy_term
                 )
                 loss.backward()
                 joint_all[at] = joint.detach()
@@ -949,11 +1011,14 @@ def fit(
                 ):
                     part = value.detach()
                     terms[name] = part if name not in terms else terms[name] + part
-                del joint, entropy, values, ratio, surrogate, aux, loss
+                del joint, entropy, values, ratio, surrogate, aux, loss, entropy_term
             reference = old_all if proximal_all is None else proximal_all
             joint = joint_all
             nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)
             optimizer.step()
+            if critic is not None and critic_optimizer is not None:
+                nn.utils.clip_grad_norm_(critic.parameters(), settings.gradient_clip)
+                critic_optimizer.step()
             ema_update(ema, model, settings.ema_decay)
             updates += 1
             if updates % DRAIN_EVERY == 0:
@@ -976,6 +1041,8 @@ def fit(
             stop = f"target_kl_after_epoch_{epoch + 1}"
             break
     model.eval()
+    if critic is not None:
+        critic.eval()
     mean_losses = {}
     for name, values_of in totals.items():
         total = 0.0
@@ -995,6 +1062,8 @@ def fit(
         "value_check": checked,
         **({"value_scale": settings.value_scale} if settings.value_scale != 1.0 else {}),
         **({"branch": branch_stats} if branch_stats else {}),
+        **({"critic": "separate"} if critic is not None else {}),
+        **({"fight_entropy": settings.fight_entropy} if settings.fight_entropy is not None else {}),
         **mean_losses,
         "batch_wait_seconds": round(waited, 2),
         **{k: round(v, 3) for k, v in device_seen.items()},

@@ -71,6 +71,8 @@ GAME_BUILD_V62 = "configs/entity-learning/sts2-cli-card-numbers-game-build-v62.j
 PROJECTION_V5 = "configs/entity-learning/sts2-headless-public-card-projection-v5.json"
 GAME_BUILD_V63 = "configs/entity-learning/sts2-cli-event-facts-game-build-v63.json"
 ADAPTER_V2 = "configs/entity-learning/headless-adapter-repinned-v2.json"
+GAME_BUILD_V64 = "configs/entity-learning/sts2-cli-reward-release-game-build-v64.json"
+ADAPTER_V3 = "configs/entity-learning/headless-adapter-repinned-v3.json"
 
 
 # A plateau window no run reaches: the learning rate is held (changed only by hand).
@@ -329,6 +331,47 @@ PLANS["control-v10"] = {
     "train_prefix": "SP1RESH1FTA8EN",
     "continue_from": {"area": "artifacts/entity-learning/main-v8", "round": 60},
     "ppo": PLANS["main-v10"]["ppo"],
+}
+# main-v11 (docs/entity-learning-v11.md): main-v10 with larger learning steps and a
+# separate value network, and two fixes in the games.
+# 1. Minibatches of 4,096 decisions (16x) with the learning rate x4 (square root of
+#    the batch growth, 3.75e-5 to 1.5e-4) and the test-weights average kept over the
+#    same share of a round (0.995 per update at ~920 updates becomes 0.92 at ~58).
+# 2. A separate value network (the critic), a copy of main-v10's network with its own
+#    optimizer, learns the value and auxiliary terms; the playing network learns only
+#    the policy. Step values for credit come from the critic.
+# 3. Entropy 0.003 in fights and 0.01 elsewhere.
+# 4. Game build v64 (add-on v3): a reward set the game already finished is never shown
+#    again (the Act 3 "not currently viewing any reward set" stop).
+# 5. Replays compare The Trial's menus without its clock-random entrant number.
+# Continues from main-v10's latest saved state, with these settings (not its schedule).
+PLANS["main-v11"] = {
+    **PLANS["main-v10"],
+    "area": "artifacts/entity-learning/main-v11",
+    "train_prefix": "SP1RESH1FTA8EP",
+    "continue_from": {"area": "artifacts/entity-learning/main-v10", "round": "latest"},
+    "runs_per_round": 384,
+    "game_build": GAME_BUILD_V64,
+    "adapter": ADAPTER_V3,
+    "ppo": {
+        **PLANS["main-v10"]["ppo"],
+        "learning_rate": 1.5e-4,
+        "minibatch_steps": 4096,
+        "ema_decay": 0.92,
+        "fight_entropy": 0.003,
+        "separate_critic": True,
+    },
+}
+# Short live check of main-v11 (a few minutes): main-v10's latest state, two tiny
+# rounds of 8 runs, so round 2 plays own practice and branches. Nothing is promoted.
+PLANS["control-v11"] = {
+    **PLANS["control-v10"],
+    "area": "artifacts/entity-learning/control-v11",
+    "train_prefix": "SP1RESH1FTA8ES",
+    "continue_from": {"area": "artifacts/entity-learning/main-v10", "round": "latest"},
+    "game_build": GAME_BUILD_V64,
+    "adapter": ADAPTER_V3,
+    "ppo": PLANS["main-v11"]["ppo"],
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -842,6 +885,14 @@ class Trainer:
                     raise ValueError("The earlier run is not at the declared round")
                 model.load_state_dict(saved["model"])
                 ema.load_state_dict(saved["ema"])
+                if self.settings.separate_critic and "critic" not in saved:
+                    # The critic starts as a copy of the earlier run's network (whose
+                    # value outputs it continues), with that network's optimizer moments.
+                    saved = {
+                        **saved,
+                        "critic": saved["model"],
+                        "critic_optimizer": saved["optimizer"],
+                    }
             converted = origin is not None
             schedule = {
                 "learning_rate": self.settings.learning_rate,
@@ -913,6 +964,7 @@ class Trainer:
             optimizer.load_state_dict(saved["optimizer"])
         for group in optimizer.param_groups:
             group["lr"] = progress["schedule"]["learning_rate"]
+        critic, critic_optimizer = self.critic(saved, model, optimizer, progress, device)
         conversion = progress.get("value_head_conversion")
         if converted and conversion is not None:
             # The earlier run's value output in this run's value units (recorded at start).
@@ -1013,7 +1065,7 @@ class Trainer:
                 pairing: dict[str, Any] = {}
                 steps = prepare(
                     clean,
-                    value_function(model, device),
+                    value_function(model if critic is None else critic, device),
                     self.settings,
                     encoder_for(self.config.encoder),
                     pairing,
@@ -1026,7 +1078,17 @@ class Trainer:
                 watch.mark("prepared", release_free_memory())
                 watch.phase = "learning"
                 t = time.monotonic()
-                work = fit(model, ema, optimizer, steps, self.settings, device, seed=r)
+                work = fit(
+                    model,
+                    ema,
+                    optimizer,
+                    steps,
+                    self.settings,
+                    device,
+                    seed=r,
+                    critic=critic,
+                    critic_optimizer=critic_optimizer,
+                )
                 del steps
                 fit_seconds = time.monotonic() - t
                 if device.type == "mps":
@@ -1068,13 +1130,13 @@ class Trainer:
                         sources_played=launched.sources,
                         sources_taken=taken,
                     )
-                self.update_schedule(progress, entry, optimizer)
+                self.update_schedule(progress, entry, optimizer, critic_optimizer)
                 progress["rounds"].append(entry)
                 progress.pop("round_in_progress", None)
                 if "round_ahead" in progress:
                     progress["round_in_progress"] = progress.pop("round_ahead")
                 last_end = time.monotonic()
-                self.save_state(state_path, model, ema, optimizer, r)
+                self.save_state(state_path, model, ema, optimizer, r, critic, critic_optimizer)
                 self.prune(r)
                 atomic_json(progress_path, progress)
                 print(json.dumps(round_line(entry)), flush=True)
@@ -1270,7 +1332,11 @@ class Trainer:
         }
 
     def update_schedule(
-        self, progress: dict[str, Any], entry: dict[str, Any], optimizer: torch.optim.Optimizer
+        self,
+        progress: dict[str, Any],
+        entry: dict[str, Any],
+        optimizer: torch.optim.Optimizer,
+        critic_optimizer: torch.optim.Optimizer | None = None,
     ) -> None:
         """Halve the learning rate and double the runs when training floors stop improving."""
         schedule = progress["schedule"]
@@ -1297,8 +1363,40 @@ class Trainer:
                     "level": level,
                 }
             )
-            for group in optimizer.param_groups:
-                group["lr"] = schedule["learning_rate"]
+            for opt in (optimizer, critic_optimizer):
+                for group in [] if opt is None else opt.param_groups:
+                    group["lr"] = schedule["learning_rate"]
+
+    def critic(
+        self,
+        saved: dict[str, Any] | None,
+        model: EntityPolicy,
+        optimizer: torch.optim.Optimizer,
+        progress: dict[str, Any],
+        device: torch.device,
+    ) -> tuple[EntityPolicy | None, torch.optim.Optimizer | None]:
+        """The separate value network and its optimizer (None, None without one).
+
+        A saved state that holds no critic yet (a continued run's first round) starts it
+        as a copy of the playing network and its optimizer state, as saved.
+        """
+        if not self.settings.separate_critic:
+            return None, None
+        critic = EntityPolicy(model.config)
+        start = model.state_dict() if saved is None else saved.get("critic", saved["model"])
+        critic.load_state_dict(start)
+        critic.to(device)
+        critic_optimizer = torch.optim.AdamW(
+            critic.parameters(),
+            lr=progress["schedule"]["learning_rate"],
+            weight_decay=self.settings.weight_decay,
+        )
+        if saved is not None:
+            critic_optimizer.load_state_dict(saved.get("critic_optimizer", saved["optimizer"]))
+        for group in critic_optimizer.param_groups:
+            group["lr"] = progress["schedule"]["learning_rate"]
+        progress.setdefault("critic", {"start_id": model_identity(critic)})
+        return critic, critic_optimizer
 
     def start_state(self, progress: dict[str, Any]) -> dict[str, Any]:
         """The state a continued run started from, when it stopped before round 1 ended.
@@ -1338,18 +1436,21 @@ class Trainer:
         ema: EntityPolicy,
         optimizer: torch.optim.Optimizer,
         r: int,
+        critic: EntityPolicy | None = None,
+        critic_optimizer: torch.optim.Optimizer | None = None,
     ) -> None:
         tmp = path.with_suffix(".tmp")
-        torch.save(
-            {
-                "config": model.config.__dict__,
-                "model": {k: v.cpu() for k, v in model.state_dict().items()},
-                "ema": {k: v.cpu() for k, v in ema.state_dict().items()},
-                "optimizer": optimizer.state_dict(),
-                "round": r,
-            },
-            tmp,
-        )
+        state: dict[str, Any] = {
+            "config": model.config.__dict__,
+            "model": {k: v.cpu() for k, v in model.state_dict().items()},
+            "ema": {k: v.cpu() for k, v in ema.state_dict().items()},
+            "optimizer": optimizer.state_dict(),
+            "round": r,
+        }
+        if critic is not None and critic_optimizer is not None:
+            state["critic"] = {k: v.cpu() for k, v in critic.state_dict().items()}
+            state["critic_optimizer"] = critic_optimizer.state_dict()
+        torch.save(state, tmp)
         os.replace(tmp, path)
 
     def prune(self, r: int) -> None:

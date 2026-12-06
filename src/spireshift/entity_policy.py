@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import zlib
 from dataclasses import dataclass, field
 from typing import Any
@@ -158,9 +159,42 @@ class PairChooser(Chooser):
         return (first, second)[self.side]
 
 
+# The Trial event numbers its entrant from the game's clock-seeded cosmetic random
+# source (Trial.CalculateVars: Rng.Chaotic, seeded with the current time), so the same
+# recorded game shows another number when replayed. The number only decorates the text
+# (the verdicts use the seeded event random source). A replay identity masks it in Trial
+# menus; the player's input is unchanged.
+TRIAL_EVENT = b'"event_id":"TRIAL"'
+ENTRANT = re.compile(r"Entrant \d+")
+
+
+def mask_entrant(value: Any) -> Any:
+    """A Trial menu with its entrant number replaced, in texts and option numbers."""
+    if isinstance(value, str):
+        return ENTRANT.sub("Entrant #", value)
+    if isinstance(value, list):
+        return [mask_entrant(item) for item in value]
+    if isinstance(value, dict):
+        masked = {key: mask_entrant(item) for key, item in value.items()}
+        numbers = masked.get("variables")
+        if isinstance(numbers, dict) and "EntrantNumber" in numbers:
+            masked["variables"] = {**numbers, "EntrantNumber": "#"}
+        return masked
+    return value
+
+
+def replay_identity(raw: bytes) -> bytes:
+    """The bytes a replay compares: the menu itself, or a Trial menu with its entrant
+    number masked. Every other menu's bytes are returned unchanged."""
+    if TRIAL_EVENT not in raw:
+        return raw
+    return json.dumps(mask_entrant(json.loads(raw)), separators=(",", ":")).encode()
+
+
 def effective_digest(blob: bytes) -> str:
-    """Short identity of one recorded guarded menu (its packed public input)."""
-    return hashlib.sha256(zlib.decompress(blob)).hexdigest()[:24]
+    """Short identity of one recorded guarded menu (its packed public input), with a
+    Trial menu's cosmetic entrant number masked (see replay_identity)."""
+    return hashlib.sha256(replay_identity(zlib.decompress(blob))).hexdigest()[:24]
 
 
 @dataclass
