@@ -77,6 +77,20 @@ def potion_answers(public: dict[str, Any]) -> tuple[tuple[int, ...], tuple[int, 
     return tuple(use), tuple(discard)
 
 
+def removal_answers(public: dict[str, Any]) -> tuple[int, ...]:
+    """Indices of the menu's card-removal answers: a shop's removal service (subject role
+    "card_removal"), which opens the card list of the deck."""
+    return tuple(
+        i
+        for i, candidate in enumerate(public["candidates"])
+        if (candidate.get("subject") or {}).get("role") == "card_removal"
+    )
+
+
+# Answer groups a grouped pair can draw side 0 from (side 1 draws from the rest).
+GROUPS = ("drink", "discard", "remove")
+
+
 @dataclass
 class Chooser:
     model: Player
@@ -86,6 +100,8 @@ class Chooser:
     last: Scored | None = None
     # The current menu's potion answers (drink, discard), set before each select.
     potions: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
+    # The current menu's card-removal answers (main-v13), set before each select.
+    removals: tuple[int, ...] = ()
 
     def __call__(self, public: dict[str, Any]) -> dict[str, Any]:
         effective, indices, forced = self.navigation.view(public)
@@ -99,6 +115,7 @@ class Chooser:
         key = f"{CONTRACT}|{self.seed}|{self.draws}"
         self.draws += 1
         self.potions = potion_answers(effective)
+        self.removals = removal_answers(effective)
         selected = self.select(logs, key)
         self.last = Scored(
             pack(effective), encoded, selected, logs[selected], values[0], self.potions[1]
@@ -181,25 +198,26 @@ class PairChooser(Chooser):
     pair: tuple[str, str] | None = None
     side: int = 0
     weight: float | None = None
-    # main-v12 potion pairs: "drink" (side 0 drinks a potion, side 1 does anything else)
-    # or "discard" (side 0 discards one, side 1 does anything else). Each side draws from
-    # the policy restricted to its group; ``weight`` is then the policy's probability of
-    # side 0's group (see entity_ppo.branch_credit). None: an ordinary pair.
-    potion: str | None = None
+    # Grouped pairs: "drink" (main-v12: side 0 drinks a potion, side 1 does anything
+    # else), "discard" (side 0 discards one, side 1 does anything else) or "remove"
+    # (main-v13: side 0 opens a shop's card removal, side 1 does anything else). Each side
+    # draws from the policy restricted to its group; ``weight`` is then the policy's
+    # probability of side 0's group (see entity_ppo.branch_credit). None: an ordinary pair.
+    group: str | None = None
 
     def select(self, logs: list[float], key: str) -> int:
         if self.pair is None or self.model.greedy or len(logs) < 2:
-            if self.pair is not None and self.potion is not None:
-                raise ValueError("A potion pair's menu must offer two groups of answers")
+            if self.pair is not None and self.group is not None:
+                raise ValueError("A grouped pair's menu must offer two groups of answers")
             return super().select(logs, key)
         if key != f"{CONTRACT}|{self.pair[self.side]}|0":
             raise ValueError("A branch's first answer must be its stream's first draw")
-        if self.potion is not None:
+        if self.group is not None:
             use, discard = self.potions
-            group = {"drink": use, "discard": discard}[self.potion]
+            group = {"drink": use, "discard": discard, "remove": self.removals}[self.group]
             others = tuple(i for i in range(len(logs)) if i not in group)
             if not group or not others:
-                raise ValueError("A potion pair's menu must offer two groups of answers")
+                raise ValueError("A grouped pair's menu must offer two groups of answers")
             first = sample_within(logs, group, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
             second = sample_within(logs, others, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
             self.weight = math.fsum(math.exp(logs[i]) for i in group)

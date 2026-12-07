@@ -65,7 +65,7 @@ from spireshift.entity_model import (
     forward_all,
     step_up,
 )
-from spireshift.entity_policy import unpack
+from spireshift.entity_policy import public_facts, unpack
 
 REWARD_ID = "entity-progress-reward-v1"
 FLOOR_REWARD = 0.01
@@ -124,6 +124,10 @@ class Settings:
     # concerns its potion Discard answers (whether to discard, and which), so the raised
     # ``entropy`` outside fights does not make discards more likely. None: no split.
     discard_entropy: float | None = None
+    # main-v13: the weight cap for grouped pairs' steps (potion and removal pairs), in
+    # place of ``branch_weight_cap``; a start's replays share its weight. None: the same
+    # cap as every pair.
+    group_weight_cap: float | None = None
 
 
 def reward_id(settings: Settings) -> str:
@@ -146,6 +150,8 @@ class Prepared:
     value_mask: float = 1.0  # 0: no value target (branch decisions)
     discard: tuple[int, ...] = ()  # potion Discard answers in the first menu (main-v12)
     potion: bool = False  # a potion pair's decision (credited against the critic)
+    removal: bool = False  # a removal pair's decision (main-v13; against the critic)
+    replays: int = 1  # pairs played from this decision's start (they share its weight)
     in_fight: bool = False  # a branch decision made inside a fight (fight entropy)
 
 
@@ -412,6 +418,8 @@ def prepare(
     final_index: list[int] = []
     per_episode: list[tuple[list[Prepared], dict[str, Any], dict[str, Any] | None, int]] = []
     branches: list[tuple[list[Prepared], dict[str, Any], dict[str, Any] | None, int]] = []
+    marks: list[Encoded] = []
+    mark_index: list[int] = []
     for i, episode in enumerate(episodes):
         branch = episode.get("kind") == "branch"
         recorded = episode["steps"][:1] if branch else episode["steps"]
@@ -433,13 +441,18 @@ def prepare(
             next_facts = {**public_facts(public), "in_fight": bool(episode.get("final_in_fight"))}
             finals.append(encoder(public))
             final_index.append(i)
+        if branch and episode.get("checkpoint"):
+            # main-v13: the menu after the branch's next elite or boss fight, valued below.
+            marks.append(encoder(unpack(episode["checkpoint"]["public"])))
+            mark_index.append(i)
         (branches if branch else per_episode).append((steps, episode, next_facts, i))
     bootstrap = dict(zip(final_index, value_of(finals) if finals else [], strict=True))
+    marked = dict(zip(mark_index, value_of(marks) if marks else [], strict=True))
     if settings.separate_critic:
         # The playing network's value outputs are not trained with a separate critic:
         # every step's value is the critic's, read now on its recorded menu.
         revalue([s for entries in (per_episode, branches) for e in entries for s in e[0]], value_of)
-    prepared.extend(branch_credit(branches, bootstrap, settings, report))
+    prepared.extend(branch_credit(branches, bootstrap, settings, report, marked))
     for steps, episode, next_facts, index in per_episode:
         rewards = episode_rewards(episode, next_facts, settings.hp_reward)
         if settings.value_scale != 1.0:
@@ -487,6 +500,7 @@ def branch_credit(
     bootstrap: dict[int, float],
     settings: Settings,
     report: dict[str, Any] | None = None,
+    marked: dict[int, float] | None = None,
 ) -> list[Prepared]:
     """One step per branch decision, credited by its pair.
 
@@ -500,8 +514,16 @@ def branch_credit(
     estimate for two answers drawn without replacement. Nothing else is learned from
     branch games. Only a single-menu answer drawn as a pair is credited; a pair missing
     a side (a failed game) is skipped.
+
+    Grouped pairs (potion pairs, main-v12; removal pairs, main-v13) are credited against
+    the critic instead (see below). A potion pair declared with ``score: "elite_boss"``
+    (main-v13) is scored at the menu after its next elite or boss fight: its rewards up
+    to there plus the critic's value of that menu (``marked``, by episode index), or its
+    whole result when the game ended first. A side still played to the end of the game
+    also reports its whole result, to check that score (reports only).
     """
     sides: dict[str, dict[int, tuple[Prepared, float, tuple[int, ...], float, dict[str, Any]]]] = {}
+    whole: dict[str, dict[int, float]] = {}
     unweighted = 0
     for steps, episode, next_facts, index in branches:
         weight = episode["branch"].get("weight")
@@ -511,6 +533,23 @@ def branch_credit(
         rewards = episode_rewards(episode, next_facts, settings.hp_reward)
         last = bootstrap.get(index, 0.0) if episode["status"] in BOOTSTRAPPED else 0.0
         result = settings.value_scale * math.fsum(rewards) + last
+        mark = episode.get("checkpoint")
+        if episode["branch"].get("score") == "elite_boss" and episode["status"] != "horizon":
+            # Played on to the game's end: keep the whole result for the check.
+            whole.setdefault(episode["branch"]["pair"], {})[episode["branch"]["side"]] = result
+        if (
+            episode["branch"].get("score") == "elite_boss"
+            and mark
+            and episode["status"] != "horizon"
+        ):
+            # Played on past its scoring menu: score it there.
+            k = int(mark["decisions"])
+            if not 1 <= k <= len(episode["steps"]) or marked is None or index not in marked:
+                raise ValueError("A branch's scoring menu is not in its recorded game")
+            upto = {**episode, "steps": episode["steps"][:k], "status": "horizon"}
+            facts = {**public_facts(unpack(mark["public"])), "in_fight": False}
+            early = episode_rewards(upto, facts, settings.hp_reward)
+            result = settings.value_scale * math.fsum(early) + marked[index]
         answer = tuple(int(action) for _, action in episode["steps"][0]["factors"])
         sides.setdefault(episode["branch"]["pair"], {})[episode["branch"]["side"]] = (
             steps[0],
@@ -524,21 +563,26 @@ def branch_credit(
     detail: list[dict[str, Any]] = []
     same = unpaired = mismatched = 0
     gaps: list[float] = []
-    for pair in sides.values():
+    checks: list[tuple[float, float]] = []
+    for key, pair in sides.items():
         if sorted(pair) != [0, 1]:
             unpaired += 1
             continue
         (a, ra, xa, wa, ea), (b, rb, xb, wb, eb) = pair[0], pair[1]
         potion = ea["branch"].get("potion")
+        group = ea["branch"].get("group") or potion
         if (
             xa == xb
             or not math.isclose(wa, wb, rel_tol=1e-9)
-            or potion != eb["branch"].get("potion")
+            or group != (eb["branch"].get("group") or eb["branch"].get("potion"))
         ):
             same += xa == xb  # neither happens when both sides drew as a pair
             mismatched += xa != xb
             continue
-        if potion:
+        a.replays = b.replays = int(ea["branch"].get("replays", 1))
+        if sorted(whole.get(key, {})) == [0, 1]:
+            checks.append((ra - rb, whole[key][0] - whole[key][1]))
+        if group:
             # A potion pair (main-v12): side a drew from the policy restricted to the
             # potion answers G (drink, or discard), side b from the rest; w = P(G). For any
             # baseline c fixed before the draws, P(G) (R_a - c) on a's log-probability
@@ -547,9 +591,12 @@ def branch_credit(
             # c * sum_x grad pi(x) = 0). c is the critic's value of the shared menu. The
             # other side's result is not a valid baseline here: it would add
             # grad P(G) (E[R | G] - E[R | not G]) a second time.
+            # Removal pairs (main-v13) are credited the same way, with G the card-removal
+            # answers.
             baseline = 0.5 * (a.behavior_value + b.behavior_value)
             a.advantage, b.advantage = wa * (ra - baseline), (1 - wa) * (rb - baseline)
-            a.potion = b.potion = True
+            a.potion = b.potion = bool(potion)
+            a.removal = b.removal = group == "remove"
             a.in_fight = b.in_fight = bool(ea["steps"][0]["facts"].get("in_fight"))
         else:
             # Unbiased credit for two answers drawn without replacement (``pair_weight``).
@@ -583,6 +630,7 @@ def branch_credit(
             not_paired_draws=unweighted,
             weight_mismatch=mismatched,
             mean_result_gap=round(statistics.fmean(gaps), 5) if gaps else None,
+            **({"score_check": score_check(checks)} if checks else {}),
             by_menu={
                 k: {
                     "compared": v["compared"],
@@ -593,6 +641,22 @@ def branch_credit(
             compared_pairs=detail,
         )
     return out
+
+
+def score_check(pairs: Sequence[tuple[float, float]]) -> dict[str, Any]:
+    """How the early score of potion pairs played to the end compares with their whole
+    results (reports only): per pair, (early gap, whole gap) between its two sides."""
+    tie = 1e-9  # equal outcomes summed along different reward lists can differ by rounding
+    decided = [(e, w) for e, w in pairs if abs(e) > tie and abs(w) > tie]
+    return {
+        "pairs": len(pairs),
+        "early_ties": sum(abs(e) <= tie for e, _ in pairs),
+        "whole_ties": sum(abs(w) <= tie for _, w in pairs),
+        "same_order": sum((e > 0) == (w > 0) for e, w in decided),
+        "both_decided": len(decided),
+        "mean_early_gap": round(statistics.fmean(abs(e) for e, _ in pairs), 5),
+        "mean_whole_gap": round(statistics.fmean(abs(w) for _, w in pairs), 5),
+    }
 
 
 def answer_label(episode: dict[str, Any]) -> str | None:
@@ -780,10 +844,15 @@ class Minibatch:
     discard_weight: Tensor | None = None
 
 
+def pair_scale(step: Prepared) -> str:
+    """The scale group of a paired branch step: potion, removal or an ordinary pair."""
+    return "potion" if step.potion else "removal" if step.removal else "branch"
+
+
 def normalized(step: Prepared, scale: dict[Any, tuple[float, float]]) -> float:
-    """Advantage normalized within its group: fight, big-picture, paired branch or potion
-    pair."""
-    mean, std = scale[("potion" if step.potion else "branch") if step.branch else step.big_picture]
+    """Advantage normalized within its group: fight, big-picture, paired branch, potion
+    pair or removal pair."""
+    mean, std = scale[pair_scale(step) if step.branch else step.big_picture]
     return (step.advantage - mean) / std
 
 
@@ -926,27 +995,39 @@ def fit(
         # Each pair's two advantages are opposite, so the group mean is zero by design.
         # Potion pairs (credited against the critic) are scaled on their own, unshifted:
         # a shift would change their unbiased estimate.
-        for key, members in (
-            ("branch", [s for s in paired if not s.potion]),
-            ("potion", [s for s in paired if s.potion]),
-        ):
+        for key in ("branch", "potion", "removal"):
+            members = [s for s in paired if pair_scale(s) == key]
             gaps = np.array([s.advantage for s in members] or [0.0])
             scale[key] = (0.0, float(np.sqrt((gaps**2).mean())) + 1e-8)
         ordinary = sum(s.big_picture for s in judged)
-        multiplier = min(
-            settings.branch_weight_cap,
-            settings.branch_share / (1 - settings.branch_share) * ordinary / len(paired),
+        uncapped = settings.branch_share / (1 - settings.branch_share) * ordinary / len(paired)
+        multiplier = min(settings.branch_weight_cap, uncapped)
+        # main-v13: grouped pairs (potion, removal) may have their own cap; the replays of
+        # one start share its weight.
+        grouped = min(
+            settings.branch_weight_cap
+            if settings.group_weight_cap is None
+            else settings.group_weight_cap,
+            uncapped,
         )
         for s in paired:
-            s.weight = multiplier
+            s.weight = (grouped if s.potion or s.removal else multiplier) / s.replays
+        total = math.fsum(s.weight for s in paired)
         branch_stats = {
             "steps": len(paired),
             "potion_steps": sum(s.potion for s in paired),
+            "removal_steps": sum(s.removal for s in paired),
             "advantage_rms": scale["branch"][1],
             "potion_advantage_rms": scale["potion"][1],
+            "removal_advantage_rms": scale["removal"][1],
             "weight_multiplier": round(multiplier, 3),
-            "share_of_big_picture_loss": round(
-                multiplier * len(paired) / (multiplier * len(paired) + ordinary), 4
+            "group_weight_multiplier": round(grouped, 3),
+            "share_of_big_picture_loss": round(total / (total + ordinary), 4),
+            "potion_share_of_big_picture_loss": round(
+                math.fsum(s.weight for s in paired if s.potion) / (total + ordinary), 4
+            ),
+            "removal_share_of_big_picture_loss": round(
+                math.fsum(s.weight for s in paired if s.removal) / (total + ordinary), 4
             ),
         }
     if two_level:

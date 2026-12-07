@@ -17,6 +17,8 @@
 #   scripts/run-entity-learning-v1.sh train main-v11 --processes 8   # main-v10 + 4,096-decision batches, separate critic, fight entropy 0.003, game build v64
 #   scripts/run-entity-learning-v1.sh train control-v12 --processes 8 # short check of main-v12 (needs main-v11 stopped)
 #   scripts/run-entity-learning-v1.sh train main-v12 --processes 8   # main-v11 + whole-game branches, entropy 0.02 / lambda 0.998 outside fights, choice log, cosine rate, act map, potion pairs, Discard entropy 0.01, kept records
+#   scripts/run-entity-learning-v1.sh train control-v13 --processes 8 # short check of main-v13 (needs main-v12 stopped)
+#   scripts/run-entity-learning-v1.sh train main-v13 --processes 8   # main-v12 + removal pairs, early-scored replayed potion pairs, Discard entropy 0.003, cap 32 for potion/removal pairs
 #   scripts/run-entity-learning-v1.sh trace main-v5 --checkpoint PATH --games 16 --processes 8   # greedy menu trace
 #   scripts/run-entity-learning-v1.sh screens main-v7 --checkpoint PATH --games 2 --fights 4   # keep every screen, count card numbers, play practice fights
 #   scripts/run-entity-learning-v1.sh handoff main-v7 --checkpoint PATH --games 4   # card-reward hand-off check (host v61)
