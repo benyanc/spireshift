@@ -500,6 +500,60 @@ PLANS["control-v13"] = {
     "learning_rate_decay": PLANS["main-v13"]["learning_rate_decay"],
     "ppo": PLANS["main-v13"]["ppo"],
 }
+# main-v13's next step (docs/entity-learning-v14.md), after its round 30 test (floors
+# flat near 28, 63% of drink pairs tied, removals mostly threw out good cards, Act 2
+# ended 69 of 128 test games). Seven changes, each reported on its own:
+# 1. A new, slower learning-rate cosine: 1.2e-4 to 5e-5 over 100 rounds, then held.
+# 2. Card-pick pairs: 6 a round at card menus asking to remove a card and 8 at menus
+#    asking to upgrade one (read from the public prompt); two different picks drawn from
+#    the policy, ordinary pair credit. The generic card_selection pairs stay.
+# 3. Drink pairs: the side that does not drink keeps that potion until the end of its
+#    next elite or boss fight, the fight the pair is scored at (HoldPairChooser), and 75%
+#    of drink pairs start in elite or boss fights.
+# 4. Boss practice: 6 / 12 / 4 starts in Acts 1 / 2 / 3 (was 8 / 8 / 4), each act's
+#    starts drawn in proportion to each boss's smoothed loss rate in the round's runs.
+# 5. Rest-site pairs never start at full HP; 70% of them start at 70% HP or more.
+# 6. Reports: the fight that ended each lost game (type, act, floor, enemies, HP).
+# 7. A one-line console per round, and each test paired game by game with the one before.
+# Continues from main-v13's latest saved state; everything else is main-v13's.
+PLANS["main-v14"] = {
+    **PLANS["main-v13"],
+    "area": "artifacts/entity-learning/main-v14",
+    "train_prefix": "SP1RESH1FTA8EA",
+    "continue_from": {"area": "artifacts/entity-learning/main-v13", "round": "latest"},
+    "learning_rate_decay": {"to": 5e-5, "rounds": 100},
+    "pick_pairs": {"remove": 6, "upgrade": 8},
+    "potion_hold": True,
+    "drink_elite_boss_share": 0.75,
+    "boss_practice": "loss_rate",
+    "own_fight_starts": {
+        **PLANS["main-v13"]["own_fight_starts"],
+        "boss": {"1": 6, "2": 12, "3": 4},
+    },
+    "rest_site_hp": {"at_least": 0.7, "share": 0.7},
+    "console": "short",
+    "ppo": {**PLANS["main-v13"]["ppo"], "learning_rate": 1.2e-4},
+}
+# Short live check of main-v14: main-v13's latest state, two tiny rounds of 8 runs, so
+# round 2 plays card-pick pairs, held drink pairs and weighted boss practice, and a tiny
+# test panel. Nothing is promoted.
+PLANS["control-v14"] = {
+    **PLANS["control-v13"],
+    "area": "artifacts/entity-learning/control-v14",
+    "train_prefix": "SP1RESH1FTA8E2",
+    "continue_from": {"area": "artifacts/entity-learning/main-v13", "round": "latest"},
+    "branch_points": {"rest_site": 1, "card_selection": 1},
+    "potion_pairs": {"drink": 2},
+    "removal_pairs": 1,
+    "pick_pairs": {"remove": 1, "upgrade": 1},
+    "potion_hold": True,
+    "drink_elite_boss_share": PLANS["main-v14"]["drink_elite_boss_share"],
+    "boss_practice": "loss_rate",
+    "rest_site_hp": PLANS["main-v14"]["rest_site_hp"],
+    "console": "short",
+    "learning_rate_decay": PLANS["main-v14"]["learning_rate_decay"],
+    "ppo": PLANS["main-v14"]["ppo"],
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -538,6 +592,7 @@ def write_choice_log(path: Path, games: list[dict[str, Any]]) -> None:
             "won": g.get("won"),
             "maximum_floor": g.get("maximum_floor"),
             "completed_acts": g.get("completed_acts"),
+            "ending": ending_fight(g),
             "choices": g.get("choice_log"),
             "bosses": [
                 {
@@ -633,6 +688,49 @@ def run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
         "mean_floor": round(statistics.fmean(floors), 3) if floors else None,
         "decisions": sum(r.get("decisions", 0) for r in results),
         "deck": deck_summary(finished),
+        "endings": ending_summary(finished),
+    }
+
+
+def ending_fight(result: dict[str, Any]) -> dict[str, Any] | None:
+    """What ended a lost game (main-v14, reports only): the fight it died in (type, act,
+    floor, enemies, HP at its start) or, for a death outside fights, the floor."""
+    if result.get("status") != "died":
+        return None
+    fights = result.get("fights") or []
+    if fights and fights[-1].get("won") is False:
+        f = fights[-1]
+        return {
+            "in_fight": True,
+            **{k: f.get(k) for k in ("type", "act", "floor", "enemies", "hp_start")},
+            "max_hp": f.get("max_hp_start"),
+        }
+    return {"in_fight": False, "floor": result.get("maximum_floor")}
+
+
+def ending_summary(runs: list[dict[str, Any]], top: int = 8) -> dict[str, Any]:
+    """Lost games by the fight that ended them: per act and fight type, and the enemy
+    groups that ended the most games with the mean HP fraction they were met at."""
+    where: Counter[str] = Counter()
+    groups: dict[str, list[float]] = {}
+    for r in runs:
+        end = ending_fight(r)
+        if end is None:
+            continue
+        if not end["in_fight"]:
+            where["outside_fights"] += 1
+            continue
+        where[f"act{end['act']}:{end['type']}"] += 1
+        name = f"act{end['act']} {end['type']} {'+'.join(end['enemies'] or [])}"
+        groups.setdefault(name, []).append((end["hp_start"] or 0) / max(1, end["max_hp"] or 1))
+    ranked = sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:top]
+    return {
+        "deaths": sum(where.values()),
+        "by_act_and_type": dict(sorted(where.items())),
+        "top_enemies": [
+            {"enemies": k, "deaths": len(v), "hp_fraction_at_start": round(statistics.fmean(v), 3)}
+            for k, v in ranked
+        ],
     }
 
 
@@ -716,6 +814,82 @@ def recent_tests(developments: list[dict[str, Any]], count: int = 3) -> dict[str
     }
 
 
+def paired_difference(
+    before: dict[str, Any], after: dict[str, Any], label: str | None = None
+) -> dict[str, Any] | None:
+    """Per fixed test game, the floor reached now minus at the earlier test (main-v14).
+
+    Pairing by game removes most of the luck of which worlds are easy: the 95% range is
+    1.96 standard errors of the per-game differences. Failed or missing games are left
+    out of both."""
+    earlier = {
+        g["seed"]: g["maximum_floor"]
+        for g in before.get("games_detail", [])
+        if g.get("maximum_floor") is not None
+    }
+    diffs = [
+        g["maximum_floor"] - earlier[g["seed"]]
+        for g in after.get("games_detail", [])
+        if g.get("maximum_floor") is not None and g["seed"] in earlier
+    ]
+    if len(diffs) < 2:
+        return None
+    mean = statistics.fmean(diffs)
+    half = 1.96 * statistics.stdev(diffs) / math.sqrt(len(diffs))
+    return {
+        "against": label or f"round {before.get('round')}",
+        "games": len(diffs),
+        "mean_floor_difference": round(mean, 2),
+        "range_95": round(half, 2),
+        "higher": sum(d > 0 for d in diffs),
+        "lower": sum(d < 0 for d in diffs),
+        "same": sum(d == 0 for d in diffs),
+    }
+
+
+def short_round(entry: dict[str, Any]) -> str:
+    """One console line per round (main-v14); the whole round is in progress.json."""
+    runs = entry["runs"]
+    finished, interval = entry.get("finished_at"), entry.get("round_interval_seconds")
+    when = "" if finished is None else clock(finished)
+    minutes = "" if interval is None else f" | {interval / 60:.1f} min"
+    following = (
+        "" if finished is None or interval is None else f" | next ~{clock(finished + interval)}"
+    )
+    practice = []
+    for kind, acts in sorted((entry.get("own_fights") or {}).items()):
+        fights = sum(a["fights"] for a in acts.values())
+        won = sum(a["won"] for a in acts.values())
+        if fights:
+            practice.append(f"{kind} {won}/{fights}")
+    pairs = (entry.get("branches") or {}).get("compared")
+    return (
+        f"r{entry['round']} {when}{minutes} | floor {runs.get('mean_floor')} | "
+        f"Act1 {runs.get('act1_clears')} Act2 {runs.get('act2_clears')} "
+        f"wins {runs.get('wins')} / {runs.get('games')}"
+        f"{' | practice ' + ', '.join(practice) if practice else ''}"
+        f"{'' if pairs is None else f' | pairs {pairs}'}"
+        f" | lr {entry['learning_rate']:.3g} | failed {runs.get('failed')}{following}"
+    )
+
+
+def short_test(development: dict[str, Any]) -> str:
+    """The test's paired comparison and where its games ended, in two short lines."""
+    paired = development.get("paired_vs_previous")
+    first = (
+        "paired: no earlier test"
+        if paired is None
+        else (
+            f"paired vs {paired['against']}: {paired['mean_floor_difference']:+.2f} "
+            f"± {paired['range_95']:.2f} floors ({paired['games']} games; "
+            f"higher {paired['higher']}, lower {paired['lower']}, same {paired['same']})"
+        )
+    )
+    endings = development.get("endings") or {}
+    where = ", ".join(f"{k} {v}" for k, v in (endings.get("by_act_and_type") or {}).items())
+    return f"{first}\ndeaths: {where or 'none'}"
+
+
 def mean_of(values: list[float]) -> float | None:
     return round(statistics.fmean(values), 2) if values else None
 
@@ -783,11 +957,25 @@ def branch_summary(results: list[dict[str, Any]], kinds: list[str]) -> dict[str,
     seconds: Counter[str] = Counter()
     for r, job_menu in zip(group, branch_menus(results, kinds), strict=True):
         seconds[job_menu] += r.get("seconds", 0.0)
+    held = [r["hold"] for r in group if r.get("hold") and r["hold"].get("kept")]
     return {
         "games": len(group),
         "ended": dict(ends),
         "menus": dict(menus),
         "seconds_by_menu": {k: round(v, 1) for k, v in sorted(seconds.items())},
+        # main-v14 held drink pairs: side-1 games that kept a potion, and how many of
+        # them were later offered it (so the hold removed answers) at least once.
+        **(
+            {
+                "hold": {
+                    "kept": len(held),
+                    "offered_again": sum(h["withheld_menus"] > 0 for h in held),
+                    "withheld_menus": sum(h["withheld_menus"] for h in held),
+                }
+            }
+            if held
+            else {}
+        ),
     }
 
 
@@ -1336,7 +1524,10 @@ class Trainer:
                 self.save_state(state_path, model, ema, optimizer, r, critic, critic_optimizer)
                 self.prune(r)
                 atomic_json(progress_path, progress)
-                print(json.dumps(round_line(entry)), flush=True)
+                if self.plan.get("console") == "short":
+                    print(short_round(entry), flush=True)
+                else:
+                    print(json.dumps(round_line(entry)), flush=True)
                 if r % self.plan["development_every"] == 0:
                     path = self.out / "weights" / f"ema-r{r:04d}.pt"
                     save_weights(path, ema)
@@ -1348,11 +1539,21 @@ class Trainer:
                     development["last_3_tests"] = recent_tests(
                         [*progress["development"], development]
                     )
+                    if self.plan.get("console") == "short":
+                        earlier, label = self.previous_test(progress)
+                        development["paired_vs_previous"] = (
+                            None
+                            if earlier is None
+                            else paired_difference(earlier, development, label)
+                        )
                     progress["development"].append(development)
                     self.prune_ema(progress)
                     atomic_json(progress_path, progress)
                     print(f"\n{test_banner(development)}", flush=True)
-                    print(f"{json.dumps(test_line(development))}\n", flush=True)
+                    if self.plan.get("console") == "short":
+                        print(f"{short_test(development)}\n", flush=True)
+                    else:
+                        print(f"{json.dumps(test_line(development))}\n", flush=True)
         finally:
             watch.stop()
             pool.shutdown(wait=True, cancel_futures=True)
@@ -1486,8 +1687,13 @@ class Trainer:
                 if s.get("potion")
                 else "removal"
                 if s.get("group") == "remove"
+                else f"pick_{s['pick']}"
+                if s.get("pick")
                 else s["kind"]
             )
+            # main-v14: in a drink pair, the side that does not drink keeps that potion
+            # through the scored fight (entity_policy.HoldPairChooser).
+            hold = s.get("potion") == "drink" and bool(self.plan.get("potion_hold"))
             replays = potion_replays if s.get("potion") else 1
             for k in range(replays):
                 pair = f"{label}-b{j:03d}" + (f"-r{k}" if replays > 1 else "")
@@ -1511,6 +1717,8 @@ class Trainer:
                                 "floor": s["floor"],
                                 **({"potion": s["potion"]} if s.get("potion") else {}),
                                 **({"group": s["group"]} if s.get("group") else {}),
+                                **({"pick": s["pick"]} if s.get("pick") else {}),
+                                **({"hold": True} if hold else {}),
                                 **({"score": scored} if scored else {}),
                                 **({"replay": k, "replays": replays} if replays > 1 else {}),
                             },
@@ -1561,12 +1769,32 @@ class Trainer:
             **run_summary(results),
             "games_detail": [
                 {
-                    k: x.get(k)
-                    for k in ("seed", "status", "maximum_floor", "completed_acts", "error")
+                    **{
+                        k: x.get(k)
+                        for k in ("seed", "status", "maximum_floor", "completed_acts", "error")
+                    },
+                    **({"ending": ending_fight(x)} if self.plan.get("console") == "short" else {}),
                 }
                 for x in results
             ],
         }
+
+    def previous_test(self, progress: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        """The test a new one is paired with: this run's last, or for its first test the
+        last test of the run it continues (same fixed games)."""
+        if progress["development"]:
+            return progress["development"][-1], None
+        origin = progress.get("continued_from")
+        if not origin:
+            return None, None
+        path = self.root / origin["area"] / "progress.json"
+        if not path.exists():
+            return None, None
+        earlier = json.loads(path.read_text()).get("development") or []
+        if not earlier:
+            return None, None
+        last = earlier[-1]
+        return last, f"{Path(origin['area']).name} round {last.get('round')}"
 
     def update_schedule(
         self,
@@ -2184,11 +2412,82 @@ def trace_summary(games: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+# Failures that point at the new code rather than the game: a Python error, or one of
+# the held drink pair's own refusals. Native game failures (incomplete public state,
+# operations that did not finish) are counted but do not fail a control.
+CODE_ERRORS = (
+    "TypeError",
+    "KeyError",
+    "AttributeError",
+    "NameError",
+    "IndexError",
+    "AssertionError",
+    "ZeroDivisionError",
+    "UnboundLocalError",
+    "RecursionError",
+)
+CODE_MESSAGES = ("Only a drink pair holds a potion", "not played by a holding chooser")
+
+
+def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
+    """Whether a main-v14 control run passed (``control-check``): every round finished,
+    the last round compared a held drink pair and a card-pick pair, a side kept a
+    potion, boss practice was played, and at most 2 games failed, none in the new code."""
+    rounds = progress.get("rounds") or []
+    problems: list[str] = []
+    if len(rounds) != plan["rounds"]:
+        problems.append(f"{len(rounds)} of {plan['rounds']} rounds finished")
+    failed = [f for r in rounds for f in r.get("failed") or []]
+    code = [
+        f
+        for f in failed
+        if str(f.get("error") or "").startswith(CODE_ERRORS)
+        or any(m in str(f.get("error") or "") for m in CODE_MESSAGES)
+    ]
+    if code:
+        problems.append(f"{len(code)} games failed in the code: {code[0].get('error')}")
+    if len(failed) > 2:
+        problems.append(f"{len(failed)} games failed")
+    last = rounds[-1] if rounds else {}
+    branches = last.get("branches") or {}
+    by_menu = branches.get("by_menu") or {}
+    hold = (branches.get("games") or {}).get("hold") or {}
+    picks = {k: v["compared"] for k, v in by_menu.items() if k.startswith("pick_")}
+    boss = ((last.get("own_fights") or {}).get("boss")) or {}
+    if not (by_menu.get("potion_drink") or {}).get("compared"):
+        problems.append("no drink pair compared")
+    if not hold.get("kept"):
+        problems.append("no side kept a potion")
+    if not any(picks.values()):
+        problems.append("no card-pick pair compared")
+    if not sum(a["fights"] for a in boss.values()):
+        problems.append("no boss practice played")
+    return {
+        "passed": not problems,
+        "problems": problems,
+        "rounds": len(rounds),
+        "failed": [f.get("error") for f in failed],
+        "compared": {k: v["compared"] for k, v in sorted(by_menu.items())},
+        "hold": hold,
+        "boss_practice": boss,
+        "shortfall": (last.get("sources_taken") or {}).get("shortfall"),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=("train", "baseline", "final", "trace", "screens", "handoff", "speed-check"),
+        choices=(
+            "train",
+            "baseline",
+            "final",
+            "trace",
+            "screens",
+            "handoff",
+            "speed-check",
+            "control-check",
+        ),
     )
     parser.add_argument("plan", choices=sorted(PLANS))
     parser.add_argument("--checkpoint", type=Path)
@@ -2223,6 +2522,12 @@ def main() -> None:
     if args.command == "train":
         result = trainer.train()
         print(json.dumps({"rounds": len(result["rounds"]), "area": trainer.plan["area"]}))
+    elif args.command == "control-check":
+        progress = json.loads((trainer.out / "progress.json").read_text())
+        verdict = control_verdict(trainer.plan, progress)
+        print(json.dumps(verdict, indent=1))
+        if not verdict["passed"]:
+            raise SystemExit("The control did not pass: " + "; ".join(verdict["problems"]))
     elif args.command == "baseline":
         print(json.dumps({k: v for k, v in trainer.baseline().items() if k != "games_detail"}))
     elif args.command == "trace":

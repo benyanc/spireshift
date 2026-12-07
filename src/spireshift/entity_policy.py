@@ -126,7 +126,7 @@ class Chooser:
         self.draws += 1
         self.potions = potion_answers(effective)
         self.removals = removal_answers(effective)
-        selected = self.select(logs, key)
+        selected = self.select_menu(effective, logs, key)
         self.last = Scored(
             pack(effective), encoded, selected, logs[selected], values[0], self.potions[1]
         )
@@ -148,6 +148,11 @@ class Chooser:
             "draw_key": key,
             "optimizer_updates": 0,
         }
+
+    def select_menu(self, effective: dict[str, Any], logs: list[float], key: str) -> int:
+        """The answer for a guarded menu; choosers that look at the menu itself
+        (``HoldPairChooser``) override this, the others only ``select``."""
+        return self.select(logs, key)
 
     def select(self, logs: list[float], key: str) -> int:
         if self.model.greedy:
@@ -238,6 +243,114 @@ class PairChooser(Chooser):
         self.weight = pair_weight(logs, first, second)
         self.pair = None
         return (first, second)[self.side]
+
+
+def potion_definition(candidate: dict[str, Any]) -> str | None:
+    """The potion an answer drinks or discards (its public definition id), else None."""
+    subject = candidate.get("subject") or {}
+    if subject.get("role") != "potion":
+        return None
+    value = (subject.get("properties") or {}).get("definition_id")
+    return None if value is None else str(value)
+
+
+@dataclass
+class HoldPairChooser(PairChooser):
+    """A drink pair whose side 1 keeps the potion side 0 drinks (main-v14).
+
+    Both sides compute both first draws, so side 1 knows which potion side 0 drinks:
+    side 0 draws from the policy restricted to the drink answers, side 1 from the
+    policy restricted to every other answer except those on that potion (its discard).
+    From then on side 1 is never offered that potion (its drink, discard or any other
+    answer on it, matched by the potion's public definition id, so a second copy is kept
+    too) until the end of its next elite or boss fight: the fight the pair is scored at
+    (``potion_score`` "elite_boss"). The hold ends at the first menu outside that fight;
+    after it, every answer is the plain policy again. The pair then compares "drink it
+    now" with "keep it through the scored fight", not with drinking it a turn later.
+
+    The hold picks which answers side 1 may take, never which one: on each menu it
+    samples from its own policy over the rest, with the shared stream. A menu whose
+    every answer is on the held potion is answered unchanged (it cannot happen on a
+    combat turn, which offers End turn). ``weight`` stays the policy's probability of
+    the drink answers, as in an ordinary drink pair; side 1's result is that of the
+    held policy, a declared comparison (docs/entity-learning-v14.md).
+    """
+
+    held: str | None = None
+    kept: str | None = None  # the potion side 1 kept (reports only)
+    withheld: int = 0  # side 1's menus that offered the held potion (reports only)
+    fought: bool = False  # the hold has been inside an elite or boss fight
+    inside: bool = True  # the pair starts on a combat turn
+    here: tuple[int, int, str] | None = None
+
+    def select_menu(self, effective: dict[str, Any], logs: list[float], key: str) -> int:
+        from spireshift.native_lookahead_diagnostic_v1 import fight_step
+
+        if self.group != "drink":
+            raise ValueError("Only a drink pair holds a potion")
+        self.inside, self.here = fight_step(effective, self.inside, self.here)
+        candidates = effective["candidates"]
+        # ``logs`` may be longer than the menu (the model's padded answer slots, which
+        # have probability 0); only the menu's own answers are counted here.
+        n = len(candidates)
+        if self.pair is not None and not self.model.greedy and n >= 2:
+            if key != f"{CONTRACT}|{self.pair[self.side]}|0":
+                raise ValueError("A branch's first answer must be its stream's first draw")
+            use = self.potions[0]
+            others = [i for i in range(n) if i not in use]
+            if not use or not others:
+                raise ValueError("A grouped pair's menu must offer two groups of answers")
+            drunk = sample_within(logs, use, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
+            kept = potion_definition(candidates[drunk])
+            keeping = [
+                i for i in others if kept is None or potion_definition(candidates[i]) != kept
+            ] or others
+            other = sample_within(logs, keeping, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
+            self.weight = math.fsum(math.exp(logs[i]) for i in use)
+            self.pair = None
+            if self.side == 1:
+                self.held = self.kept = kept
+                self.note(effective)
+            return (drunk, other)[self.side]
+        self.note(effective)
+        if self.held is None:
+            return super().select_menu(effective, logs, key)
+        allowed = [i for i, c in enumerate(candidates) if potion_definition(c) != self.held]
+        if not allowed or len(allowed) == n:
+            return super().select_menu(effective, logs, key)
+        self.withheld += 1
+        if self.model.greedy:
+            return max(allowed, key=lambda i: (logs[i], -i))
+        return sample_within(logs, allowed, uniform(key))
+
+    def note(self, effective: dict[str, Any]) -> None:
+        """Mark the scored fight and end the hold at the first menu after it."""
+        if self.held is None:
+            return
+        if self.inside:
+            if public_facts(effective)["encounter"] in ("elite", "boss"):
+                self.fought = True
+        elif self.fought:
+            self.held = None
+
+
+def pair_chooser(
+    model: Player, job: dict[str, Any], navigation: CycleGuard, **extra: Any
+) -> PairChooser:
+    """A branch game's chooser: a ``HoldPairChooser`` for a held drink pair (main-v14),
+    else a ``PairChooser``. ``extra`` passes the fast path's id and digest functions."""
+    branch = job["branch"]
+    first, second = job["pair_streams"]
+    kind = HoldPairChooser if branch.get("hold") else PairChooser
+    return kind(
+        model,
+        job["stream"],
+        navigation,
+        pair=(first, second),
+        side=branch["side"],
+        group=branch.get("group") or branch.get("potion"),
+        **extra,
+    )
 
 
 # The Trial event numbers its entrant from the game's clock-seeded cosmetic random

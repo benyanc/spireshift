@@ -24,7 +24,8 @@ from __future__ import annotations
 import gzip
 import json
 import random
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +128,125 @@ def removal_menu(episode: dict[str, Any], t: int) -> bool:
     return bool(group) and len(group) < len(public["candidates"])
 
 
+# main-v14 card-pick pairs: card selection menus outside fights whose public prompt asks
+# to remove or to upgrade a card ("Choose a card to Remove.", "Choose a card to Upgrade.").
+PICK_PROMPTS = {"remove": "Remove", "upgrade": "Upgrade"}
+
+
+def pick_menu(episode: dict[str, Any], t: int, pick: str) -> bool:
+    """The guarded menu at step t asks to pick a card to remove (or upgrade), with at
+    least two answers. Read from its public prompt only."""
+    step = episode["steps"][t]
+    public = unpack(step["factors"][0][0])
+    prompt = str(public["context"]["interaction"].get("prompt") or "")
+    word = PICK_PROMPTS[pick]
+    return re.search(rf"\b{word}\b", prompt) is not None and len(public["candidates"]) >= 2
+
+
+def hp_fraction(episode: dict[str, Any], t: int) -> float | None:
+    facts = episode["steps"][t]["facts"]
+    hp, top = facts.get("hp"), facts.get("max_hp")
+    if not isinstance(hp, int) or not isinstance(top, int) or top <= 0:
+        return None
+    return hp / top
+
+
+def draw(
+    eligible: list[tuple[dict[str, Any], int]],
+    count: int,
+    accept: Callable[[dict[str, Any], int], bool],
+    rng: random.Random,
+) -> list[tuple[dict[str, Any], int]]:
+    """Up to ``count`` menus drawn at random from ``eligible``, keeping those ``accept``
+    passes (menus are only unpacked until enough are found)."""
+    pool = list(eligible)
+    rng.shuffle(pool)
+    picked: list[tuple[dict[str, Any], int]] = []
+    for g, t in pool:
+        if len(picked) == count:
+            break
+        if accept(g, t):
+            picked.append((g, t))
+    return picked
+
+
+def draw_tiered(
+    eligible: list[tuple[dict[str, Any], int]],
+    preferred: Callable[[dict[str, Any], int], bool],
+    share: float,
+    count: int,
+    accept: Callable[[dict[str, Any], int], bool],
+    rng: random.Random,
+) -> list[tuple[dict[str, Any], int]]:
+    """``round(share * count)`` menus from the ``preferred`` ones, the rest from all the
+    others; a tier that falls short is filled from the other. Public facts only."""
+    first = [(g, t) for g, t in eligible if preferred(g, t)]
+    picked = draw(first, round(share * count), accept, rng)
+    chosen = {(id(g), t) for g, t in picked}
+    others = [(g, t) for g, t in eligible if (id(g), t) not in chosen and not preferred(g, t)]
+    picked += draw(others, count - len(picked), accept, rng)
+    if len(picked) < count:
+        chosen = {(id(g), t) for g, t in picked}
+        rest = [(g, t) for g, t in first if (id(g), t) not in chosen]
+        picked += draw(rest, count - len(picked), accept, rng)
+    return picked
+
+
+Accept = Callable[[dict[str, Any], int], bool]
+
+
+def hp_at_least(fraction: float) -> Accept:
+    return lambda g, t: (hp_fraction(g, t) or 0.0) >= fraction
+
+
+def pick_test(pick: str) -> Accept:
+    return lambda g, t: pick_menu(g, t, pick)
+
+
+def potion_test(potion: str) -> Accept:
+    return lambda g, t: potion_menu(g, t, potion)
+
+
+def boss_rates(games: Sequence[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Per act and boss (its public enemy ids), how often this round's runs reached it
+    and lost to it, and the practice weight (lost + 1) / (reached + 2): the smoothed loss
+    rate. A whole-round tally per boss, never one start's own outcome."""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for g in games:
+        for f in g.get("fights") or []:
+            if f.get("type") != "boss" or f.get("won") is None:
+                continue
+            row = out.setdefault(boss_key(f), {"reached": 0, "lost": 0})
+            row["reached"] += 1
+            row["lost"] += not f["won"]
+    for row in out.values():
+        row["weight"] = (row["lost"] + 1) / (row["reached"] + 2)
+    return out
+
+
+def boss_key(fight: dict[str, Any]) -> tuple[str, str]:
+    return str(fight.get("act")), "+".join(fight.get("enemies") or [])
+
+
+def boss_at(episode: dict[str, Any], t: int) -> dict[str, Any] | None:
+    """The run's recorded boss fight that step t opens (same floor)."""
+    floor = episode["steps"][t]["facts"].get("floor")
+    fights: list[dict[str, Any]] = episode.get("fights") or []
+    for f in fights:
+        if f.get("type") == "boss" and f.get("floor") == floor:
+            return f
+    return None
+
+
+def weighted_sample(
+    items: list[Any], weights: list[float], count: int, rng: random.Random
+) -> list[Any]:
+    """``count`` items without replacement, each draw in proportion to its weight
+    (Efraimidis-Spirakis keys u ** (1 / w) from the declared stream)."""
+    keyed = sorted(((rng.random() ** (1.0 / w), i) for i, w in enumerate(weights)), reverse=True)
+    return [items[i] for _, i in keyed[:count]]
+
+
 def choices_at(episode: dict[str, Any], t: int) -> int:
     """How many answers the guarded menu at step t offered (its first factor)."""
     blob = episode["steps"][t]["factors"][0][0]
@@ -180,6 +300,15 @@ def select_sources(
     wanted = plan.get("own_fight_starts") or {}
     fights: list[dict[str, Any]] = []
     shortfall: dict[str, int] = {}
+    report: dict[str, Any] = {}
+    # main-v14: boss practice starts are drawn in proportion to each boss's smoothed loss
+    # rate in this round's runs ("boss_practice": "loss_rate"); other plans draw uniformly.
+    weighted = plan.get("boss_practice") == "loss_rate"
+    rates = boss_rates(games) if weighted else {}
+    if weighted:
+        report["boss_practice"] = {
+            f"act{act}:{boss}": row for (act, boss), row in sorted(rates.items())
+        }
     for kind in FIGHT_TYPES:
         per_act = wanted.get(kind) or {}
         pool = [
@@ -190,34 +319,62 @@ def select_sources(
         ]
         for act, count in sorted(per_act.items()):
             here = [(g, t) for g, t in pool if str(g["steps"][t]["facts"].get("act")) == act]
-            chosen = rng.sample(here, min(count, len(here)))
+            if weighted and kind == "boss":
+                weights = [start_weight(rates, g, t) for g, t in here]
+                chosen = weighted_sample(here, weights, min(count, len(here)), rng)
+            else:
+                chosen = rng.sample(here, min(count, len(here)))
             if len(chosen) < count:
                 shortfall[f"{kind}:act{act}"] = count - len(chosen)
             fights.extend(make_start(g, t, type=kind) for g, t in chosen)
     branches: list[dict[str, Any]] = []
+    rest_hp = plan.get("rest_site_hp")
     for kind, count in sorted((plan.get("branch_points") or {}).items()):
         eligible = [(g, t) for g in games for t in branch_points(g, (kind,))]
-        rng.shuffle(eligible)
-        picked: list[tuple[dict[str, Any], int]] = []
-        for g, t in eligible:  # menus are only unpacked until enough are found
-            if len(picked) == count:
-                break
-            if choices_at(g, t) >= 2:
-                picked.append((g, t))
+        if kind == "rest_site" and rest_hp:
+            # main-v14: rest-site pairs never start at full HP, and a declared share of
+            # them start at or above a declared HP fraction.
+            eligible = [(g, t) for g, t in eligible if (hp_fraction(g, t) or 0.0) < 1.0]
+            picked = draw_tiered(
+                eligible,
+                hp_at_least(float(rest_hp["at_least"])),
+                float(rest_hp["share"]),
+                count,
+                lambda g, t: choices_at(g, t) >= 2,
+                rng,
+            )
+        else:
+            picked = draw(eligible, count, lambda g, t: choices_at(g, t) >= 2, rng)
         if len(picked) < count:
             shortfall[f"branch:{kind}"] = count - len(picked)
         branches.extend(make_start(g, t, type="branch") for g, t in picked)
+    for pick, count in sorted((plan.get("pick_pairs") or {}).items()):
+        # main-v14: two different card picks, both drawn from the policy, at removal or
+        # upgrade menus (an ordinary pair; card_selection pairs draw from every kind).
+        if pick not in PICK_PROMPTS:
+            raise ValueError(f"Unknown card-pick pair: {pick}")
+        eligible = [(g, t) for g in games for t in branch_points(g, ("card_selection",))]
+        picked = draw(eligible, count, pick_test(pick), rng)
+        if len(picked) < count:
+            shortfall[f"pick:{pick}"] = count - len(picked)
+        branches.extend(make_start(g, t, type="branch", pick=pick) for g, t in picked)
     for potion, count in sorted((plan.get("potion_pairs") or {}).items()):
         if potion not in ("drink", "discard"):
             raise ValueError(f"Unknown potion pair: {potion}")
         eligible = [(g, t) for g in games for t in potion_pair_points(g, potion)]
-        rng.shuffle(eligible)
-        picked = []
-        for g, t in eligible:  # menus are only unpacked until enough are found
-            if len(picked) == count:
-                break
-            if potion_menu(g, t, potion):
-                picked.append((g, t))
+        share = plan.get("drink_elite_boss_share")
+        if potion == "drink" and share is not None:
+            # main-v14: a declared share of drink pairs start in elite or boss fights.
+            picked = draw_tiered(
+                eligible,
+                lambda g, t: g["steps"][t]["facts"].get("encounter") in ("elite", "boss"),
+                float(share),
+                count,
+                potion_test("drink"),
+                rng,
+            )
+        else:
+            picked = draw(eligible, count, potion_test(potion), rng)
         if len(picked) < count:
             shortfall[f"potion:{potion}"] = count - len(picked)
         branches.extend(make_start(g, t, type="branch", potion=potion) for g, t in picked)
@@ -241,7 +398,15 @@ def select_sources(
         "own_fights": fights,
         "branches": branches,
         "shortfall": shortfall,
+        **report,
     }
+
+
+def start_weight(rates: dict[tuple[str, str], dict[str, Any]], g: dict[str, Any], t: int) -> float:
+    """A boss practice start's weight: its boss's smoothed loss rate this round."""
+    fight = boss_at(g, t)
+    row = None if fight is None else rates.get(boss_key(fight))
+    return 0.5 if row is None else float(row["weight"])
 
 
 def save_sources(directory: Path, sources: dict[str, Any]) -> Path:

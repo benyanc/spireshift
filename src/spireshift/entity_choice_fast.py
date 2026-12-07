@@ -34,9 +34,11 @@ from spireshift.core.manifest import manifest_identifier
 from spireshift.entity_policy import (
     Chooser,
     Core,
+    HoldPairChooser,
     PairChooser,
     Player,
     ReplayChooser,
+    pair_chooser,
     replay_identity,
 )
 from spireshift.native_cycle_guard_v2 import candidate_key, is_exit
@@ -145,6 +147,8 @@ CHOOSER_FIELDS = frozenset(
 KNOWN_FIELDS: dict[type, frozenset[str]] = {
     Chooser: CHOOSER_FIELDS,
     PairChooser: CHOOSER_FIELDS | {"pair", "side", "weight", "group"},
+    HoldPairChooser: CHOOSER_FIELDS
+    | {"pair", "side", "weight", "group", "held", "kept", "withheld", "fought", "inside", "here"},
     ReplayChooser: CHOOSER_FIELDS | {"recorded", "position"},
 }
 
@@ -240,18 +244,8 @@ def fast_pair_core(
     model: Player, job: dict[str, Any], guard: FastGuardV3, ids: ScreenIds
 ) -> FastCore:
     """``entity_game.branch_answer``'s core on the fast path."""
-    first, second = job["pair_streams"]
     core = FastCore(model, job["stream"], own_guard(guard, ids), ids)
-    core.chooser = PairChooser(
-        model,
-        job["stream"],
-        guard,
-        identify=ids,
-        menu_digest=json_digest,
-        pair=(first, second),
-        side=job["branch"]["side"],
-        group=job["branch"].get("group") or job["branch"].get("potion"),
-    )
+    core.chooser = pair_chooser(model, job, guard, identify=ids, menu_digest=json_digest)
     return core
 
 
