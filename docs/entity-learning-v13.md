@@ -43,6 +43,11 @@ main-v13 continues from main-v12's latest saved state and changes four things, a
 The learning-rate cosine continues from main-v12's last round instead of restarting
 (`learning_rate_decay.continue`): main-v13's round 1 uses main-v12's next rate.
 
+main-v13 also plays with the game speedups (`speedups: "entity_game_speedups_v1"`,
+docs/entity-game-speedups-v1.md): a faster screen converter (v18) and faster
+bookkeeping around each choice, checked to give exactly the same inputs, answers and
+records as before.
+
 ## Logging and time cost
 
 Each change is reported on its own:

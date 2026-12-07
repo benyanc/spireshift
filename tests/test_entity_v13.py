@@ -71,7 +71,9 @@ def test_plans_declare_the_four_changes_on_top_of_main_v12() -> None:
         "potion_replays",
         "learning_rate_decay",
         "ppo",
+        "speedups",  # exact game speedups (entity_choice_fast): no learning change
     }
+    assert v13["speedups"] == PLANS["control-v13"]["speedups"] == "entity_game_speedups_v1"
     assert v13["continue_from"] == {"area": v12["area"], "round": "latest"}
     assert (v13["removal_pairs"], v13["potion_score"], v13["potion_replays"]) == (
         8,
