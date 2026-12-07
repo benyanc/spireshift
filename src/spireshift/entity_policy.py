@@ -17,6 +17,7 @@ import math
 import random
 import re
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -91,6 +92,11 @@ def removal_answers(public: dict[str, Any]) -> tuple[int, ...]:
 GROUPS = ("drink", "discard", "remove")
 
 
+def packed_digest(effective: dict[str, Any]) -> str:
+    """A guarded menu's replay digest, computed from its packed bytes (the original)."""
+    return effective_digest(pack(effective))
+
+
 @dataclass
 class Chooser:
     model: Player
@@ -102,6 +108,10 @@ class Chooser:
     potions: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
     # The current menu's card-removal answers (main-v13), set before each select.
     removals: tuple[int, ...] = ()
+    # How a screen's id and a replayed menu's digest are computed. The defaults are
+    # the original functions; entity_choice_fast passes exact, faster equivalents.
+    identify: Callable[[Any], str] = manifest_identifier
+    menu_digest: Callable[[dict[str, Any]], str] = packed_digest
 
     def __call__(self, public: dict[str, Any]) -> dict[str, Any]:
         effective, indices, forced = self.navigation.view(public)
@@ -126,8 +136,8 @@ class Chooser:
             "action_index": action,
             "effective_action_index": selected,
             "model_id": self.model.model_id,
-            "public_input_id": manifest_identifier(public),
-            "effective_input_id": manifest_identifier(effective),
+            "public_input_id": self.identify(public),
+            "effective_input_id": self.identify(effective),
             "withheld_effect_free_actions": len(public["candidates"]) - len(indices),
             "navigation_only": False,
             "policy_contract": CONTRACT,
@@ -288,7 +298,7 @@ class ReplayChooser(Chooser):
         if self.position >= len(self.recorded):
             raise ValueError("The replay ran past its recorded answers")
         digest, selected = self.recorded[self.position]
-        if effective_digest(pack(effective)) != digest:
+        if self.menu_digest(effective) != digest:
             raise ValueError("The replayed prefix differs from the recorded game")
         self.position += 1
         action = indices[selected]
@@ -296,7 +306,7 @@ class ReplayChooser(Chooser):
         return {
             "action_index": action,
             "effective_action_index": selected,
-            "public_input_id": manifest_identifier(public),
+            "public_input_id": self.identify(public),
             "policy_contract": "entity_recorded_replay_v1",
             "behavior": "recorded_replay",
             "log_probability": 0.0,
@@ -339,7 +349,7 @@ class Core:
             or len({a["raw_index"] for a in actions}) != len(actions)
         ):
             raise ValueError("Incomplete shared decision or ambiguous current action binding")
-        trial = copy.deepcopy(self.chooser, {id(self.model): self.model})
+        trial = self.trial_chooser()
         choice = trial(public)
         result = {
             **choice,
@@ -348,6 +358,10 @@ class Core:
         }
         self.pending = frame, result, trial
         return result
+
+    def trial_chooser(self) -> Chooser:
+        """An independent copy of the chooser, so an unconfirmed choice can be dropped."""
+        return copy.deepcopy(self.chooser, {id(self.model): self.model})
 
     def acknowledge(self, receipt: dict[str, Any]) -> None:
         if self.failed or self.pending is None:

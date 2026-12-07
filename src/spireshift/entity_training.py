@@ -467,10 +467,12 @@ PLANS["control-v12"] = {
 # 3. The Discard part of a big-picture menu's entropy: weight 0.003 (fights' weight).
 # 4. Weight cap 32 for potion and removal pair steps (other pairs keep 16).
 # Continues from main-v12's latest saved state, and continues its learning-rate cosine
-# from that round; everything else is main-v12's.
+# from that round; everything else is main-v12's. Its games use the game speedups
+# (entity_choice_fast, converter v18): exact, so no choice, input or record changes.
 PLANS["main-v13"] = {
     **PLANS["main-v12"],
     "area": "artifacts/entity-learning/main-v13",
+    "speedups": "entity_game_speedups_v1",
     "train_prefix": "SP1RESH1FTA8EL",
     "continue_from": {"area": "artifacts/entity-learning/main-v12", "round": "latest"},
     "removal_pairs": 8,
@@ -488,6 +490,7 @@ PLANS["main-v13"] = {
 PLANS["control-v13"] = {
     **PLANS["control-v12"],
     "area": "artifacts/entity-learning/control-v13",
+    "speedups": PLANS["main-v13"]["speedups"],
     "train_prefix": "SP1RESH1FTA8EE",
     "continue_from": {"area": "artifacts/entity-learning/main-v12", "round": "latest"},
     "potion_pairs": {"drink": 2, "discard": 1},
@@ -943,13 +946,16 @@ class Trainer:
             for key in ("own_fight_starts", "branch_points", "potion_pairs", "removal_pairs")
         )
 
-    def guards(self) -> tuple[Any, Any, Any]:
+    def guards(self, others_running: bool = False) -> tuple[Any, Any, Any]:
+        """Frozen inputs and the personal profile, checked again at the end. No other game
+        may run, except for a reports-only check that says so (``others_running``: its
+        games, like training games, each have their own worker and fresh profile)."""
         from spireshift.engine_native import _running_games, _shared_snapshot
         from spireshift.native_a8_boss_checks import SHARED_PROFILE
         from spireshift.native_a8_tactical_session import frozen
         from spireshift.native_normalization_inputs_v2 import context, load
 
-        if _running_games():
+        if not others_running and _running_games():
             raise ValueError("Close STS2 and other native workers first")
         cfg = load(self.root)
         base = context(self.root, cfg)
@@ -1287,6 +1293,7 @@ class Trainer:
                 watch.phase = "recording"
                 entry = {
                     "round": r,
+                    **({"speedups": self.plan["speedups"]} if self.plan.get("speedups") else {}),
                     "play_model_id": play_id,
                     "worlds": [first, first + count - 1],
                     "runs": summaries["runs"],
@@ -1397,6 +1404,7 @@ class Trainer:
                     "out": str(self.out),
                     "maximum_decisions": self.plan["run_maximum_decisions"],
                     "cycle_guard": self.plan.get("cycle_guard", "v2"),
+                    **self.speedups(),
                     "choice_log": bool(self.plan.get("choice_log")),
                     # main-v12: the first few runs of a round keep their whole record.
                     "keep_record": i < self.plan.get("kept_records", 0),
@@ -1417,6 +1425,7 @@ class Trainer:
                             "tag": f"{label}-{kind}-{s['seed'][-4:]}-{s['index']}-{a:02d}",
                             "model_path": str(play_path),
                             "out": str(self.out),
+                            **self.speedups(),
                         }
                     )
                     kinds.append(kind)
@@ -1426,6 +1435,13 @@ class Trainer:
             raise ValueError(f"Probe folders already exist, refusing to reuse: {taken[:3]}")
         futures = [pool.submit(episode, job) for job in jobs]
         return Launched(r, label, play_id, first, count, kinds, futures, began, played)
+
+    def speedups(self) -> dict[str, Any]:
+        """The game speedups a job declares (entity_choice_fast); none for older plans.
+        They change no choice, input or record, so a run may switch at a round boundary;
+        each round's record names the speedups its games used."""
+        value = self.plan.get("speedups")
+        return {} if not value else {"speedups": value}
 
     def own_jobs(
         self, jobs: list[dict[str, Any]], kinds: list[str], r: int, label: str, play_path: Path
@@ -1441,6 +1457,7 @@ class Trainer:
             "model_path": str(play_path),
             "out": str(self.out),
             "cycle_guard": self.plan.get("cycle_guard", "v2"),
+            **self.speedups(),
         }
         attempts = self.plan.get("own_fight_attempts") or {}
         for j, s in enumerate(sources["own_fights"]):
@@ -1528,6 +1545,7 @@ class Trainer:
                 "record": False,
                 "maximum_decisions": self.plan["run_maximum_decisions"],
                 "cycle_guard": self.plan.get("cycle_guard", "v2"),
+                **self.speedups(),
                 "choice_log": bool(self.plan.get("choice_log")),
                 "keep_record": i <= self.plan.get("kept_test_records", 0),
             }
@@ -2169,7 +2187,8 @@ def trace_summary(games: list[dict[str, Any]]) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=("train", "baseline", "final", "trace", "screens", "handoff")
+        "command",
+        choices=("train", "baseline", "final", "trace", "screens", "handoff", "speed-check"),
     )
     parser.add_argument("plan", choices=sorted(PLANS))
     parser.add_argument("--checkpoint", type=Path)
@@ -2181,6 +2200,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--fights", type=int, default=0, help="screens: practice fights to play as well"
+    )
+    parser.add_argument(
+        "--runs", type=int, default=12, help="speed-check: sampled runs (sources for the rest)"
     )
     parser.add_argument(
         "--cycle-guard",
@@ -2223,6 +2245,16 @@ def main() -> None:
             "new_facts",
         )
         print(json.dumps({k: report[k] for k in keys}, indent=1))
+    elif args.command == "speed-check":
+        from spireshift.entity_speed_check import speed_check
+
+        if args.checkpoint is None or not 4 <= args.runs <= 32:
+            raise SystemExit("Name the weights and between 4 and 32 runs")
+        report = speed_check(trainer, args.checkpoint, args.runs)
+        shown = ("pairs", "identical", "by_family", "statuses", "decisions", "sources", "seconds")
+        print(json.dumps({k: report[k] for k in shown}, indent=1))
+        if report["identical"] != report["pairs"]:
+            raise SystemExit(f"{report['pairs'] - report['identical']} games differ")
     elif args.command == "handoff":
         if args.checkpoint is None or not 1 <= args.games <= 16:
             raise SystemExit("Name the weights and between 1 and 16 games")

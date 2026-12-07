@@ -31,6 +31,16 @@ from typing import Any
 import torch
 
 from spireshift.core.manifest import manifest_identifier
+from spireshift.entity_choice_fast import (
+    SPEEDUPS,
+    EntityConverterBridge,
+    FastGuardV3,
+    ScreenIds,
+    fast_core,
+    fast_pair_core,
+    fast_replay_core,
+    new_fast_guard,
+)
 from spireshift.entity_encoder import ENCODER_V3, pack_encoded
 from spireshift.entity_map import MapMemory, without_memory
 from spireshift.entity_model import EntityPolicy, ModelConfig
@@ -163,10 +173,16 @@ class BranchAnswer(EntityAnswer):
             self.common = None
 
 
-def recorded_source(player: Player, job: dict[str, Any]) -> AnswerPolicy:
-    """Replays the player's own recorded game (see ReplayChooser) up to the start."""
-    guard = new_guard(job.get("cycle_guard", "v2"))
+def recorded_source(
+    player: Player, job: dict[str, Any], ids: ScreenIds | None = None
+) -> AnswerPolicy:
+    """Replays the player's own recorded game (see ReplayChooser) up to the start.
+    ``ids``: the game speedups' exact faster choice path (entity_choice_fast)."""
     recorded = [(str(d), int(a)) for d, a in job["start"]["recorded"]]
+    if ids is not None:
+        fast = new_fast_guard(job.get("cycle_guard", "v2"), ids)
+        return AnswerPolicy(fast_replay_core(player, fast, recorded, ids))  # type: ignore[arg-type]
+    guard = new_guard(job.get("cycle_guard", "v2"))
     return AnswerPolicy(replay_core(player, guard, recorded))  # type: ignore[arg-type]
 
 
@@ -228,8 +244,12 @@ class Switch:
         self.active.acknowledge(receipt)
 
 
-def branch_answer(player: Player, job: dict[str, Any], guard: CycleGuard) -> BranchAnswer:
+def branch_answer(
+    player: Player, job: dict[str, Any], guard: CycleGuard, ids: ScreenIds | None = None
+) -> BranchAnswer:
     """The player at a branch point: its side of the pair's two different answers."""
+    if ids is not None and isinstance(guard, FastGuardV3):
+        return BranchAnswer(fast_pair_core(player, job, guard, ids), job["common_stream"])
     first, second = job["pair_streams"]
     core = Core(player, job["stream"], guard)
     core.chooser = PairChooser(
@@ -264,9 +284,19 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         # Encoder v3 players (main-v12) also see the act map remembered from the map
         # screen (entity_map); older players see the screens as the game sends them.
         memory = MapMemory() if player.module.config.encoder == ENCODER_V3 else None
+        # Game speedups (entity_choice_fast, converter v18): exact faster bookkeeping.
+        speedups = job.get("speedups")
+        if speedups not in (None, SPEEDUPS):
+            raise ValueError("Declare known game speedups")
+        ids = ScreenIds(job.get("verify_screen_ids", False)) if speedups else None
 
         def entity(guard: CycleGuard | None) -> EntityAnswer:
             # Runs start with the declared guard; a practice fight keeps the source's copy.
+            if ids is not None and guard is None:
+                fresh = new_fast_guard(job.get("cycle_guard", "v2"), ids)
+                return EntityAnswer(fast_core(player, stream, fresh, ids))
+            if ids is not None and isinstance(guard, FastGuardV3):
+                return EntityAnswer(fast_core(player, stream, guard, ids))
             own = guard if guard is not None else new_guard(job.get("cycle_guard", "v2"))
             return EntityAnswer(Core(player, stream, own))
 
@@ -285,14 +315,14 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 )
             policy = Switch(AnswerPolicy(source.core), job["start"], entity, view)
         elif kind == "own_fight":
-            policy = Switch(recorded_source(player, job), job["start"], entity)
+            policy = Switch(recorded_source(player, job, ids), job["start"], entity)
         elif kind == "branch":
 
             def brancher(guard: CycleGuard | None) -> EntityAnswer:
                 assert guard is not None
-                return branch_answer(player, job, guard)
+                return branch_answer(player, job, guard, ids)
 
-            policy = Switch(recorded_source(player, job), job["start"], brancher)
+            policy = Switch(recorded_source(player, job, ids), job["start"], brancher)
         elif kind == "run":
             policy = Switch(None, None, entity)
         else:
@@ -303,10 +333,14 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         gate.enter_context(startup_slot(Path(job["out"]) / "startup-slots"))
         with STARTUP:
             native = LearningWorker(ctx, target / "worker")
-            converter = SelectorBridge(
-                root,
-                [ctx["node"], str(root / "scripts/engine-shared-input-v16.mjs")],
-                target / "converter.log",
+            converter = (
+                EntityConverterBridge(root, ctx["node"], target / "converter.log")
+                if speedups
+                else SelectorBridge(
+                    root,
+                    [ctx["node"], str(root / "scripts/engine-shared-input-v16.mjs")],
+                    target / "converter.log",
+                )
             )
         wall = {"fight": FIGHT_WALL_SECONDS, "own_fight": OWN_FIGHT_WALL_SECONDS}.get(
             kind, RUN_WALL_SECONDS
@@ -522,6 +556,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "timing": timing,
             "prefix_decisions": policy.rows - sum(len(s.factors) for s in steps),
             "cycle_guard": job.get("cycle_guard", "v2"),
+            **({} if not speedups else {"speedups": speedups}),
             **({} if kept is None else {"record": kept}),
             **({} if checkpoint is None else {"checkpoint": checkpoint}),
             **({} if tracer is None else {"trace": tracer.rows}),
