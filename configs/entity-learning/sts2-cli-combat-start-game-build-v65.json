@@ -1,0 +1,19 @@
+{
+  "schema_version": "entity-game-build-v1",
+  "label": "combat-start-game-build-v65",
+  "purpose": "Made from host v61 with the v62 card-numbers, v63 event-facts and v64 reward-release patches and then the combat-start patch. Everything v64 adds, plus a combat room entered through the map vote whose native combat has not started yet is waited for, never treated as a finished combat with its rewards offered. No game rule or choice changes.",
+  "replaces": {
+    "report": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/report.json",
+    "report_id": "sha256:5e00257a0a9321e520f3c359c52319a24354646fff2bebb2b7ecaeae9491a406",
+    "candidate": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/candidate",
+    "artifact_sha256": "52ce0051d785a0b566601dbc7c0c74e3003aad525dacc6ada179d0ed571414f9",
+    "artifact_mvid": "e2db3464-7510-4e10-aefd-768bb7744bce"
+  },
+  "build": {
+    "report": "artifacts/entity-learning/game-build-v65/report.json",
+    "report_id": "sha256:419360e9fcae09ddecb47fdfeff7fa7d07c297290fcb8406429d29ee550fac01",
+    "patch": "backend-patches/headless-combat-start-v1/combat-start.patch",
+    "patch_sha256": "fb3b5731d1a3589e52dde2f16786a83c8d86712b11c1ebd628acc6aad9b70722"
+  },
+  "evidence": "docs/game-build-v65-combat-start.md"
+}

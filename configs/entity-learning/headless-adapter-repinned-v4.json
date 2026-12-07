@@ -1,0 +1,10 @@
+{
+  "schema_version": "entity-adapter-v1",
+  "label": "headless-adapter-repinned-v4",
+  "purpose": "The frozen helper add-on (deferred potions, potion queue, merchant overlay, card-choice cleanup) refuses to start unless the host program is host60. This declares copies that differ only in the host hash they accept, one per newer host: everything v3 covers plus game build v65 (a fight is waited for until it starts) for main-v14. Built by src/spireshift/entity_adapter.py v4; every v3 host's add-on rebuilds byte for byte. v1, v2, v3 and the frozen add-on are unchanged.",
+  "frozen_host_sha256": "8e0aba9e9c1f0e9eebfcf8238ba01a274a0c7d4920ae345d9efcd281615b1665",
+  "build": {
+    "report": "artifacts/entity-learning/adapter-repinned-v4/report.json",
+    "report_id": "sha256:df452fd23cb35de17e406b1e37587b15e19cb3efa95d41f8ad2f832165f33f76"
+  }
+}

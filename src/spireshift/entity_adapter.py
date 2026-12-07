@@ -27,6 +27,10 @@ does not hook.
 Declaration v3 (main-v11) adds game build v64 (finished reward sets are released) to
 the v2 hosts. Build v64 changes only the host's own reward selector and map move,
 which the add-on does not hook either.
+
+Declaration v4 (main-v14) adds game build v65 (a fight is waited for until it starts)
+to the v3 hosts. Build v65 changes only the host's own combat-room check, which the
+add-on does not hook.
 """
 
 from __future__ import annotations
@@ -52,6 +56,8 @@ DECLARATION_V2 = "configs/entity-learning/headless-adapter-repinned-v2.json"
 WORKSPACE_V2 = "artifacts/entity-learning/adapter-repinned-v2"
 DECLARATION_V3 = "configs/entity-learning/headless-adapter-repinned-v3.json"
 WORKSPACE_V3 = "artifacts/entity-learning/adapter-repinned-v3"
+DECLARATION_V4 = "configs/entity-learning/headless-adapter-repinned-v4.json"
+WORKSPACE_V4 = "artifacts/entity-learning/adapter-repinned-v4"
 FROZEN_HOST = "8e0aba9e9c1f0e9eebfcf8238ba01a274a0c7d4920ae345d9efcd281615b1665"
 # The only files that check the host hash, each exactly once.
 PINNED = (
@@ -78,17 +84,22 @@ def frozen_adapter(root: Path, ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 def host_contexts(
-    root: Path, v63: bool = False, source: Path | None = None, v64: bool = False
+    root: Path,
+    v63: bool = False,
+    source: Path | None = None,
+    v64: bool = False,
+    v65: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """The newer hosts the entity player can run (main-v7, the hand-off check, with
-    ``v63`` game build v63 for main-v8 and with ``v64`` game build v64 for main-v11,
-    their declarations read from ``source``)."""
+    ``v63`` game build v63 for main-v8, with ``v64`` game build v64 for main-v11 and
+    with ``v65`` game build v65 for main-v14, their declarations read from ``source``)."""
     from spireshift.entity_game_build import apply as apply_build
     from spireshift.entity_host_build import finished
     from spireshift.entity_training import (
         GAME_BUILD_V62,
         GAME_BUILD_V63,
         GAME_BUILD_V64,
+        GAME_BUILD_V65,
         HOST_V61,
     )
     from spireshift.native_normalization_inputs_v2 import context, load
@@ -111,6 +122,8 @@ def host_contexts(
         hosts["v63"] = apply_build(root, v61, GAME_BUILD_V63, source)
     if v64:
         hosts["v64"] = apply_build(root, v61, GAME_BUILD_V64, source)
+    if v65:
+        hosts["v65"] = apply_build(root, v61, GAME_BUILD_V65, source)
     return hosts
 
 
@@ -124,7 +137,12 @@ def host_file(ctx: dict[str, Any]) -> Path:
 
 
 def build(
-    root: Path, out: Path, v63: bool = False, source: Path | None = None, v64: bool = False
+    root: Path,
+    out: Path,
+    v63: bool = False,
+    source: Path | None = None,
+    v64: bool = False,
+    v65: bool = False,
 ) -> dict[str, Any]:
     """Re-pin the frozen add-on to each newer host, two agreeing builds each.
 
@@ -134,7 +152,7 @@ def build(
     """
     from spireshift.native_a8_tactical_session import frozen
 
-    hosts = host_contexts(root, v63, source, v64)
+    hosts = host_contexts(root, v63, source, v64, v65)
     base = hosts.pop("frozen")
     if base["native"]["build"]["artifact_sha256"] != FROZEN_HOST:
         raise ValueError("The frozen context does not play host60")
@@ -249,12 +267,16 @@ def built(root: Path, doc: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
-def apply(root: Path, ctx: dict[str, Any], path: str = DECLARATION) -> dict[str, Any]:
-    """The context loading the add-on re-pinned to its host (unchanged on host60)."""
+def apply(
+    root: Path, ctx: dict[str, Any], path: str = DECLARATION, source: Path | None = None
+) -> dict[str, Any]:
+    """The context loading the add-on re-pinned to its host (unchanged on host60).
+
+    ``source`` is a checkout holding the declaration (default ``root``)."""
     host = ctx["native"]["build"]["artifact_sha256"]
     if host == FROZEN_HOST:
         return ctx
-    report = built(root, declaration(root, path))
+    report = built(root, declaration(root if source is None else source, path))
     if ctx["lifecycle_adapter"]["sha256"] != report["previous_adapter_sha256"]:
         raise ValueError("The context's add-on is not the one that was re-pinned")
     matches = [h for h in report["hosts"].values() if h["host_artifact_sha256"] == host]
@@ -285,11 +307,15 @@ if __name__ == "__main__":
     # declarations; run it with that checkout's src first on PYTHONPATH.
     checkout = Path(__file__).resolve().parents[2]
     # ``v2`` builds declaration v2 (all v1 hosts plus game build v63), ``v3`` declaration
-    # v3 (v2's hosts plus game build v64); otherwise v1.
+    # v3 (v2's hosts plus game build v64), ``v4`` declaration v4 (v3's hosts plus game
+    # build v65); otherwise v1.
     named = sys.argv[1:]
-    third = named == ["v3"]
+    fourth = named == ["v4"]
+    third = fourth or named == ["v3"]
     second = third or named == ["v2"]
-    folder = WORKSPACE_V3 if third else WORKSPACE_V2 if second else WORKSPACE
-    result = build(here, here / folder, second, checkout, third)
+    folder = (
+        WORKSPACE_V4 if fourth else WORKSPACE_V3 if third else WORKSPACE_V2 if second else WORKSPACE
+    )
+    result = build(here, here / folder, second, checkout, third, fourth)
     keys = ("status", "report_id", "unchanged_copy_reproduces_frozen", "hosts")
     print(json.dumps({k: result[k] for k in keys}, indent=1))

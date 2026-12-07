@@ -48,12 +48,14 @@ from spireshift.entity_policy import (
     Chooser,
     Core,
     EntityAnswer,
+    HoldPairChooser,
     PairChooser,
     Player,
     ReplayChooser,
     Step,
     effective_digest,
     pack,
+    pair_chooser,
     replay_core,
 )
 from spireshift.native_cycle_guard_v2 import CycleGuard, using_cycle_guard
@@ -250,16 +252,8 @@ def branch_answer(
     """The player at a branch point: its side of the pair's two different answers."""
     if ids is not None and isinstance(guard, FastGuardV3):
         return BranchAnswer(fast_pair_core(player, job, guard, ids), job["common_stream"])
-    first, second = job["pair_streams"]
     core = Core(player, job["stream"], guard)
-    core.chooser = PairChooser(
-        player,
-        job["stream"],
-        guard,
-        pair=(first, second),
-        side=job["branch"]["side"],
-        group=job["branch"].get("group") or job["branch"].get("potion"),
-    )
+    core.chooser = pair_chooser(player, job, guard)
     return BranchAnswer(core, job["common_stream"])
 
 
@@ -386,8 +380,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                         if ending.get("native_ending_evidence_agrees") is not True:
                             raise ValueError("Native ending proof disagrees")
                     result.update(status="victory" if victory else "died", won=victory)
-                    if fight is not None:
-                        fight["won"] = False
+                    if fight is not None and fight["won"] is None:
+                        # The game ended inside this fight (main-v14: a fight already won,
+                        # before a death outside fights, stays won; a final win is a win).
+                        fight["won"] = victory
                     break
                 now, here = fight_step(public, inside, here)
                 if memory is not None:
@@ -401,6 +397,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     fight = {
                         "type": context.get("encounter_type"),
                         "enemies": sorted({e["definition_id"] for e in context["enemies"]}),
+                        "act": public["context"]["persistent"]["run"]["act"],
                         "floor": public["context"]["persistent"]["run"]["floor"],
                         "hp_start": public["context"]["persistent"]["player"]["hp"],
                         "enemy_hp_start": enemy_hp(public),
@@ -547,6 +544,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 if "branch" in job
                 else {}
             ),
+            **(hold_report(answer) if (job.get("branch") or {}).get("hold") else {}),
             "decisions": len(steps),
             "steps": recorded_steps(steps, job.get("record", True)),
             "final_public": None if final_public is None else pack(final_public),
@@ -864,6 +862,15 @@ def recorded_steps(steps: list[Step], record: bool | str) -> list[dict[str, Any]
     if record == "branch":
         return [serialize(s) for s in steps[:1]] + [{"facts": s.facts} for s in steps[1:]]
     return [serialize(s) for s in steps] if record else []
+
+
+def hold_report(answer: EntityAnswer) -> dict[str, Any]:
+    """A held drink pair's side 1: the potion it kept and on how many of its menus the
+    hold removed answers (main-v14, reports only)."""
+    chooser = answer.core.chooser
+    if not isinstance(chooser, HoldPairChooser):
+        raise ValueError("A held drink pair was not played by a holding chooser")
+    return {"hold": {"kept": chooser.kept, "withheld_menus": chooser.withheld}}
 
 
 def completed_acts(fights: list[dict[str, Any]]) -> int:
