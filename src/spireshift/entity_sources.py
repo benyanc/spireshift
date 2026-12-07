@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from spireshift.entity_policy import effective_digest, potion_answers, unpack
+from spireshift.entity_policy import effective_digest, potion_answers, removal_answers, unpack
 
 SOURCES_SCHEMA = "entity-own-sources-v1"
 FIGHT_TYPES = ("boss", "elite")
@@ -103,6 +103,27 @@ def potion_menu(episode: dict[str, Any], t: int, potion: str) -> bool:
     public = unpack(step["factors"][0][0])
     use, discard = potion_answers(public)
     group = use if potion == "drink" else discard
+    return bool(group) and len(group) < len(public["candidates"])
+
+
+def removal_points(episode: dict[str, Any]) -> list[int]:
+    """Candidate steps for a removal pair (main-v13): shop menus outside fights. Whether
+    the menu offers the card removal and another answer is checked when it is drawn."""
+    return [
+        t
+        for t, step in enumerate(episode["steps"])
+        if not step["facts"].get("in_fight") and step["facts"].get("kind") == "shop_inventory"
+    ]
+
+
+def removal_menu(episode: dict[str, Any], t: int) -> bool:
+    """The guarded menu at step t offers a card removal and another answer, and its
+    answer was one native decision."""
+    step = episode["steps"][t]
+    if len(step["factors"]) != 1:
+        return False
+    public = unpack(step["factors"][0][0])
+    group = removal_answers(public)
     return bool(group) and len(group) < len(public["candidates"])
 
 
@@ -200,6 +221,19 @@ def select_sources(
         if len(picked) < count:
             shortfall[f"potion:{potion}"] = count - len(picked)
         branches.extend(make_start(g, t, type="branch", potion=potion) for g, t in picked)
+    removals = int(plan.get("removal_pairs") or 0)
+    if removals:
+        eligible = [(g, t) for g in games for t in removal_points(g)]
+        rng.shuffle(eligible)
+        picked = []
+        for g, t in eligible:  # menus are only unpacked until enough are found
+            if len(picked) == removals:
+                break
+            if removal_menu(g, t):
+                picked.append((g, t))
+        if len(picked) < removals:
+            shortfall["removal"] = removals - len(picked)
+        branches.extend(make_start(g, t, type="branch", group="remove") for g, t in picked)
     return {
         "schema_version": SOURCES_SCHEMA,
         "from_round": from_round,

@@ -238,7 +238,7 @@ def branch_answer(player: Player, job: dict[str, Any], guard: CycleGuard) -> Bra
         guard,
         pair=(first, second),
         side=job["branch"]["side"],
-        potion=job["branch"].get("potion"),
+        group=job["branch"].get("group") or job["branch"].get("potion"),
     )
     return BranchAnswer(core, job["common_stream"])
 
@@ -321,6 +321,11 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         after_smith = after_removal = False
         inside, here, fight = False, None, None
         final_public: dict[str, Any] | None = None
+        # main-v13 potion pairs: where the next elite or boss fight after the branch menu
+        # ended (that fight's type comes from its first menu, owned or replayed).
+        scored_at = (job.get("branch") or {}).get("score")
+        encounter: Any = None
+        checkpoint: dict[str, Any] | None = None
         try:
             t = time.monotonic()
             current = native.request("mount", seed=seed, timeout=25)
@@ -354,6 +359,9 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 if memory is not None:
                     frame = memory.frame(frame, now)
                     public = frame["public_input"]
+                if now and not inside:
+                    context = public["context"]["interaction"]["content"].get("context") or {}
+                    encounter = context.get("encounter_type")
                 if now and not inside and owned:
                     context = public["context"]["interaction"]["content"]["context"]
                     fight = {
@@ -391,6 +399,22 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                             result.update(status="horizon")
                             inside = now
                             break
+                if (
+                    scored_at == "elite_boss"
+                    and checkpoint is None
+                    and not now
+                    and inside
+                    and encounter in ("elite", "boss")
+                    and policy.player is not None
+                ):
+                    # The branch's next elite or boss fight just ended: its score is the
+                    # rewards so far plus the critic's value of this menu (entity_ppo).
+                    checkpoint = {"decisions": len(policy.player.steps), "public": pack(public)}
+                    if job.get("branch_horizon") == "elite_boss":
+                        final_public = public
+                        result.update(status="horizon")
+                        inside = now
+                        break
                 inside = now
                 decisions = len(policy.player.steps) if policy.player is not None else 0
                 rounds = (
@@ -499,6 +523,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "prefix_decisions": policy.rows - sum(len(s.factors) for s in steps),
             "cycle_guard": job.get("cycle_guard", "v2"),
             **({} if kept is None else {"record": kept}),
+            **({} if checkpoint is None else {"checkpoint": checkpoint}),
             **({} if tracer is None else {"trace": tracer.rows}),
         }
     except Exception as error:  # noqa: BLE001 - one stuck episode must not end the run

@@ -453,6 +453,50 @@ PLANS["control-v12"] = {
     "model": PLANS["main-v12"]["model"],
     "ppo": PLANS["main-v12"]["ppo"],
 }
+# main-v12's next step, after its round 20 test (main-v12's choices about card removal
+# and potions had not changed: removal is chosen at about 0.5% of shop menus, so pairs
+# drawn from the policy almost never try it, and 87 of 126 potion pairs tied when played
+# to the end of the game). Four changes, each reported on its own:
+# 1. Removal pairs: 8 a round at shop menus offering card removal; one side opens the
+#    removal (and picks the card itself), the other does anything else; to the end of the
+#    game, credited against the critic like potion pairs (entity_ppo.branch_credit).
+# 2. Potion pairs are scored at the menu after the next elite or boss fight: rewards up
+#    to there plus the critic's value of that menu. Each start plays 3 pairs: the first
+#    still plays on to the end of the game (its whole result is compared with the score,
+#    reports only), the other two stop there. The three share the start's weight.
+# 3. The Discard part of a big-picture menu's entropy: weight 0.003 (fights' weight).
+# 4. Weight cap 32 for potion and removal pair steps (other pairs keep 16).
+# Continues from main-v12's latest saved state, and continues its learning-rate cosine
+# from that round; everything else is main-v12's.
+PLANS["main-v13"] = {
+    **PLANS["main-v12"],
+    "area": "artifacts/entity-learning/main-v13",
+    "train_prefix": "SP1RESH1FTA8EL",
+    "continue_from": {"area": "artifacts/entity-learning/main-v12", "round": "latest"},
+    "removal_pairs": 8,
+    "potion_score": "elite_boss",
+    "potion_replays": 3,
+    "learning_rate_decay": {**PLANS["main-v12"]["learning_rate_decay"], "continue": True},
+    "ppo": {
+        **PLANS["main-v12"]["ppo"],
+        "discard_entropy": 0.003,
+        "group_weight_cap": 32.0,
+    },
+}
+# Short live check of main-v13: main-v12's latest state, two tiny rounds of 8 runs, so
+# round 2 plays removal pairs and replayed, early-scored potion pairs. Nothing is promoted.
+PLANS["control-v13"] = {
+    **PLANS["control-v12"],
+    "area": "artifacts/entity-learning/control-v13",
+    "train_prefix": "SP1RESH1FTA8EE",
+    "continue_from": {"area": "artifacts/entity-learning/main-v12", "round": "latest"},
+    "potion_pairs": {"drink": 2, "discard": 1},
+    "removal_pairs": 2,
+    "potion_score": PLANS["main-v13"]["potion_score"],
+    "potion_replays": PLANS["main-v13"]["potion_replays"],
+    "learning_rate_decay": PLANS["main-v13"]["learning_rate_decay"],
+    "ppo": PLANS["main-v13"]["ppo"],
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -473,10 +517,12 @@ def clock(at: float | None = None) -> str:
     return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(at))
 
 
-def decayed_rate(start: float, decay: dict[str, Any], r: int) -> float:
+def decayed_rate(start: float, decay: dict[str, Any], r: int, offset: int = 0) -> float:
     """The declared learning rate for round ``r`` (from 1): cosine from ``start`` to
-    ``decay["to"]`` over ``decay["rounds"]`` rounds, then held. Fixed in advance."""
-    done = min(max(r - 1, 0), int(decay["rounds"])) / int(decay["rounds"])
+    ``decay["to"]`` over ``decay["rounds"]`` rounds, then held. Fixed in advance.
+    ``offset`` counts rounds already done under the same schedule by the run this one
+    continues (``decay["continue"]``, main-v13)."""
+    done = min(max(r - 1 + offset, 0), int(decay["rounds"])) / int(decay["rounds"])
     return float(decay["to"]) + (start - float(decay["to"])) * 0.5 * (1 + math.cos(math.pi * done))
 
 
@@ -730,7 +776,26 @@ def branch_summary(results: list[dict[str, Any]], kinds: list[str]) -> dict[str,
         return None
     ends = Counter(r["status"] for r in group)
     menus = Counter(r["branch"]["menu"] for r in group if "branch" in r)
-    return {"games": len(group), "ended": dict(ends), "menus": dict(menus)}
+    # Game seconds per menu kind (failed games included): what each kind of pair costs.
+    seconds: Counter[str] = Counter()
+    for r, job_menu in zip(group, branch_menus(results, kinds), strict=True):
+        seconds[job_menu] += r.get("seconds", 0.0)
+    return {
+        "games": len(group),
+        "ended": dict(ends),
+        "menus": dict(menus),
+        "seconds_by_menu": {k: round(v, 1) for k, v in sorted(seconds.items())},
+    }
+
+
+def branch_menus(results: list[dict[str, Any]], kinds: list[str]) -> list[str]:
+    """Each branch game's menu kind; a failed game, which reports no branch, is
+    "failed"."""
+    return [
+        str((r.get("branch") or {}).get("menu", "failed"))
+        for r, k in zip(results, kinds, strict=True)
+        if k == "branch"
+    ]
 
 
 def seconds_by_kind(results: list[dict[str, Any]], kinds: list[str]) -> dict[str, float]:
@@ -873,7 +938,10 @@ class Trainer:
         self.config = ModelConfig(**self.plan["model"])
         self.start_filter: dict[str, Any] | None = None
         # main-v9: practice fights and branch points from this run's own recent games.
-        self.own_sources = bool(self.plan.get("own_fight_starts") or self.plan.get("branch_points"))
+        self.own_sources = any(
+            self.plan.get(key)
+            for key in ("own_fight_starts", "branch_points", "potion_pairs", "removal_pairs")
+        )
 
     def guards(self) -> tuple[Any, Any, Any]:
         from spireshift.engine_native import _running_games, _shared_snapshot
@@ -1009,14 +1077,17 @@ class Trainer:
                         "critic_optimizer": saved["optimizer"],
                     }
             converted = origin is not None
+            decay = self.plan.get("learning_rate_decay")
+            offset = int(origin["round"]) if decay and decay.get("continue") and origin else 0
             schedule = {
                 "learning_rate": self.settings.learning_rate
-                if self.plan.get("learning_rate_decay") is None
-                else decayed_rate(self.settings.learning_rate, self.plan["learning_rate_decay"], 1),
+                if decay is None
+                else decayed_rate(self.settings.learning_rate, decay, 1, offset),
                 "runs_per_round": self.plan["runs_per_round"],
                 "best_floor": None,
                 "best_round": 0,
                 "changes": [],
+                **({"round_offset": offset} if offset else {}),
             }
             if origin is not None and origin.get("inherit_schedule"):
                 # Continue the earlier run's declared schedule where it stood at that round.
@@ -1385,34 +1456,54 @@ class Trainer:
                     }
                 )
                 kinds.append(f"own-{s['type']}:{s['act']}")
+        horizon = self.plan.get("branch_horizon", "boss")
+        # main-v13: potion pairs are scored at the end of the next elite or boss fight plus
+        # the critic's value there ("potion_score": "elite_boss"), with "potion_replays"
+        # pairs per start: the first still plays to the end of the game (to check the
+        # score against the real outcome), the others stop at that fight.
+        potion_score = self.plan.get("potion_score")
+        potion_replays = int(self.plan.get("potion_replays", 1))
         for j, s in enumerate(sources["branches"]):
-            pair = f"{label}-b{j:03d}"
-            for side in (0, 1):
-                jobs.append(
-                    {
-                        **common,
-                        "kind": "branch",
-                        "seed": s["seed"],
-                        "start": s,
-                        "stream": f"{start_key(s)}|entity-{pair}-x{side}",
-                        "common_stream": f"{start_key(s)}|entity-{pair}-common",
-                        "pair_streams": [f"{start_key(s)}|entity-{pair}-x{x}" for x in (0, 1)],
-                        "branch": {
-                            "pair": pair,
-                            "side": side,
-                            "start": start_key(s),
-                            "menu": f"potion_{s['potion']}" if s.get("potion") else s["kind"],
-                            "act": s["act"],
-                            "floor": s["floor"],
-                            **({"potion": s["potion"]} if s.get("potion") else {}),
-                        },
-                        "tag": f"{pair}-x{side}",
-                        "branch_horizon": self.plan.get("branch_horizon", "boss"),
-                        "record": "branch",
-                        "maximum_decisions": self.plan["run_maximum_decisions"],
-                    }
-                )
-                kinds.append("branch")
+            menu = (
+                f"potion_{s['potion']}"
+                if s.get("potion")
+                else "removal"
+                if s.get("group") == "remove"
+                else s["kind"]
+            )
+            replays = potion_replays if s.get("potion") else 1
+            for k in range(replays):
+                pair = f"{label}-b{j:03d}" + (f"-r{k}" if replays > 1 else "")
+                scored = potion_score if s.get("potion") else None
+                for side in (0, 1):
+                    jobs.append(
+                        {
+                            **common,
+                            "kind": "branch",
+                            "seed": s["seed"],
+                            "start": s,
+                            "stream": f"{start_key(s)}|entity-{pair}-x{side}",
+                            "common_stream": f"{start_key(s)}|entity-{pair}-common",
+                            "pair_streams": [f"{start_key(s)}|entity-{pair}-x{x}" for x in (0, 1)],
+                            "branch": {
+                                "pair": pair,
+                                "side": side,
+                                "start": start_key(s),
+                                "menu": menu,
+                                "act": s["act"],
+                                "floor": s["floor"],
+                                **({"potion": s["potion"]} if s.get("potion") else {}),
+                                **({"group": s["group"]} if s.get("group") else {}),
+                                **({"score": scored} if scored else {}),
+                                **({"replay": k, "replays": replays} if replays > 1 else {}),
+                            },
+                            "tag": f"{pair}-x{side}",
+                            "branch_horizon": scored if scored and k > 0 else horizon,
+                            "record": "branch",
+                            "maximum_decisions": self.plan["run_maximum_decisions"],
+                        }
+                    )
+                    kinds.append("branch")
         return {
             "from_round": sources["from_round"],
             "own_fights": len(sources["own_fights"]),
@@ -1471,7 +1562,12 @@ class Trainer:
         schedule = progress["schedule"]
         decay = self.plan.get("learning_rate_decay")
         if decay is not None:
-            rate = decayed_rate(self.settings.learning_rate, decay, entry["round"] + 1)
+            rate = decayed_rate(
+                self.settings.learning_rate,
+                decay,
+                entry["round"] + 1,
+                int(schedule.get("round_offset", 0)),
+            )
             schedule["learning_rate"] = rate
             for opt in (optimizer, critic_optimizer):
                 for group in [] if opt is None else opt.param_groups:

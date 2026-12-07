@@ -304,7 +304,7 @@ def test_a_potion_pair_draws_each_side_from_its_own_group_and_records_the_group_
             "s",
             pair=("x0", "x1"),
             side=side,
-            potion="discard",
+            group="discard",
         )
         chooser.potions = ((1,), (3,))
         drawn.append(chooser.select(logs, f"{CONTRACT}|x{side}|0"))
@@ -315,7 +315,7 @@ def test_a_potion_pair_draws_each_side_from_its_own_group_and_records_the_group_
         Greedless(),  # type: ignore[arg-type]
         "s",
         pair=("x0", "x1"),
-        potion="drink",
+        group="drink",
     )
     one_group.potions = ((), (3,))
     with pytest.raises(ValueError, match="two groups"):
