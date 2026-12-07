@@ -74,6 +74,12 @@ The player's own policy draws every answer.
    other. They are still played to the end of the game. Scoring them early would favour
    resting, which pays off in the next fight, over upgrades, which pay off over many.
 
+6. **Game build v65.** A fight entered from the map is waited for until it starts, never
+   taken for a finished fight with its rewards offered. This removes main-v13's most
+   common failure: potion enablement, "Combat rewards are not ready" and map queue errors.
+   `game_build: GAME_BUILD_V65`, `adapter: ADAPTER_V4`; see
+   `docs/game-build-v65-combat-start.md`.
+
 ## Reports
 
 * **What ended each game.** Each lost game names the fight it died in: type, act, floor,

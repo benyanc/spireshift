@@ -74,6 +74,8 @@ GAME_BUILD_V63 = "configs/entity-learning/sts2-cli-event-facts-game-build-v63.js
 ADAPTER_V2 = "configs/entity-learning/headless-adapter-repinned-v2.json"
 GAME_BUILD_V64 = "configs/entity-learning/sts2-cli-reward-release-game-build-v64.json"
 ADAPTER_V3 = "configs/entity-learning/headless-adapter-repinned-v3.json"
+GAME_BUILD_V65 = "configs/entity-learning/sts2-cli-combat-start-game-build-v65.json"
+ADAPTER_V4 = "configs/entity-learning/headless-adapter-repinned-v4.json"
 
 
 # A plateau window no run reaches: the learning rate is held (changed only by hand).
@@ -515,6 +517,7 @@ PLANS["control-v13"] = {
 # 5. Rest-site pairs never start at full HP; 70% of them start at 70% HP or more.
 # 6. Reports: the fight that ended each lost game (type, act, floor, enemies, HP).
 # 7. A one-line console per round, and each test paired game by game with the one before.
+# 8. Game build v65: a fight entered from the map is waited for until it starts.
 # Continues from main-v13's latest saved state; everything else is main-v13's.
 PLANS["main-v14"] = {
     **PLANS["main-v13"],
@@ -533,6 +536,10 @@ PLANS["main-v14"] = {
     "rest_site_hp": {"at_least": 0.7, "share": 0.7},
     "console": "short",
     "ppo": {**PLANS["main-v13"]["ppo"], "learning_rate": 1.2e-4},
+    # Game build v65 (docs/game-build-v65-combat-start.md): a fight entered from the map
+    # is waited for until it starts, never taken for a finished one with its rewards.
+    "game_build": GAME_BUILD_V65,
+    "adapter": ADAPTER_V4,
 }
 # Short live check of main-v14: main-v13's latest state, two tiny rounds of 8 runs, so
 # round 2 plays card-pick pairs, held drink pairs and weighted boss practice, and a tiny
@@ -553,6 +560,8 @@ PLANS["control-v14"] = {
     "console": "short",
     "learning_rate_decay": PLANS["main-v14"]["learning_rate_decay"],
     "ppo": PLANS["main-v14"]["ppo"],
+    "game_build": PLANS["main-v14"]["game_build"],
+    "adapter": PLANS["main-v14"]["adapter"],
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach

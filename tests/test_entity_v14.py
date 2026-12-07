@@ -45,6 +45,9 @@ from spireshift.entity_sources import (  # noqa: E402
     weighted_sample,
 )
 from spireshift.entity_training import (  # noqa: E402
+    ADAPTER_V4,
+    GAME_BUILD_V64,
+    GAME_BUILD_V65,
     PLANS,
     branch_summary,
     decayed_rate,
@@ -159,7 +162,10 @@ def test_plans_declare_the_v14_changes_on_top_of_main_v13() -> None:
         "rest_site_hp",
         "console",
         "ppo",
+        "game_build",
+        "adapter",
     }
+    assert (v14["game_build"], v14["adapter"]) == (GAME_BUILD_V65, ADAPTER_V4)
     assert v14["continue_from"] == {"area": v13["area"], "round": "latest"}
     assert v14["learning_rate_decay"] == {"to": 5e-5, "rounds": 100}  # a fresh cosine
     changed = {k for k in set(v13["ppo"]) | set(v14["ppo"]) if v13["ppo"].get(k) != v14["ppo"][k]}
@@ -175,6 +181,27 @@ def test_plans_declare_the_v14_changes_on_top_of_main_v13() -> None:
     assert control["continue_from"] == v14["continue_from"] and control["ppo"] == v14["ppo"]
     assert control["potion_hold"] and control["boss_practice"] == "loss_rate"
     assert control["console"] == "short" and control["pick_pairs"] == {"remove": 1, "upgrade": 1}
+    assert (control["game_build"], control["adapter"]) == (GAME_BUILD_V65, ADAPTER_V4)
+
+
+def test_game_build_v65_declares_the_combat_start_patch_on_top_of_v64() -> None:
+    from spireshift import entity_adapter, entity_game_build
+
+    root = ROOT
+    spec = entity_game_build.SPECS[entity_game_build.COMBAT_START_PATCH]
+    assert spec["patches"] == (
+        *entity_game_build.SPECS[entity_game_build.REWARD_PATCH]["patches"],
+        entity_game_build.COMBAT_START_PATCH,
+    )
+    doc = entity_game_build.declaration(root, GAME_BUILD_V65)  # checks the patch bytes
+    v64 = entity_game_build.declaration(root, GAME_BUILD_V64)
+    assert doc["replaces"] == v64["replaces"] and doc["build"]["report_id"]
+    patch = (root / entity_game_build.COMBAT_START_PATCH).read_text()
+    touched = {line[6:] for line in patch.splitlines() if line.startswith(("--- a/", "+++ b/"))}
+    assert touched == {"src/Sts2Headless/RunSimulator.cs"}
+    assert "CombatHasEnded(player, combatRoom)" in patch
+    adapter = entity_adapter.declaration(root, ADAPTER_V4)
+    assert adapter["build"]["report"] == entity_adapter.WORKSPACE_V4 + "/report.json"
 
 
 def test_the_new_schedule_starts_at_1_2e_4_and_reaches_5e_5_after_100_rounds() -> None:

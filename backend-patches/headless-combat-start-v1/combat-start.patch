@@ -1,0 +1,73 @@
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -283,6 +283,10 @@
+     private string? _restChoiceOptionId;
+     private bool _combatRewardsStarted;
+     private bool _rewardsProcessed;
++    // Game build v65: the combat room whose native combat this host has seen in
++    // progress. Entering a combat room can return before the room's combat starts;
++    // a combat that has neither started nor been marked finished has not ended.
++    private CombatRoom? _combatSeenRoom;
+     // Game build v64: counts map moves, so a reward operation released after the
+     // player left its room cannot mark the next room's rewards as processed.
+     private int _mapMoves;
+@@ -1267,6 +1271,7 @@
+         // room. That exit is what skips any unclaimed native rewards.
+         _combatRewardsStarted = false;
+         _rewardsProcessed = false;
++        _combatSeenRoom = null;
+         _eventOptionChosen = false;
+         _lastEventOptionCount = 0;
+         _lastKnownHp = player.Creature?.CurrentHp ?? 0;
+@@ -2452,11 +2457,12 @@
+                 goto checkCardSelect;  // Jump back to card_select handling
+             }
+ 
++            if (CombatManager.Instance.IsInProgress) _combatSeenRoom = combatRoom;
+             if (CombatManager.Instance.IsInProgress && IsPlayPhase())
+             {
+                 return CombatPlayState(player);
+             }
+-            if (!CombatManager.Instance.IsInProgress || (player.Creature != null && player.Creature.IsDead))
++            if (CombatHasEnded(player, combatRoom))
+             {
+                 return DetectPostCombatState(player, combatRoom);
+             }
+@@ -2471,8 +2477,9 @@
+                     return DetectDecisionPoint();
+                 if (RunManager.Instance.IsGameOver || player.Creature.IsDead)
+                     return DetectDecisionPoint();
+-                if (!CombatManager.Instance.IsInProgress) return DetectPostCombatState(player, combatRoom);
+-                if (IsPlayPhase()) return CombatPlayState(player);
++                if (CombatManager.Instance.IsInProgress) _combatSeenRoom = combatRoom;
++                if (CombatHasEnded(player, combatRoom)) return DetectPostCombatState(player, combatRoom);
++                if (CombatManager.Instance.IsInProgress && IsPlayPhase()) return CombatPlayState(player);
+                 Thread.Sleep(1);
+             }
+             throw new TimeoutException("Native combat did not reach a player decision within five seconds");
+@@ -2964,6 +2971,17 @@
+         };
+     }
+ 
++    // A room's combat has ended when the player died, or when native combat is not in
++    // progress and the room's combat either finished (the game marks the room
++    // pre-finished when its combat is won) or was seen in progress here. A room entered
++    // through the map vote whose combat has not started yet is neither, and is waited for.
++    private bool CombatHasEnded(Player player, CombatRoom combatRoom)
++    {
++        if (player.Creature != null && player.Creature.IsDead) return true;
++        if (CombatManager.Instance.IsInProgress) return false;
++        return combatRoom.IsPreFinished || ReferenceEquals(_combatSeenRoom, combatRoom);
++    }
++
+     private Dictionary<string, object?> DetectPostCombatState(Player player, CombatRoom combatRoom)
+     {
+         Log($"Post-combat: RoomType={combatRoom.RoomType}, IsPreFinished={combatRoom.IsPreFinished}");
+@@ -5422,6 +5440,7 @@
+             _queuedPotionDiscards.Clear();
+             _combatRewardsStarted = false;
+             _rewardsProcessed = false;
++            _combatSeenRoom = null;
+             _mapPresentationOpen = false;
+             _restPresentationRoom = null;
+             _restProceedAvailable = false;
