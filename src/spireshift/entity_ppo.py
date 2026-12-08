@@ -46,7 +46,7 @@ import statistics
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -128,6 +128,25 @@ class Settings:
     # place of ``branch_weight_cap``; a start's replays share its weight. None: the same
     # cap as every pair.
     group_weight_cap: float | None = None
+    # main-v17 (docs/entity-learning-v17.md). The critic's targets outside fights use
+    # ``critic_lam`` (None: ``run_lam``), so the policy's credit range (``run_lam``) can
+    # change without changing what the critic learns.
+    critic_lam: float | None = None
+    # main-v17: per act, the policy's credit outside fights uses each floor's average
+    # result over recent rounds in place of the critic's values when the critic's error on
+    # this round's games (unseen: read before its update) is more than this many times
+    # the floor average's. None: the critic's values always.
+    floor_fallback: float | None = None
+    # main-v17: the critic learns in its own phase after the policy's update
+    # (``fit_critic``): this round's fights and an equal sample of choices outside fights
+    # from each of the last ``critic_rounds`` rounds, for at most ``critic_epochs``
+    # passes, stopping when its error on held-back games (``critic_holdout`` of this
+    # round's runs) has not improved for ``critic_patience`` checks; it keeps its best
+    # weights. 0 epochs: the critic learns alongside the policy (main-v11 to main-v16).
+    critic_epochs: int = 0
+    critic_rounds: int = 1
+    critic_holdout: float = 0.1
+    critic_patience: int = 2
 
 
 def reward_id(settings: Settings) -> str:
@@ -153,6 +172,7 @@ class Prepared:
     removal: bool = False  # a removal pair's decision (main-v13; against the critic)
     replays: int = 1  # pairs played from this decision's start (they share its weight)
     in_fight: bool = False  # a branch decision made inside a fight (fight entropy)
+    episode: int = -1  # main-v17: its episode's index in the round (-1: a branch step)
 
 
 # Every this-many shipped encodings, the learner re-encodes the recorded menu and
@@ -357,6 +377,7 @@ def two_level_advantages(
     last: float,
     fighting: Sequence[bool],
     settings: Settings,
+    big_values: Sequence[float] | None = None,
 ) -> list[float]:
     """Advantages from separate fight chains and one big-picture chain.
 
@@ -366,6 +387,9 @@ def two_level_advantages(
     ended. A big-picture step's transition runs to the next big-picture step: the
     rewards of everything in between (a whole fight) add up, then one discount
     and one lambda apply, however many card plays the fight took.
+
+    ``big_values`` (main-v17), when given, replaces ``values`` in the big-picture chain
+    only (its baseline and bootstraps); fight chains always use ``values``.
     """
     n = len(rewards)
     following = [*values[1:], last]
@@ -379,12 +403,13 @@ def two_level_advantages(
         running = delta + settings.fight_gamma * settings.lam * running
         advantage[t] = running
     big = [t for t in range(n) if not fighting[t]]
+    chain = values if big_values is None else big_values
     running = 0.0
     for k in reversed(range(len(big))):
         t = big[k]
         end = big[k + 1] if k + 1 < len(big) else n
-        after = values[end] if end < n else last
-        delta = math.fsum(rewards[t:end]) + settings.gamma * after - values[t]
+        after = chain[end] if end < n else last
+        delta = math.fsum(rewards[t:end]) + settings.gamma * after - chain[t]
         running = delta + settings.gamma * settings.run_lam * running
         advantage[t] = running
     return advantage
@@ -400,8 +425,18 @@ def prepare(
     encoder: Callable[[dict[str, Any]], Encoded] = encode,
     report: dict[str, Any] | None = None,
     accuracy: list[tuple[Any, Any, Any, float, float]] | None = None,
+    floor_value: Callable[[Any, Any], float | None] | None = None,
+    starts: dict[tuple[str, int], str] | None = None,
+    credits: dict[str, Any] | None = None,
+    credit_report: dict[str, Any] | None = None,
+    pair_results: list[dict[str, Any]] | None = None,
 ) -> list[Prepared]:
     """Take each recorded menu's exact encoding, then compute GAE advantages and returns.
+
+    main-v17 (``settings.critic_lam`` set): see ``credit_v17``; ``floor_value`` gives a
+    floor's average result over recent rounds, ``starts`` names this round's pair starts
+    (seed and frame index) whose candidate credits go to ``credits``, ``credit_report``
+    receives the fallback decision per act and ``pair_results`` every compared pair.
 
     ``accuracy`` (main-v16, reports only) receives, for every choice outside fights of
     an ordinary game, its act, floor, menu kind, target and the critic's value read
@@ -457,7 +492,23 @@ def prepare(
         # The playing network's value outputs are not trained with a separate critic:
         # every step's value is the critic's, read now on its recorded menu.
         revalue([s for entries in (per_episode, branches) for e in entries for s in e[0]], value_of)
-    prepared.extend(branch_credit(branches, bootstrap, settings, report, marked))
+    prepared.extend(branch_credit(branches, bootstrap, settings, report, marked, pair_results))
+    if settings.critic_lam is not None:
+        if settings.credit != "two_level":
+            raise ValueError("main-v17 credit needs two-level credit")
+        prepared.extend(
+            credit_v17(
+                per_episode,
+                bootstrap,
+                settings,
+                accuracy,
+                floor_value,
+                starts,
+                credits,
+                credit_report,
+            )
+        )
+        return prepared
     for steps, episode, next_facts, index in per_episode:
         rewards = episode_rewards(episode, next_facts, settings.hp_reward)
         if settings.value_scale != 1.0:
@@ -498,6 +549,264 @@ def prepare(
     return prepared
 
 
+# main-v17: the credit ranges (lambda) and baselines whose credit for a pair start's
+# original answer is compared with that start's pair results one round later.
+CREDIT_LAMS = (0.8, 0.9, 0.95, 0.98, 0.998)
+CREDIT_BASES = ("critic", "floor")
+FALLBACK_MINIMUM = 50  # choices an act needs this round before it may fall back
+
+
+def credit_name(lam: float, base: str) -> str:
+    return f"{lam:g}/{base}"
+
+
+def credit_v17(
+    per_episode: Sequence[tuple[list[Prepared], dict[str, Any], dict[str, Any] | None, int]],
+    bootstrap: dict[int, float],
+    settings: Settings,
+    accuracy: list[tuple[Any, Any, Any, float, float]] | None = None,
+    floor_value: Callable[[Any, Any], float | None] | None = None,
+    starts: dict[tuple[str, int], str] | None = None,
+    credits: dict[str, Any] | None = None,
+    credit_report: dict[str, Any] | None = None,
+) -> list[Prepared]:
+    """main-v17 credit for ordinary episodes (two-level).
+
+    The critic's targets: in fights as before; outside fights the ``critic_lam``-return
+    on the critic's values (close to the run's actual result at 0.998).
+
+    The policy's advantages outside fights: the ``run_lam``-return, on the critic's
+    values, except in acts where the critic forecast this round's results worse than
+    each floor's average result over recent rounds (``floor_value``) by more than
+    ``floor_fallback`` (mean squared error, on this round's games, which the critic
+    has not been fitted on); there the floor averages stand in for the critic's values
+    in the chain outside fights. In-fight advantages are unchanged.
+
+    Every candidate credit (``CREDIT_LAMS`` x critic or floor values) is also worked out
+    for the original answer at each of this round's pair starts (``starts``), to be
+    compared with those pairs' results next round (``credits``; reports only)."""
+    critic_settings = replace(settings, run_lam=float(settings.critic_lam))  # type: ignore[arg-type]
+    rows: list[dict[str, Any]] = []
+    errors: dict[Any, list[tuple[float, float | None]]] = {}
+    totals: dict[str, list[float]] = {}  # "act:floor" -> [choices, sum of targets] (runs)
+    for steps, episode, next_facts, index in per_episode:
+        run = episode.get("kind") == "run"
+        rewards = episode_rewards(episode, next_facts, settings.hp_reward)
+        if settings.value_scale != 1.0:
+            rewards = [settings.value_scale * x for x in rewards]
+        values = [s.behavior_value for s in steps]
+        last = bootstrap.get(index, 0.0) if episode["status"] in BOOTSTRAPPED else 0.0
+        fighting = [bool(s["facts"].get("in_fight")) for s in episode["steps"]]
+        facts = [s["facts"] for s in episode["steps"]]
+        split = two_level_advantages(rewards, values, last, fighting, critic_settings)
+        floors: list[float | None] = [
+            None
+            if fighting[t] or floor_value is None
+            else floor_value(facts[t].get("act"), facts[t].get("floor"))
+            for t in range(len(steps))
+        ]
+        for t, step in enumerate(steps):
+            step.target = split[t] + values[t]
+            step.big_picture = not fighting[t]
+            step.episode = index
+            if run and step.big_picture and step.value_mask:
+                key = f"{facts[t].get('act')}:{facts[t].get('floor')}"
+                total = totals.setdefault(key, [0.0, 0.0])
+                total[0] += 1
+                total[1] += step.target
+            if run and step.big_picture and step.value_mask:
+                floor = floors[t]
+                errors.setdefault(facts[t].get("act"), []).append(
+                    (
+                        (step.target - values[t]) ** 2,
+                        None if floor is None else (step.target - floor) ** 2,
+                    )
+                )
+        rows.append(
+            {
+                "steps": steps,
+                "episode": episode,
+                "rewards": rewards,
+                "values": values,
+                "last": last,
+                "fighting": fighting,
+                "floors": floors,
+                "next_facts": next_facts,
+            }
+        )
+    use_floor: dict[Any, bool] = {}
+    acts: dict[str, Any] = {}
+    for act, found in sorted(errors.items(), key=lambda kv: str(kv[0])):
+        # Both errors on the same choices: those with a floor average (all, or none).
+        both = [(a, b) for a, b in found if b is not None]
+        critic_mse = math.fsum(a for a, _ in found) / len(found)
+        floor_mse = math.fsum(b for _, b in both) / len(both) if both else None
+        paired_mse = math.fsum(a for a, _ in both) / len(both) if both else None
+        use = (
+            settings.floor_fallback is not None
+            and floor_mse is not None
+            and paired_mse is not None
+            and len(both) >= FALLBACK_MINIMUM
+            and paired_mse > settings.floor_fallback * floor_mse
+        )
+        use_floor[act] = use
+        acts[str(act)] = {
+            "steps": len(found),
+            "with_floor_average": len(both),
+            "critic_mse": round(critic_mse, 6),
+            "critic_mse_where_floor": None if paired_mse is None else round(paired_mse, 6),
+            "floor_mse": None if floor_mse is None else round(floor_mse, 6),
+            "uses": "floor" if use else "critic",
+        }
+    if credit_report is not None:
+        credit_report.update(
+            run_lam=settings.run_lam,
+            critic_lam=settings.critic_lam,
+            floor_fallback=settings.floor_fallback,
+            acts=acts,
+            floor_targets={k: [int(n), round(x, 6)] for k, (n, x) in sorted(totals.items())},
+        )
+    out: list[Prepared] = []
+    for row in rows:
+        steps, episode, values, floors = row["steps"], row["episode"], row["values"], row["floors"]
+        fighting = row["fighting"]
+        facts = [s["facts"] for s in episode["steps"]]
+        chosen = [
+            float(floors[t])  # type: ignore[arg-type]
+            if not fighting[t]
+            and floors[t] is not None
+            and use_floor.get(facts[t].get("act"), False)
+            else values[t]
+            for t in range(len(steps))
+        ]
+        split = two_level_advantages(
+            row["rewards"], values, row["last"], fighting, settings, big_values=chosen
+        )
+        auxiliary = auxiliary_targets(episode, row["next_facts"])
+        for t, step in enumerate(steps):
+            # Fight chains do not depend on ``run_lam`` or the values outside fights, so
+            # in fights this equals the critic's own advantage, as before.
+            step.advantage = split[t]
+            step.auxiliary, step.auxiliary_mask = auxiliary[t]
+            if accuracy is not None and step.big_picture and step.value_mask:
+                accuracy.append(
+                    (
+                        facts[t].get("act"),
+                        facts[t].get("floor"),
+                        facts[t].get("kind"),
+                        step.target,
+                        step.behavior_value,
+                    )
+                )
+        if starts and credits is not None:
+            record_credits(row, settings, starts, credits)
+        out.extend(steps)
+    return out
+
+
+def record_credits(
+    row: dict[str, Any],
+    settings: Settings,
+    starts: dict[tuple[str, int], str],
+    credits: dict[str, Any],
+) -> None:
+    """The candidate credits for the original answer at each pair start in this episode."""
+    episode = row["episode"]
+    offsets: list[int] = []
+    total = 0
+    for step in episode["steps"]:
+        offsets.append(total)
+        total += len(step["factors"])
+    here = [
+        (t, starts[(episode["seed"], offsets[t])])
+        for t in range(len(offsets))
+        if (episode["seed"], offsets[t]) in starts and not row["fighting"][t]
+    ]
+    if not here:
+        return
+    candidates: dict[str, list[float]] = {}
+    for lam in CREDIT_LAMS:
+        for base in CREDIT_BASES:
+            if base == "floor":
+                if any(f is None for t, f in enumerate(row["floors"]) if not row["fighting"][t]):
+                    continue
+                chain = [
+                    float(f) if f is not None else v
+                    for f, v in zip(row["floors"], row["values"], strict=True)
+                ]
+            else:
+                chain = row["values"]
+            candidates[credit_name(lam, base)] = two_level_advantages(
+                row["rewards"],
+                row["values"],
+                row["last"],
+                row["fighting"],
+                replace(settings, run_lam=lam),
+                big_values=chain,
+            )
+    for t, key in here:
+        credits[key] = {
+            "answer": [int(action) for _, action in episode["steps"][t]["factors"]],
+            "act": episode["steps"][t]["facts"].get("act"),
+            "credits": {name: round(values[t], 6) for name, values in candidates.items()},
+        }
+
+
+def credit_check(
+    credits: dict[str, Any], pair_results: Sequence[dict[str, Any]]
+) -> dict[str, list[float]]:
+    """Per candidate credit, sums over this round's matched pair starts (main-v17).
+
+    A start matches when its original game's answer is one of its pair's two answers:
+    y is that answer's pair result minus the other's (averaged over a start's replays),
+    x the candidate credit the original game gave that answer. The pair plays both
+    answers on from the same menu with shared draws, so y is a separate, independent
+    measure of the answer's worth. Sums: [n, x, y, xx, yy, xy, signs agree, y nonzero]."""
+    gaps: dict[str, list[float]] = {}
+    for pair in pair_results:
+        known = credits.get(str(pair.get("start")))
+        if known is None:
+            continue
+        answer = tuple(known["answer"])
+        (xa, xb), (ra, rb) = pair["answers"], pair["results"]
+        if answer == tuple(xa):
+            gaps.setdefault(str(pair["start"]), []).append(ra - rb)
+        elif answer == tuple(xb):
+            gaps.setdefault(str(pair["start"]), []).append(rb - ra)
+    sums: dict[str, list[float]] = {}
+    for start, found in gaps.items():
+        y = math.fsum(found) / len(found)
+        for name, x in credits[start]["credits"].items():
+            row = sums.setdefault(name, [0.0] * 8)
+            row[0] += 1
+            row[1] += x
+            row[2] += y
+            row[3] += x * x
+            row[4] += y * y
+            row[5] += x * y
+            if y != 0:
+                row[6] += (x > 0) == (y > 0)
+                row[7] += 1
+    return sums
+
+
+def credit_summary(sums: dict[str, list[float]]) -> dict[str, Any]:
+    """Correlation and sign agreement per candidate credit from accumulated sums."""
+    out: dict[str, Any] = {}
+    for name, (n, sx, sy, sxx, syy, sxy, agree, nonzero) in sorted(sums.items()):
+        corr = None
+        if n >= 3:
+            vx, vy = n * sxx - sx * sx, n * syy - sy * sy
+            if vx > 0 and vy > 0:
+                corr = round((n * sxy - sx * sy) / math.sqrt(vx * vy), 4)
+        out[name] = {
+            "starts": int(n),
+            "correlation": corr,
+            "sign_agreement": round(agree / nonzero, 4) if nonzero else None,
+        }
+    return out
+
+
 # Steps whose recorded menus are decoded and valued at once when a round is revalued.
 REVALUE_CHUNK = 2048
 
@@ -517,6 +826,7 @@ def branch_credit(
     settings: Settings,
     report: dict[str, Any] | None = None,
     marked: dict[int, float] | None = None,
+    pair_results: list[dict[str, Any]] | None = None,
 ) -> list[Prepared]:
     """One step per branch decision, credited by its pair.
 
@@ -618,6 +928,11 @@ def branch_credit(
             # Unbiased credit for two answers drawn without replacement (``pair_weight``).
             a.advantage, b.advantage = wa * (ra - rb), wa * (rb - ra)
         gaps.append(abs(ra - rb))
+        if pair_results is not None:
+            # main-v17: for the credit check (``credit_check``).
+            pair_results.append(
+                {"start": ea["branch"].get("start"), "answers": [xa, xb], "results": [ra, rb]}
+            )
         menu = ea["branch"].get("menu")
         row = by_menu.setdefault(str(menu), {"compared": 0, "gaps": []})
         row["compared"] += 1
@@ -1039,8 +1354,12 @@ def fit(
     piece_budget: int = PIECE_BUDGET,
     critic: EntityPolicy | None = None,
     critic_optimizer: torch.optim.Optimizer | None = None,
+    train_critic: bool = True,
 ) -> dict[str, Any]:
     """PPO epochs over one round of steps; stop early if the policy moves too far.
+
+    ``train_critic=False`` (main-v17): only the policy learns here; the separate critic
+    learns afterwards in its own phase (``fit_critic``).
 
     With two-level credit, advantages are normalized within each level (their
     scales differ), every minibatch holds the same mix of the two levels, and
@@ -1129,7 +1448,7 @@ def fit(
             "weight_capped_fraction": float((weights > settings.stale_weight_cap).mean()),
         }
     model.train()
-    if critic is not None:
+    if critic is not None and train_critic:
         critic.train()
     updates, stop = 0, "epoch_limit"
     totals: dict[str, list[Tensor]] = {"policy": [], "value": [], "auxiliary": [], "entropy": []}
@@ -1230,6 +1549,15 @@ def fit(
                     # The policy network's own terms, then the critic's on the same piece.
                     own: Tensor = policy_loss - entropy_term
                     own.backward()  # type: ignore[no-untyped-call]
+                    if not train_critic:
+                        joint_all[at] = joint.detach()
+                        entropy_all[at] = entropy.detach()
+                        for name, value in (("policy", policy_loss), ("entropy", entropy_mean)):
+                            part = value.detach()
+                            terms[name] = part if name not in terms else terms[name] + part
+                        del joint, entropy, values, ratio, surrogate, own, entropy_term
+                        del discard_part
+                        continue
                     _, _, values = evaluate_planned(critic, planned, device)
                 squared = (values[:, 0] - target_all[at]) ** 2
                 if item.value_mask is not None:
@@ -1262,7 +1590,7 @@ def fit(
             joint = joint_all
             nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)
             optimizer.step()
-            if critic is not None and critic_optimizer is not None:
+            if critic is not None and critic_optimizer is not None and train_critic:
                 nn.utils.clip_grad_norm_(critic.parameters(), settings.gradient_clip)
                 critic_optimizer.step()
             ema_update(ema, model, settings.ema_decay)
@@ -1313,10 +1641,151 @@ def fit(
         "value_check": checked,
         **({"value_scale": settings.value_scale} if settings.value_scale != 1.0 else {}),
         **({"branch": branch_stats} if branch_stats else {}),
-        **({"critic": "separate"} if critic is not None else {}),
+        **({"critic": "separate" if train_critic else "own_phase"} if critic is not None else {}),
         **({"fight_entropy": settings.fight_entropy} if settings.fight_entropy is not None else {}),
         **mean_losses,
         "batch_wait_seconds": round(waited, 2),
+        **{k: round(v, 3) for k, v in device_seen.items()},
+    }
+
+
+CRITIC_CHECKS_PER_EPOCH = 4  # main-v17: held-back checks per pass of the critic phase
+
+
+def fit_critic(
+    critic: EntityPolicy,
+    optimizer: torch.optim.Optimizer,
+    train: list[Prepared],
+    holdout: list[Prepared],
+    settings: Settings,
+    device: torch.device,
+    seed: int,
+    piece_budget: int = PIECE_BUDGET,
+) -> dict[str, Any]:
+    """main-v17: the critic's own phase, after the policy's update.
+
+    ``train`` holds this round's fight steps and choices outside fights from recent
+    rounds (each with its target recorded when its round was prepared); ``holdout`` the
+    choices outside fights of this round's held-back games, never trained on. Every
+    minibatch holds the same mix of the two levels as the policy's (``run_share``), with
+    the same value and side-prediction terms as before. The held-back error is checked
+    before the first update and ``CRITIC_CHECKS_PER_EPOCH`` times per pass; training
+    stops after ``critic_patience`` checks without a new best, or after
+    ``critic_epochs`` passes, and the critic keeps its weights from its best check
+    (before any update, if none improved)."""
+    if not train or not holdout:
+        return {"steps": len(train), "holdout_steps": len(holdout), "stop_reason": "no_data"}
+    plain = replace(settings, decoupled=False, fight_entropy=None, discard_entropy=None)
+    scale: dict[Any, tuple[float, float]] = {True: (0.0, 1.0), False: (0.0, 1.0)}
+    value_of = value_function(critic, device)
+    encoded = [s.factors[0][0].encoded() for s in holdout]
+    target = np.array([s.target for s in holdout], dtype=float)
+
+    def check() -> float:
+        critic.eval()
+        values = np.array(value_of(encoded), dtype=float)
+        critic.train()
+        return float(((target - values) ** 2).mean())
+
+    def snapshot() -> dict[str, Tensor]:
+        return {k: v.detach().to("cpu", copy=True) for k, v in critic.state_dict().items()}
+
+    rng = random.Random(seed)
+    big = [i for i, s in enumerate(train) if s.big_picture]
+    rest = [i for i, s in enumerate(train) if not s.big_picture]
+    before = check()
+    checks: list[list[float]] = [[0, round(before, 6)]]
+    best, best_at, best_state = before, 0, snapshot()
+    since, updates, stop = 0, 0, "epoch_limit"
+    losses: dict[str, list[float]] = {"value": [], "auxiliary": []}
+    critic.train()
+    device_seen: dict[str, float] = {}
+
+    def make(batch: list[int]) -> Minibatch:
+        return minibatch([train[i] for i in batch], plain, scale, True, piece_budget)
+
+    done, passes = False, 0
+    for epoch in range(max(1, settings.critic_epochs)):
+        passes = epoch + 1
+        rng.shuffle(big)
+        rng.shuffle(rest)
+        count = max(1, math.ceil(len(train) / settings.minibatch_steps))
+        batches = [
+            big[b * len(big) // count : (b + 1) * len(big) // count]
+            + rest[b * len(rest) // count : (b + 1) * len(rest) // count]
+            for b in range(count)
+        ]
+        every = max(1, math.ceil(count / CRITIC_CHECKS_PER_EPOCH))
+        for k, item in enumerate(prefetched(make, batches), 1):
+            w = None if item.weights is None else item.weights.to(device)
+            n = len(item.chunk)
+            target_all = item.target.to(device)
+            aux_target_all = item.auxiliary.to(device)
+            aux_mask_all = item.auxiliary_mask.to(device)
+            aux_total = aux_mask_all.sum().clamp(min=1)
+            mask_all = None if item.value_mask is None else item.value_mask.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            value_total = aux_value = 0.0
+            for positions, planned in item.pieces:
+                at = positions.to(device)
+                piece_w = None if w is None else w[at]
+                _, _, values = evaluate_planned(critic, planned, device)
+                squared = (values[:, 0] - target_all[at]) ** 2
+                if mask_all is not None:
+                    squared = squared * mask_all[at]
+                value_loss = squared.sum() / n if piece_w is None else (squared * piece_w).sum()
+                aux = nn.functional.binary_cross_entropy_with_logits(
+                    values[:, 1:], aux_target_all[at], reduction="none"
+                )
+                aux_loss = (aux * aux_mask_all[at]).sum() / aux_total
+                loss = (
+                    settings.value_coefficient * value_loss
+                    + settings.auxiliary_coefficient * aux_loss
+                )
+                loss.backward()
+                value_total += float(value_loss.detach())
+                aux_value += float(aux_loss.detach())
+                del values, squared, aux, loss
+            nn.utils.clip_grad_norm_(critic.parameters(), settings.gradient_clip)
+            optimizer.step()
+            updates += 1
+            losses["value"].append(value_total)
+            losses["auxiliary"].append(aux_value)
+            if updates % DRAIN_EVERY == 0:
+                drain(device, device_seen)
+            if k % every == 0 or k == count:
+                error = check()
+                checks.append([updates, round(error, 6)])
+                if error < best:
+                    best, best_at, best_state, since = error, updates, snapshot(), 0
+                else:
+                    since += 1
+                if since >= settings.critic_patience:
+                    stop = f"patience_after_{updates}_updates"
+                    done = True
+                    break
+        if done:
+            break
+    if best_at != updates:
+        critic.load_state_dict(best_state)
+    critic.eval()
+    spread = float(target.var())
+    return {
+        "steps": len(train),
+        "big_picture_steps": len(big),
+        "fight_steps": len(rest),
+        "holdout_steps": len(holdout),
+        "updates": updates,
+        "passes": passes,
+        "stop_reason": stop,
+        "checks": checks,
+        "best_update": best_at,
+        "holdout_mse_before": round(before, 6),
+        "holdout_mse_best": round(best, 6),
+        "holdout_r2_before": round(1 - before / spread, 4) if spread else None,
+        "holdout_r2_best": round(1 - best / spread, 4) if spread else None,
+        "mean_value_loss": round(statistics.fmean(losses["value"]), 6) if updates else None,
+        "mean_auxiliary_loss": round(statistics.fmean(losses["auxiliary"]), 6) if updates else None,
         **{k: round(v, 3) for k, v in device_seen.items()},
     }
 

@@ -32,6 +32,7 @@ import json
 import math
 import multiprocessing
 import os
+import pickle
 import random
 import statistics
 import time
@@ -53,9 +54,13 @@ from spireshift.entity_host import handoff_verdict, played
 from spireshift.entity_host import identity as host_identity
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
 from spireshift.entity_ppo import (
+    Prepared,
     Settings,
+    credit_check,
+    credit_summary,
     critic_accuracy,
     fit,
+    fit_critic,
     fit_quality,
     prepare,
     reward_id,
@@ -641,6 +646,61 @@ PLANS["control-v16"] = {
     "live_tuning": LIVE_TUNING_V16,
     "critic_report": True,
 }
+# main-v17 (docs/entity-learning-v17.md), after main-v16's first tests: training games
+# recovered, but the critic still forecast about 5% of how runs end on games it had not
+# seen (65% on games it had just fitted), so credit for choices outside fights stayed
+# mostly noise. Three changes, all declared here and the first two live:
+# 1. The critic learns in its own phase after the policy's update, from this round's
+#    fights and an equal sample of choices outside fights from each of the last 6 rounds
+#    (about 2,300 games instead of 384), and stops on held-back games (10% of each
+#    round's runs) when they stop improving; it keeps its best weights.
+# 2. Credit outside fights: per act, each floor's average result over recent rounds
+#    stands in for the critic's values when the critic forecasts worse than it. The
+#    critic's own targets stay at lambda 0.998 (close to the actual result). The policy's
+#    credit range (run_lam) starts unchanged at 0.998; every round compares candidate
+#    ranges and baselines with the pair results at the next round's starts, and run_lam
+#    is lowered (live) only when a shorter range is clearly better.
+# 3. The fixed test has 256 games: the same 128 and 128 more, so a test resolves about
+#    1.4x finer; tests still pair game by game with main-v16's on the first 128.
+# Continues from main-v16's latest saved state and both its rates; new training worlds.
+LIVE_TUNING_V17 = {
+    "learning_rate": {"start": "continue", "rounds": 30, "floor": 5e-5, "hold": False},
+    "critic_learning_rate": {
+        "start": "continue",
+        "rounds": 30,
+        "floor": 1.5e-5,
+        "hold": False,
+    },
+}
+PPO_V17 = {
+    **PLANS["main-v16"]["ppo"],
+    "critic_lam": 0.998,
+    "floor_fallback": 1.0,
+    "critic_epochs": 2,
+    "critic_rounds": 6,
+    "critic_holdout": 0.1,
+    "critic_patience": 2,
+}
+PLANS["main-v17"] = {
+    **PLANS["main-v16"],
+    "area": "artifacts/entity-learning/main-v17",
+    "train_prefix": "SP1RESH1FTA8E8",
+    "continue_from": {"area": "artifacts/entity-learning/main-v16", "round": "latest"},
+    "development_worlds": worlds("SP1RESH1FTA8ED", 1, 256, 4),
+    "ppo": PPO_V17,
+    "live_tuning": LIVE_TUNING_V17,
+}
+# Short live check of main-v17: main-v16's latest state, two tiny rounds of 8 runs with
+# the critic's own phase, its history, the fallback and the credit check. Nothing is
+# promoted.
+PLANS["control-v17"] = {
+    **PLANS["control-v16"],
+    "area": "artifacts/entity-learning/control-v17",
+    "train_prefix": "SP1RESH1FTA8E7",
+    "continue_from": {"area": "artifacts/entity-learning/main-v16", "round": "latest"},
+    "ppo": {**PPO_V17, "critic_rounds": 2},
+    "live_tuning": LIVE_TUNING_V17,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -868,8 +928,35 @@ def test_banner(development: dict[str, Any]) -> str:
         f"=== TEST round {d['round']}{finished} ({d.get('games')} fixed games): "
         f"mean floor {d.get('mean_floor')} | Act 1 clears {d.get('act1_clears')} | "
         f"Act 2 clears {d.get('act2_clears')} | wins {d.get('wins')} | "
-        f"failed {d.get('failed')}{last_three(d)} ==="
+        f"failed {d.get('failed')}{last_three(d)}{first_line(d)} ==="
     )
+
+
+def first_line(development: dict[str, Any]) -> str:
+    first = development.get("first_128")
+    if not first or first.get("mean_floor") is None:
+        return ""
+    return f" | first 128 games {first['mean_floor']}"
+
+
+FIRST_TEST_GAMES = 128  # the fixed test games every run since main-v1 has played
+
+
+def first_games(development: dict[str, Any]) -> dict[str, Any]:
+    """main-v17: the test's results on the first 128 fixed games alone, comparable
+    with every earlier 128-game test."""
+    first = set(worlds("SP1RESH1FTA8ED", 1, FIRST_TEST_GAMES, 4))
+    games = [
+        g
+        for g in development.get("games_detail", [])
+        if g.get("seed") in first and g.get("maximum_floor") is not None
+    ]
+    return {
+        "games": len(games),
+        "mean_floor": round(statistics.fmean(g["maximum_floor"] for g in games), 3)
+        if games
+        else None,
+    }
 
 
 def last_three(development: dict[str, Any]) -> str:
@@ -979,10 +1066,17 @@ CRITIC_SAMPLE = 4096
 TUNING_FILE = "tuning.json"
 
 
-def critic_sample(steps: list[Any]) -> tuple[list[Any], np.ndarray, np.ndarray]:
+def critic_sample(
+    steps: list[Any], exclude: set[int] | None = None
+) -> tuple[list[Any], np.ndarray, np.ndarray]:
     """An even sample of the round's ordinary choices outside fights, with their
-    targets and the critic's values before the update (main-v16, reports only)."""
-    pool = [s for s in steps if s.big_picture and s.value_mask and not s.branch]
+    targets and the critic's values before the update (main-v16, reports only).
+    main-v17: held-back games (``exclude``, by episode) are left out."""
+    pool = [
+        s
+        for s in steps
+        if s.big_picture and s.value_mask and not s.branch and s.episode not in (exclude or ())
+    ]
     chosen = pool[:: max(1, len(pool) // CRITIC_SAMPLE)][:CRITIC_SAMPLE]
     return (
         [s.factors[0][0].encoded() for s in chosen],
@@ -1004,6 +1098,58 @@ def sample_after_update(
         "before_update": fit_quality(target, before),
         "after_update": fit_quality(target, after),
     }
+
+
+# main-v17: each round keeps this share of its choices outside fights (from runs it did
+# not hold back) for the critic's next rounds; files older than HISTORY_KEEP rounds go.
+HISTORY_SHARE = 0.25
+HISTORY_KEEP = 12
+HISTORY_DIR = "critic-history"
+CREDIT_DIR = "credit-check"
+FLOOR_MINIMUM = 20  # choices a floor needs for its own average (else its act's)
+
+
+def floor_table(progress: dict[str, Any], rounds: int) -> Any:
+    """Each floor's average result outside fights over the last ``rounds`` finished
+    rounds (main-v17): a function of (act, floor), None where too few choices."""
+    floors: dict[str, list[float]] = {}
+    acts: dict[str, list[float]] = {}
+    for entry in progress["rounds"][-rounds:]:
+        for key, (n, total) in (entry.get("floor_targets") or {}).items():
+            row = floors.setdefault(key, [0.0, 0.0])
+            row[0] += n
+            row[1] += total
+            act = acts.setdefault(key.split(":")[0], [0.0, 0.0])
+            act[0] += n
+            act[1] += total
+
+    def value(act: Any, floor: Any) -> float | None:
+        row = floors.get(f"{act}:{floor}")
+        if row and row[0] >= FLOOR_MINIMUM:
+            return row[1] / row[0]
+        whole = acts.get(str(act))
+        if whole and whole[0] >= FLOOR_MINIMUM:
+            return whole[1] / whole[0]
+        return None
+
+    return value
+
+
+def critic_line(entry: dict[str, Any]) -> str:
+    """The critic's phase, the fallback per act and the credit check, in one line."""
+    phase = entry.get("critic_phase") or {}
+    acts = (entry.get("credit") or {}).get("acts") or {}
+    uses = ", ".join(f"act{a} {v['uses']}" for a, v in sorted(acts.items())) or "no floor data"
+    check = entry.get("credit_check") or {}
+    best = check.get("best")
+    credit = f"credit check {check.get('starts_total', 0)} starts" + (
+        "" if best is None else f", best {best['credit']} corr {best['correlation']}"
+    )
+    return (
+        f"  critic r{entry['round']}: held-back R2 {phase.get('holdout_r2_before')} -> "
+        f"{phase.get('holdout_r2_best')} after {phase.get('best_update')} of "
+        f"{phase.get('updates')} updates ({phase.get('stop_reason')}) | {uses} | {credit}"
+    )
 
 
 def short_test(development: dict[str, Any]) -> str:
@@ -1420,6 +1566,11 @@ class Trainer:
                 # main-v16: the player's schedule continues from the rate the earlier run
                 # had reached (its next round's), with no jump; see entity_tuning.
                 schedule["learning_rate"] = float(earlier["schedule"]["learning_rate"])
+                if earlier["schedule"].get("critic_learning_rate") is not None:
+                    # main-v17: so does the critic's, when its schedule says "continue".
+                    schedule["critic_learning_rate"] = float(
+                        earlier["schedule"]["critic_learning_rate"]
+                    )
             if origin is not None and origin.get("inherit_schedule"):
                 # Continue the earlier run's declared schedule where it stood at that round.
                 inherited = earlier["schedule"]
@@ -1528,6 +1679,9 @@ class Trainer:
                 settings, plan, tuned = self.settings, self.plan, None
                 if self.plan.get("live_tuning"):
                     settings, plan, tuned = self.tune(progress, r, optimizer, critic_optimizer)
+                # main-v17: the critic learns in its own phase (entity_ppo.fit_critic).
+                own_phase = critic is not None and settings.critic_epochs > 0
+                pair_starts: dict[tuple[str, int], str] = {}
                 if self.own_sources:
                     # This round's own runs give the next round's practice fights and branch
                     # points (chosen from public facts with a declared stream, never outcomes).
@@ -1541,6 +1695,11 @@ class Trainer:
                         r,
                     )
                     save_sources(self.out / "sources", sources)
+                    if own_phase:
+                        # main-v17: this round's pair starts, for the credit check.
+                        pair_starts = {
+                            (s["seed"], int(s["index"])): start_key(s) for s in sources["branches"]
+                        }
                     taken = {
                         "own_fights": len(sources["own_fights"]),
                         "branches": len(sources["branches"]),
@@ -1594,6 +1753,9 @@ class Trainer:
                 accuracy: list[tuple[Any, Any, Any, float, float]] | None = (
                     [] if self.plan.get("critic_report") else None
                 )
+                credits: dict[str, Any] = {}
+                credit_report: dict[str, Any] = {}
+                pair_results: list[dict[str, Any]] = []
                 steps = prepare(
                     clean,
                     value_function(model if critic is None else critic, device),
@@ -1601,10 +1763,32 @@ class Trainer:
                     encoder_for(self.config.encoder),
                     pairing,
                     accuracy=accuracy,
+                    floor_value=floor_table(progress, settings.critic_rounds)
+                    if own_phase
+                    else None,
+                    starts=pair_starts if own_phase else None,
+                    credits=credits if own_phase else None,
+                    credit_report=credit_report if own_phase else None,
+                    pair_results=pair_results if own_phase else None,
                 )
-                sample = None if accuracy is None or critic is None else critic_sample(steps)
+                holdout: set[int] = set()
+                if own_phase:
+                    runs_here = [i for i, e in enumerate(clean) if e.get("kind") == "run"]
+                    held = max(1, round(settings.critic_holdout * len(runs_here)))
+                    holdout = set(
+                        random.Random(f"entity-{self.name}-holdout-{r}").sample(
+                            runs_here, min(held, len(runs_here))
+                        )
+                    )
+                sample = (
+                    None if accuracy is None or critic is None else critic_sample(steps, holdout)
+                )
                 episodes, prepared_steps = len(clean), len(steps)
                 del clean
+                checked_credit = None
+                if own_phase:
+                    checked_credit = self.check_credit(progress, r, credits, pair_results)
+                    del credits, pair_results
                 prepared_seconds = time.monotonic() - t
                 # The round's raw episodes are gone; give their memory back to the Mac
                 # before learning needs the room.
@@ -1621,8 +1805,30 @@ class Trainer:
                     seed=r,
                     critic=critic,
                     critic_optimizer=critic_optimizer,
+                    train_critic=not own_phase,
                 )
-                del steps
+                critic_work = None
+                if own_phase and critic is not None and critic_optimizer is not None:
+                    policy_seconds = time.monotonic() - t
+                    train_steps, held_steps = self.critic_data(steps, holdout, r, settings)
+                    del steps
+                    watch.phase = "critic"
+                    critic_work = fit_critic(
+                        critic,
+                        critic_optimizer,
+                        train_steps,
+                        held_steps,
+                        settings,
+                        device,
+                        seed=r,
+                    )
+                    critic_work["history_rounds"] = self.history_rounds(r, settings.critic_rounds)
+                    critic_work["policy_seconds"] = round(policy_seconds, 1)
+                    critic_work["seconds"] = round(time.monotonic() - t - policy_seconds, 1)
+                    del train_steps, held_steps
+                    self.prune_history(r)
+                else:
+                    del steps
                 fit_seconds = time.monotonic() - t
                 report_accuracy = None
                 if accuracy is not None:
@@ -1669,6 +1875,12 @@ class Trainer:
                     entry["tuning"] = tuned
                 if report_accuracy is not None:
                     entry["critic_accuracy"] = report_accuracy
+                if own_phase:
+                    entry["critic_phase"] = critic_work
+                    entry["credit"] = credit_report
+                    entry["credit_check"] = checked_credit
+                    entry["holdout_games"] = len(holdout)
+                    entry["floor_targets"] = credit_report.pop("floor_targets", {})
                 if self.own_sources:
                     entry.update(
                         own_fights=summaries["own_fights"],
@@ -1690,6 +1902,8 @@ class Trainer:
                     print(short_round(entry), flush=True)
                     if tuned is not None and (tuned["changed"] or tuned["problems"]):
                         print(tuning_line(entry), flush=True)
+                    if own_phase:
+                        print(critic_line(entry), flush=True)
                 else:
                     print(json.dumps(round_line(entry)), flush=True)
                 if r % self.plan["development_every"] == 0:
@@ -1699,6 +1913,8 @@ class Trainer:
                     development = self.panel(pool, path, self.plan["development_worlds"], "dev")
                     development["round"] = r
                     development["finished_at"] = round(time.time(), 1)
+                    if len(self.plan["development_worlds"]) > FIRST_TEST_GAMES:
+                        development["first_128"] = first_games(development)
                     development["memory_detail"] = watch.report()
                     development["last_3_tests"] = recent_tests(
                         [*progress["development"], development]
@@ -2013,13 +2229,99 @@ class Trainer:
                 for group in [] if opt is None else opt.param_groups:
                     group["lr"] = schedule["learning_rate"]
 
+    def history_rounds(self, r: int, rounds: int) -> list[int]:
+        """The earlier rounds whose kept choices the critic learns from this round."""
+        return [
+            k
+            for k in range(max(1, r - rounds + 1), r)
+            if (self.out / HISTORY_DIR / f"r{k:04d}.pkl").exists()
+        ]
+
+    def critic_data(
+        self, steps: list[Prepared], holdout: set[int], r: int, settings: Settings
+    ) -> tuple[list[Prepared], list[Prepared]]:
+        """main-v17: the critic phase's steps and its held-back steps.
+
+        Learned from: this round's fight steps and a ``HISTORY_SHARE`` sample of its
+        choices outside fights (both from games not held back), plus the samples kept
+        by the last ``critic_rounds`` - 1 rounds. Held back: the choices outside fights
+        of this round's held-back runs. This round's sample is saved for later rounds."""
+        own = [s for s in steps if s.value_mask and not s.branch and s.episode >= 0]
+        fights = [s for s in own if not s.big_picture and s.episode not in holdout]
+        big = [s for s in own if s.big_picture and s.episode not in holdout]
+        held = [s for s in own if s.big_picture and s.episode in holdout]
+        rng = random.Random(f"entity-{self.name}-history-{r}")
+        kept = rng.sample(big, round(HISTORY_SHARE * len(big)))
+        folder = self.out / HISTORY_DIR
+        folder.mkdir(exist_ok=True)
+        path = folder / f"r{r:04d}.pkl"
+        temporary = path.with_suffix(".tmp")
+        with temporary.open("wb") as handle:
+            pickle.dump(kept, handle, protocol=pickle.HIGHEST_PROTOCOL)
+        temporary.replace(path)
+        earlier: list[Prepared] = []
+        for k in self.history_rounds(r, settings.critic_rounds):
+            with (folder / f"r{k:04d}.pkl").open("rb") as handle:
+                earlier.extend(pickle.load(handle))
+        return [*fights, *kept, *earlier], held
+
+    def prune_history(self, r: int) -> None:
+        """The critic's kept choices from rounds older than ``HISTORY_KEEP`` go."""
+        old = self.out / HISTORY_DIR / f"r{r - HISTORY_KEEP:04d}.pkl"
+        if old.exists():
+            old.unlink()
+
+    def check_credit(
+        self,
+        progress: dict[str, Any],
+        r: int,
+        credits: dict[str, Any],
+        pair_results: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """main-v17: compare the last round's candidate credits at its pair starts with
+        this round's pair results there, add them up over the run, and save this round's
+        credits for the next (``entity_ppo.credit_check``; reports only)."""
+        folder = self.out / CREDIT_DIR
+        folder.mkdir(exist_ok=True)
+        before = folder / f"r{r - 1:04d}.json.gz"
+        sums: dict[str, list[float]] = {}
+        if before.exists():
+            with gzip.open(before, "rt") as handle:
+                sums = credit_check(json.load(handle), pair_results)
+        # The run's totals: every recorded round's sums plus this round's.
+        total: dict[str, list[float]] = {}
+        for entry in [*progress["rounds"], {"credit_check": {"sums": sums}}]:
+            for name, row in ((entry.get("credit_check") or {}).get("sums") or {}).items():
+                kept = total.setdefault(name, [0.0] * 8)
+                total[name] = [a + b for a, b in zip(kept, row, strict=True)]
+        path = folder / f"r{r:04d}.json.gz"
+        with gzip.open(path, "wt") as handle:
+            json.dump(credits, handle)
+        summary = credit_summary(total)
+        ranked = [
+            (v["correlation"], name) for name, v in summary.items() if v["correlation"] is not None
+        ]
+        best = max(ranked) if ranked else None
+        return {
+            "starts_this_round": int(max((row[0] for row in sums.values()), default=0)),
+            "starts_total": int(max((row[0] for row in total.values()), default=0)),
+            "credits_saved": len(credits),
+            "sums": sums,
+            "cumulative": summary,
+            "best": None if best is None else {"credit": best[1], "correlation": best[0]},
+        }
+
     def start_tuning(self, progress: dict[str, Any]) -> None:
         """main-v16: the live settings file and its record, made when the run first
         starts. An existing file is kept (it is read and checked at round 1)."""
         if "live_tuning" in progress:
             return
+        critic_rate = progress["schedule"].get("critic_learning_rate")
         declared = entity_tuning.defaults(
-            self.plan, self.settings, float(progress["schedule"]["learning_rate"])
+            self.plan,
+            self.settings,
+            float(progress["schedule"]["learning_rate"]),
+            None if critic_rate is None else float(critic_rate),
         )
         path = self.out / TUNING_FILE
         if not path.exists():
@@ -2707,6 +3009,27 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
                 problems.append(f"round {entry.get('round')}: no critic learning rate")
     if plan.get("critic_report") and not ((last.get("critic_accuracy") or {}).get("unseen")):
         problems.append("no critic accuracy report")
+    # main-v17: every round ran the critic's own phase on held-back games, decided the
+    # fallback per act and saved its pair-start credits; the last round learned from
+    # the first round's kept choices and read its credits.
+    if (plan.get("ppo") or {}).get("critic_epochs"):
+        for entry in rounds:
+            phase = entry.get("critic_phase") or {}
+            if not phase.get("updates") or not phase.get("holdout_steps"):
+                problems.append(f"round {entry.get('round')}: no critic phase on held-back games")
+            if (entry.get("fit") or {}).get("critic") != "own_phase":
+                problems.append(f"round {entry.get('round')}: the critic learned with the policy")
+            if not (entry.get("credit") or {}).get("acts"):
+                problems.append(f"round {entry.get('round')}: no fallback decision per act")
+            if not entry.get("floor_targets"):
+                problems.append(f"round {entry.get('round')}: no floor averages recorded")
+            values = (entry.get("tuning") or {}).get("values") or {}
+            if not all(name in values for name in entity_tuning.V17_FIELDS):
+                problems.append(f"round {entry.get('round')}: the new settings are not live")
+        if len(rounds) >= 2 and not (last.get("critic_phase") or {}).get("history_rounds"):
+            problems.append("the last round's critic did not learn from an earlier round")
+        if len(rounds) >= 2 and "credit_check" not in last:
+            problems.append("no credit check")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

@@ -80,18 +80,39 @@ FIELDS = (
     "boss_practice",
     "boss_starts",
 )
+# main-v17: the critic's own phase and the floor fallback (entity_ppo.Settings), live in
+# runs whose settings declare a critic phase (``critic_epochs`` above 0).
+V17_NUMBERS: dict[str, tuple[float, float]] = {
+    "floor_fallback": (0.0, 10.0),  # critic error allowed, in floor-average errors
+    "critic_holdout": (0.02, 0.3),  # share of each round's runs held back
+}
+V17_INTEGERS: dict[str, tuple[int, int]] = {
+    "critic_rounds": (1, 12),  # rounds of choices outside fights the critic learns from
+    "critic_epochs": (1, 4),  # most passes per round
+    "critic_patience": (1, 8),  # checks without a new best before it stops
+}
+V17_FIELDS = (*V17_NUMBERS, *V17_INTEGERS)
+ALL_FIELDS = (*FIELDS, *V17_FIELDS)
 
 
-def defaults(plan: dict[str, Any], settings: Settings, player_rate: float) -> dict[str, Any]:
-    """The file a run writes when it first starts: the plan's values, with the player's
-    schedule starting at ``player_rate`` (its "continue" start: the rate the run it
-    continues from had reached)."""
+def defaults(
+    plan: dict[str, Any],
+    settings: Settings,
+    player_rate: float,
+    critic_rate: float | None = None,
+) -> dict[str, Any]:
+    """The file a run writes when it first starts: the plan's values, with a schedule
+    declared to start at "continue" starting at the rate the run it continues from had
+    reached (``player_rate``; ``critic_rate`` for the critic's, main-v17)."""
     declared = plan["live_tuning"]
     out: dict[str, Any] = {"schema": TUNING_SCHEMA}
     for name in SCHEDULES:
         spec = dict(declared[name])
         if spec.get("start") == "continue":
-            spec["start"] = player_rate
+            rate = player_rate if name == "learning_rate" else critic_rate
+            if rate is None:
+                raise ValueError(f"No earlier rate to continue {name} from")
+            spec["start"] = rate
         out[name] = spec
     for name in NUMBERS:
         value = getattr(settings, name)
@@ -102,6 +123,9 @@ def defaults(plan: dict[str, Any], settings: Settings, player_rate: float) -> di
     out["removal_pairs"] = int(plan.get("removal_pairs") or 0)
     out["boss_practice"] = plan.get("boss_practice") or "uniform"
     out["boss_starts"] = dict((plan.get("own_fight_starts") or {}).get("boss") or {})
+    if settings.critic_epochs > 0:
+        for name in V17_FIELDS:
+            out[name] = getattr(settings, name)
     problems = check(out, out)[1]
     if problems:
         raise ValueError(f"The declared live settings are out of bounds: {problems}")
@@ -161,6 +185,12 @@ def check_field(name: str, value: Any) -> str | None:
         return None if ok else f"must be a whole number in {COUNT_BOUNDS}"
     if name == "boss_practice":
         return None if value in BOSS_PRACTICE else f"must be one of {list(BOSS_PRACTICE)}"
+    if name in V17_NUMBERS:
+        ok = within(value, V17_NUMBERS[name])
+        return None if ok else f"must be a number in {V17_NUMBERS[name]}"
+    if name in V17_INTEGERS:
+        ok = isinstance(value, int) and within(value, V17_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V17_INTEGERS[name]}"
     if name == "boss_starts":
         if not isinstance(value, dict) or set(value) - BOSS_ACTS:
             return f"must map acts {sorted(BOSS_ACTS)} to counts"
@@ -174,7 +204,8 @@ def check(raw: Any, previous: dict[str, Any]) -> tuple[dict[str, Any], list[str]
     if not isinstance(raw, dict):
         return copy.deepcopy(previous), ["the file is not a JSON object: every value kept"]
     values, problems = {}, []
-    for name in FIELDS:
+    names = [name for name in ALL_FIELDS if name in previous]
+    for name in names:
         if name not in raw:
             problems.append(f"{name}: missing, kept {previous[name]!r}")
             values[name] = copy.deepcopy(previous[name])
@@ -185,7 +216,7 @@ def check(raw: Any, previous: dict[str, Any]) -> tuple[dict[str, Any], list[str]
             values[name] = copy.deepcopy(previous[name])
         else:
             values[name] = copy.deepcopy(raw[name])
-    for name in sorted(set(raw) - set(FIELDS) - {"schema"}):
+    for name in sorted(set(raw) - set(names) - {"schema"}):
         problems.append(f"{name}: not a live setting, ignored")
     return {"schema": TUNING_SCHEMA, **values}, problems
 
@@ -241,7 +272,9 @@ def apply(
     settings: Settings, plan: dict[str, Any], values: dict[str, Any]
 ) -> tuple[Settings, dict[str, Any]]:
     """The run's settings and plan with the live values in place."""
-    tuned = dataclasses.replace(settings, **{name: values[name] for name in NUMBERS})
+    tuned = dataclasses.replace(
+        settings, **{name: values[name] for name in (*NUMBERS, *V17_FIELDS) if name in values}
+    )
     out = dict(plan)
     for name in PAIR_KINDS:
         out[name] = dict(values[name])
@@ -258,5 +291,7 @@ def changes(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[str, l
     if before is None:
         return {}
     return {
-        name: [before.get(name), after[name]] for name in FIELDS if before.get(name) != after[name]
+        name: [before.get(name), after[name]]
+        for name in ALL_FIELDS
+        if name in after and before.get(name) != after[name]
     }
