@@ -29,7 +29,13 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from spireshift.entity_policy import effective_digest, potion_answers, removal_answers, unpack
+from spireshift.entity_policy import (
+    distinct_cards,
+    effective_digest,
+    potion_answers,
+    removal_answers,
+    unpack,
+)
 
 SOURCES_SCHEMA = "entity-own-sources-v1"
 FIGHT_TYPES = ("boss", "elite")
@@ -143,6 +149,14 @@ def pick_menu(episode: dict[str, Any], t: int, pick: str) -> bool:
     return re.search(rf"\b{word}\b", prompt) is not None and len(public["candidates"]) >= 2
 
 
+def distinct_pick_menu(episode: dict[str, Any], t: int, pick: str) -> bool:
+    """main-v15: a card-pick menu (``pick_menu``) that offers at least two different
+    cards (``entity_policy.card_identity``), so its pair can compare two of them."""
+    if not pick_menu(episode, t, pick):
+        return False
+    return distinct_cards(unpack(episode["steps"][t]["factors"][0][0])) >= 2
+
+
 def hp_fraction(episode: dict[str, Any], t: int) -> float | None:
     facts = episode["steps"][t]["facts"]
     hp, top = facts.get("hp"), facts.get("max_hp")
@@ -199,7 +213,9 @@ def hp_at_least(fraction: float) -> Accept:
     return lambda g, t: (hp_fraction(g, t) or 0.0) >= fraction
 
 
-def pick_test(pick: str) -> Accept:
+def pick_test(pick: str, distinct: bool = False) -> Accept:
+    if distinct:
+        return lambda g, t: distinct_pick_menu(g, t, pick)
     return lambda g, t: pick_menu(g, t, pick)
 
 
@@ -351,13 +367,17 @@ def select_sources(
     for pick, count in sorted((plan.get("pick_pairs") or {}).items()):
         # main-v14: two different card picks, both drawn from the policy, at removal or
         # upgrade menus (an ordinary pair; card_selection pairs draw from every kind).
+        # main-v15 ("pick_distinct"): the two picks are different cards, not two copies
+        # of one card (entity_policy.PickPairChooser), at menus offering two cards.
         if pick not in PICK_PROMPTS:
             raise ValueError(f"Unknown card-pick pair: {pick}")
+        distinct = bool(plan.get("pick_distinct"))
         eligible = [(g, t) for g in games for t in branch_points(g, ("card_selection",))]
-        picked = draw(eligible, count, pick_test(pick), rng)
+        picked = draw(eligible, count, pick_test(pick, distinct), rng)
         if len(picked) < count:
             shortfall[f"pick:{pick}"] = count - len(picked)
-        branches.extend(make_start(g, t, type="branch", pick=pick) for g, t in picked)
+        extra = {"distinct": True} if distinct else {}
+        branches.extend(make_start(g, t, type="branch", pick=pick, **extra) for g, t in picked)
     for potion, count in sorted((plan.get("potion_pairs") or {}).items()):
         if potion not in ("drink", "discard"):
             raise ValueError(f"Unknown potion pair: {potion}")

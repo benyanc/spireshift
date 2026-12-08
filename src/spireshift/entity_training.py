@@ -563,6 +563,34 @@ PLANS["control-v14"] = {
     "game_build": PLANS["main-v14"]["game_build"],
     "adapter": PLANS["main-v14"]["adapter"],
 }
+# main-v14's two fixes (docs/entity-learning-v15.md), after its round 10 test:
+# 1. Card-pick pairs compare two different cards: side 1 draws from the answers that
+#    pick another card than side 0's (entity_policy.PickPairChooser), not another copy
+#    of the same card (44 of 49 removal pairs tied in main-v14), at menus offering at
+#    least two different cards. Upgrade pairs too (same defect).
+# 2. A pair whose first answer the policy is certain of (probability 1 in float32; seen
+#    at Act 3 map menus) no longer divides by zero: side 1 renormalizes over the rest,
+#    or takes the rest's most likely answer (entity_policy.sample).
+# Continues from main-v14's latest saved state and its learning-rate schedule (the
+# cosine is not restarted); new training worlds; everything else is main-v14's.
+PLANS["main-v15"] = {
+    **PLANS["main-v14"],
+    "area": "artifacts/entity-learning/main-v15",
+    "train_prefix": "SP1RESH1FTA8E4",
+    "continue_from": {"area": "artifacts/entity-learning/main-v14", "round": "latest"},
+    "learning_rate_decay": {**PLANS["main-v14"]["learning_rate_decay"], "continue": True},
+    "pick_distinct": True,
+}
+# Short live check of main-v15: main-v14's latest state, two tiny rounds of 8 runs with
+# card-pick pairs of different cards. Nothing is promoted.
+PLANS["control-v15"] = {
+    **PLANS["control-v14"],
+    "area": "artifacts/entity-learning/control-v15",
+    "train_prefix": "SP1RESH1FTA8E3",
+    "continue_from": {"area": "artifacts/entity-learning/main-v14", "round": "latest"},
+    "learning_rate_decay": PLANS["main-v15"]["learning_rate_decay"],
+    "pick_distinct": True,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1727,6 +1755,7 @@ class Trainer:
                                 **({"potion": s["potion"]} if s.get("potion") else {}),
                                 **({"group": s["group"]} if s.get("group") else {}),
                                 **({"pick": s["pick"]} if s.get("pick") else {}),
+                                **({"distinct": True} if s.get("distinct") else {}),
                                 **({"hold": True} if hold else {}),
                                 **({"score": scored} if scored else {}),
                                 **({"replay": k, "replays": replays} if replays > 1 else {}),
@@ -2435,13 +2464,18 @@ CODE_ERRORS = (
     "UnboundLocalError",
     "RecursionError",
 )
-CODE_MESSAGES = ("Only a drink pair holds a potion", "not played by a holding chooser")
+CODE_MESSAGES = (
+    "Only a drink pair holds a potion",
+    "not played by a holding chooser",
+    "must offer two different cards",
+)
 
 
 def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
     """Whether a main-v14 control run passed (``control-check``): every round finished,
     the last round compared a held drink pair and a card-pick pair, a side kept a
-    potion, boss practice was played, and at most 2 games failed, none in the new code."""
+    potion, boss practice was played, and at most 2 games failed, none in the new code.
+    main-v15 (``pick_distinct``): not every card-pick pair compared one card's copies."""
     rounds = progress.get("rounds") or []
     problems: list[str] = []
     if len(rounds) != plan["rounds"]:
@@ -2469,6 +2503,14 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.append("no side kept a potion")
     if not any(picks.values()):
         problems.append("no card-pick pair compared")
+    # main-v15: card-pick pairs compare two different cards. Two cards can share a label
+    # (an enchanted copy), so only a round whose every pick pair shows one label fails.
+    pick_rows = [
+        p for p in branches.get("compared_pairs") or [] if str(p.get("menu")).startswith("pick_")
+    ]
+    same_label = sum(p.get("better") == p.get("worse") for p in pick_rows)
+    if plan.get("pick_distinct") and pick_rows and same_label == len(pick_rows):
+        problems.append("every card-pick pair compared two copies of one card")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {
@@ -2478,6 +2520,7 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         "failed": [f.get("error") for f in failed],
         "compared": {k: v["compared"] for k, v in sorted(by_menu.items())},
         "hold": hold,
+        "pick_pairs_with_one_label": same_label,
         "boss_practice": boss,
         "shortfall": (last.get("sources_taken") or {}).get("shortfall"),
     }
