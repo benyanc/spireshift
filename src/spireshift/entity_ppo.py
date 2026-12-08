@@ -399,8 +399,13 @@ def prepare(
     settings: Settings,
     encoder: Callable[[dict[str, Any]], Encoded] = encode,
     report: dict[str, Any] | None = None,
+    accuracy: list[tuple[Any, Any, Any, float, float]] | None = None,
 ) -> list[Prepared]:
     """Take each recorded menu's exact encoding, then compute GAE advantages and returns.
+
+    ``accuracy`` (main-v16, reports only) receives, for every choice outside fights of
+    an ordinary game, its act, floor, menu kind, target and the critic's value read
+    before this round's update (``critic_accuracy``).
 
     ``encoder`` is the playing model's declared encoder (entity_encoder.encoder_for).
     Paired branch games (kind "branch") give only their first decision a step, credited
@@ -468,6 +473,17 @@ def prepare(
                 step.target = split[t] + values[t]
                 step.big_picture = not fighting[t]
                 step.auxiliary, step.auxiliary_mask = auxiliary[t]
+                if accuracy is not None and step.big_picture and step.value_mask:
+                    facts = episode["steps"][t]["facts"]
+                    accuracy.append(
+                        (
+                            facts.get("act"),
+                            facts.get("floor"),
+                            facts.get("kind"),
+                            step.target,
+                            step.behavior_value,
+                        )
+                    )
             prepared.extend(steps)
             continue
         advantage = 0.0
@@ -693,6 +709,63 @@ def value_check(steps: Sequence[Prepared]) -> dict[str, Any]:
             "value_rmse": round(float(np.sqrt(((target - value) ** 2).mean())), 5),
         }
     return out
+
+
+def fit_quality(target: np.ndarray, value: np.ndarray) -> dict[str, Any]:
+    """Explained variance, spreads and error of ``value`` as a forecast of ``target``."""
+    spread = float(target.var())
+    return {
+        "steps": int(len(target)),
+        "explained_variance": round(1 - float((target - value).var()) / spread, 4)
+        if spread > 0
+        else None,
+        "target_std": round(float(target.std()), 5),
+        "value_std": round(float(value.std()), 5),
+        "value_rmse": round(float(np.sqrt(((target - value) ** 2).mean())), 5),
+    }
+
+
+# Floor bands for the critic report: each act's first and second half.
+FLOOR_BANDS = ((1, 8), (9, 17), (18, 25), (26, 34), (35, 42), (43, 51), (52, 99))
+
+
+def critic_accuracy(rows: Sequence[tuple[Any, Any, Any, float, float]]) -> dict[str, Any]:
+    """How well the critic forecast the results of this round's choices outside fights,
+    on games it had never been fitted on (its values are read before the round's
+    update; main-v16, reports only): overall, by act, by floor band and by menu kind.
+    Groups of fewer than 20 choices are left out."""
+    if len(rows) < 2:
+        return {}
+    target = np.array([r[3] for r in rows], dtype=float)
+    value = np.array([r[4] for r in rows], dtype=float)
+
+    def grouped(key: Callable[[tuple[Any, Any, Any, float, float]], Any]) -> dict[str, Any]:
+        groups: dict[str, list[int]] = {}
+        for i, row in enumerate(rows):
+            name = key(row)
+            if name is not None:
+                groups.setdefault(str(name), []).append(i)
+        return {
+            name: fit_quality(target[idx], value[idx])
+            for name, idx in sorted(groups.items())
+            if len(idx) >= 20
+        }
+
+    def band(row: tuple[Any, Any, Any, float, float]) -> str | None:
+        floor = row[1]
+        if not isinstance(floor, int):
+            return None
+        for lo, hi in FLOOR_BANDS:
+            if lo <= floor <= hi:
+                return f"{lo:02d}-{hi:02d}"
+        return None
+
+    return {
+        "all": fit_quality(target, value),
+        "by_act": grouped(lambda row: row[0]),
+        "by_floor": grouped(band),
+        "by_kind": grouped(lambda row: row[2]),
+    }
 
 
 @dataclass

@@ -1,0 +1,262 @@
+"""Live settings for an entity-learning run (main-v16): read between rounds.
+
+A run that declares ``live_tuning`` keeps a settings file in its area (``tuning.json``).
+The trainer reads it once per round, after the round's games come back and before its
+practice and pair starts are chosen and its update runs, so one round's sources, credit
+and update all use one set of values. A change never applies in the middle of a round.
+
+Only the settings listed in ``FIELDS`` can change, each within its bounds. The file is
+checked field by field. A field that is missing, of the wrong kind or out of bounds
+keeps its previous value, and the problem is recorded; an unreadable file keeps every
+previous value. Nothing in the file can stop the run. Every round records the exact
+values it used, the file's digest and any problems, so a run's history stays exact.
+
+Learning rates follow schedules: a cosine from a starting rate down to a floor over a
+number of rounds, worked out by the run each round. Editing ``rounds`` or ``floor``
+continues the new cosine from the current rate (no jump). Editing ``start`` jumps to
+it on purpose. ``hold: true`` keeps the current rate; ``hold: <rate>`` sets that rate;
+``hold: false`` continues the cosine from wherever the rate then is.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import hashlib
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+from spireshift.entity_ppo import Settings
+
+TUNING_SCHEMA = "entity-live-tuning-v1"
+SCHEDULES = ("learning_rate", "critic_learning_rate")
+RATE_BOUNDS = (1e-6, 5e-4)
+ROUND_BOUNDS = (1, 1000)
+# Settings fields (entity_ppo.Settings) and their bounds.
+NUMBERS: dict[str, tuple[float, float]] = {
+    "entropy": (0.0, 0.1),  # outside fights
+    "fight_entropy": (0.0, 0.1),
+    "discard_entropy": (0.0, 0.1),
+    "branch_weight_cap": (1.0, 128.0),
+    "group_weight_cap": (1.0, 128.0),
+    "run_lam": (0.5, 1.0),  # credit range for choices outside fights
+    "target_kl": (0.002, 0.2),  # update-size cap: the update stops past this KL
+    "clip": (0.05, 0.5),  # update-size cap per step (PPO clip)
+}
+# Settings left unset take another's value: written out as that value.
+UNSET = {
+    "fight_entropy": "entropy",
+    "discard_entropy": "entropy",
+    "group_weight_cap": "branch_weight_cap",
+}
+# Plan fields: pair counts per kind, boss practice weighting and starts per act.
+COUNT_BOUNDS = (0, 64)
+PAIR_KINDS: dict[str, frozenset[str]] = {
+    "branch_points": frozenset(
+        {
+            "card_reward_selection",
+            "rest_site",
+            "shop_inventory",
+            "event_option",
+            "card_selection",
+            "map_navigation",
+            "relic_choice",
+            "reward_claim",
+        }
+    ),
+    "pick_pairs": frozenset({"remove", "upgrade"}),
+    "potion_pairs": frozenset({"drink", "discard"}),
+}
+BOSS_PRACTICE = ("loss_rate", "uniform")
+BOSS_ACTS = frozenset({"1", "2", "3"})
+BOSS_BOUNDS = (0, 32)
+FIELDS = (
+    *SCHEDULES,
+    *NUMBERS,
+    *PAIR_KINDS,
+    "removal_pairs",
+    "boss_practice",
+    "boss_starts",
+)
+
+
+def defaults(plan: dict[str, Any], settings: Settings, player_rate: float) -> dict[str, Any]:
+    """The file a run writes when it first starts: the plan's values, with the player's
+    schedule starting at ``player_rate`` (its "continue" start: the rate the run it
+    continues from had reached)."""
+    declared = plan["live_tuning"]
+    out: dict[str, Any] = {"schema": TUNING_SCHEMA}
+    for name in SCHEDULES:
+        spec = dict(declared[name])
+        if spec.get("start") == "continue":
+            spec["start"] = player_rate
+        out[name] = spec
+    for name in NUMBERS:
+        value = getattr(settings, name)
+        # An unset value has the same effect as its fallback (entity_ppo.Settings).
+        out[name] = value if value is not None else getattr(settings, UNSET[name])
+    for name in PAIR_KINDS:
+        out[name] = dict(plan.get(name) or {})
+    out["removal_pairs"] = int(plan.get("removal_pairs") or 0)
+    out["boss_practice"] = plan.get("boss_practice") or "uniform"
+    out["boss_starts"] = dict((plan.get("own_fight_starts") or {}).get("boss") or {})
+    problems = check(out, out)[1]
+    if problems:
+        raise ValueError(f"The declared live settings are out of bounds: {problems}")
+    return out
+
+
+def number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def within(value: Any, bounds: tuple[float, float]) -> bool:
+    return number(value) and bounds[0] <= value <= bounds[1]
+
+
+def check_schedule(spec: Any) -> str | None:
+    """None when ``spec`` is a valid learning-rate schedule, else what is wrong."""
+    if not isinstance(spec, dict):
+        return "not an object"
+    unknown = set(spec) - {"start", "rounds", "floor", "hold"}
+    if unknown:
+        return f"unknown keys {sorted(unknown)}"
+    if not within(spec.get("start"), RATE_BOUNDS) or not within(spec.get("floor"), RATE_BOUNDS):
+        return f"start and floor must be rates in {RATE_BOUNDS}"
+    rounds = spec.get("rounds")
+    if (
+        not isinstance(rounds, int)
+        or isinstance(rounds, bool)
+        or not (ROUND_BOUNDS[0] <= rounds <= ROUND_BOUNDS[1])
+    ):
+        return f"rounds must be a whole number in {ROUND_BOUNDS}"
+    hold = spec.get("hold", False)
+    if not isinstance(hold, bool) and not within(hold, RATE_BOUNDS):
+        return f"hold must be true, false or a rate in {RATE_BOUNDS}"
+    return None
+
+
+def check_counts(name: str, value: Any) -> str | None:
+    if not isinstance(value, dict):
+        return "not an object"
+    unknown = set(value) - PAIR_KINDS[name]
+    if unknown:
+        return f"unknown kinds {sorted(unknown)}"
+    bad = [k for k, v in value.items() if not isinstance(v, int) or not within(v, COUNT_BOUNDS)]
+    return f"counts must be whole numbers in {COUNT_BOUNDS}: {sorted(bad)}" if bad else None
+
+
+def check_field(name: str, value: Any) -> str | None:
+    """None when ``value`` is valid for field ``name``, else what is wrong."""
+    if name in SCHEDULES:
+        return check_schedule(value)
+    if name in NUMBERS:
+        return None if within(value, NUMBERS[name]) else f"must be a number in {NUMBERS[name]}"
+    if name in PAIR_KINDS:
+        return check_counts(name, value)
+    if name == "removal_pairs":
+        ok = isinstance(value, int) and within(value, COUNT_BOUNDS)
+        return None if ok else f"must be a whole number in {COUNT_BOUNDS}"
+    if name == "boss_practice":
+        return None if value in BOSS_PRACTICE else f"must be one of {list(BOSS_PRACTICE)}"
+    if name == "boss_starts":
+        if not isinstance(value, dict) or set(value) - BOSS_ACTS:
+            return f"must map acts {sorted(BOSS_ACTS)} to counts"
+        ok = all(isinstance(v, int) and within(v, BOSS_BOUNDS) for v in value.values())
+        return None if ok else f"counts must be whole numbers in {BOSS_BOUNDS}"
+    return "not a live setting"
+
+
+def check(raw: Any, previous: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The values to use: each valid field of ``raw``, else its ``previous`` value."""
+    if not isinstance(raw, dict):
+        return copy.deepcopy(previous), ["the file is not a JSON object: every value kept"]
+    values, problems = {}, []
+    for name in FIELDS:
+        if name not in raw:
+            problems.append(f"{name}: missing, kept {previous[name]!r}")
+            values[name] = copy.deepcopy(previous[name])
+            continue
+        wrong = check_field(name, raw[name])
+        if wrong is not None:
+            problems.append(f"{name}: {wrong}, kept {previous[name]!r}")
+            values[name] = copy.deepcopy(previous[name])
+        else:
+            values[name] = copy.deepcopy(raw[name])
+    for name in sorted(set(raw) - set(FIELDS) - {"schema"}):
+        problems.append(f"{name}: not a live setting, ignored")
+    return {"schema": TUNING_SCHEMA, **values}, problems
+
+
+def read(path: Path, previous: dict[str, Any]) -> tuple[dict[str, Any], list[str], str | None]:
+    """The settings file's values (checked against ``previous``), problems and digest."""
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        return copy.deepcopy(previous), [f"unreadable ({error}): every value kept"], None
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    try:
+        raw = json.loads(data)
+    except ValueError as error:
+        return copy.deepcopy(previous), [f"not valid JSON ({error}): every value kept"], digest
+    values, problems = check(raw, previous)
+    return values, problems, digest
+
+
+def cosine(anchor: float, floor: float, rounds: int, done: int) -> float:
+    return floor + (anchor - floor) * 0.5 * (1 + math.cos(math.pi * min(done, rounds) / rounds))
+
+
+def schedule_rate(
+    spec: dict[str, Any], state: dict[str, Any] | None, r: int, current: float | None
+) -> tuple[float, dict[str, Any]]:
+    """Round r's learning rate under ``spec`` and the schedule's new state.
+
+    ``state`` holds the spec last applied, the round it took effect and the rate it
+    started from (None before the first round); ``current`` is the rate the last round
+    used. A new spec starts its cosine from ``current``, unless its ``start`` changed
+    (or there is no current rate yet): then from ``start``, a jump made on purpose."""
+    if state is None or spec != state["spec"]:
+        jump = state is None or current is None or spec["start"] != state["spec"]["start"]
+        anchor = float(spec["start"]) if jump else float(current)  # type: ignore[arg-type]
+        state = {"spec": copy.deepcopy(spec), "from_round": r, "from_rate": anchor}
+    hold = spec.get("hold", False)
+    if hold is True:
+        rate = float(state["from_rate"])
+    elif hold is not False:
+        rate = float(hold)
+    else:
+        rate = cosine(
+            float(state["from_rate"]),
+            float(spec["floor"]),
+            int(spec["rounds"]),
+            r - state["from_round"],
+        )
+    return rate, state
+
+
+def apply(
+    settings: Settings, plan: dict[str, Any], values: dict[str, Any]
+) -> tuple[Settings, dict[str, Any]]:
+    """The run's settings and plan with the live values in place."""
+    tuned = dataclasses.replace(settings, **{name: values[name] for name in NUMBERS})
+    out = dict(plan)
+    for name in PAIR_KINDS:
+        out[name] = dict(values[name])
+    out["removal_pairs"] = values["removal_pairs"]
+    out["boss_practice"] = values["boss_practice"]
+    starts = dict(plan.get("own_fight_starts") or {})
+    starts["boss"] = dict(values["boss_starts"])
+    out["own_fight_starts"] = starts
+    return tuned, out
+
+
+def changes(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[str, list[Any]]:
+    """The fields whose values differ from the last round's: name -> [before, after]."""
+    if before is None:
+        return {}
+    return {
+        name: [before.get(name), after[name]] for name in FIELDS if before.get(name) != after[name]
+    }

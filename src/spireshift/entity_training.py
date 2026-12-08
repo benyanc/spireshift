@@ -41,8 +41,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
+from spireshift import entity_tuning
 from spireshift.entity_adapter import identity as adapter_identity
 from spireshift.entity_encoder import ENCODER_ID, ENCODER_V2, ENCODER_V3, encoder_for
 from spireshift.entity_game import HP_BUCKETS, start_key
@@ -50,7 +52,15 @@ from spireshift.entity_game_build import identity as game_build_identity
 from spireshift.entity_host import handoff_verdict, played
 from spireshift.entity_host import identity as host_identity
 from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
-from spireshift.entity_ppo import Settings, fit, prepare, reward_id, value_function
+from spireshift.entity_ppo import (
+    Settings,
+    critic_accuracy,
+    fit,
+    fit_quality,
+    prepare,
+    reward_id,
+    value_function,
+)
 from spireshift.entity_projection import identity as projection_identity
 from spireshift.entity_sources import (
     BRANCH_KINDS,
@@ -591,6 +601,46 @@ PLANS["control-v15"] = {
     "learning_rate_decay": PLANS["main-v15"]["learning_rate_decay"],
     "pick_distinct": True,
 }
+# main-v16 (docs/entity-learning-v16.md), after main-v15's round 20 test: the fixed test
+# has been flat near 29 for about 50 rounds, while training games got more random
+# outside fights (entropy there 0.33 in main-v13, 0.42 in main-v15) and the critic's
+# forecast of how runs end fell to about 0% explained. Four changes:
+# 1. Entropy bonus outside fights 0.02 -> 0.007.
+# 2. The critic has its own learning-rate schedule, from 3e-5 (it shared the player's).
+# 3. Live settings (entity_tuning): a tuning.json in the run's area, read between rounds,
+#    for both rate schedules, the three entropy bonuses, pair weight caps, pair counts,
+#    run_lam, the update-size caps and boss practice. Every round records its values.
+# 4. Critic accuracy reports: on this round's games before its update (unseen), by act,
+#    floor band and menu kind, plus a sample before and after the update (seen).
+# The player's schedule continues from main-v15's current rate down to 5e-5 over 50
+# rounds. Continues from main-v15's latest saved state; new training worlds; the same
+# 128 fixed test games.
+LIVE_TUNING_V16 = {
+    "learning_rate": {"start": "continue", "rounds": 50, "floor": 5e-5, "hold": False},
+    "critic_learning_rate": {"start": 3e-5, "rounds": 50, "floor": 1.5e-5, "hold": False},
+}
+PLANS["main-v16"] = {
+    **PLANS["main-v15"],
+    "area": "artifacts/entity-learning/main-v16",
+    "train_prefix": "SP1RESH1FTA8E6",
+    "continue_from": {"area": "artifacts/entity-learning/main-v15", "round": "latest"},
+    "learning_rate_decay": None,
+    "ppo": {**PLANS["main-v15"]["ppo"], "entropy": 0.007},
+    "live_tuning": LIVE_TUNING_V16,
+    "critic_report": True,
+}
+# Short live check of main-v16: main-v15's latest state, two tiny rounds of 8 runs with
+# live settings and the critic reports. Nothing is promoted.
+PLANS["control-v16"] = {
+    **PLANS["control-v15"],
+    "area": "artifacts/entity-learning/control-v16",
+    "train_prefix": "SP1RESH1FTA8E5",
+    "continue_from": {"area": "artifacts/entity-learning/main-v15", "round": "latest"},
+    "learning_rate_decay": None,
+    "ppo": PLANS["main-v16"]["ppo"],
+    "live_tuning": LIVE_TUNING_V16,
+    "critic_report": True,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -900,14 +950,60 @@ def short_round(entry: dict[str, Any]) -> str:
         if fights:
             practice.append(f"{kind} {won}/{fights}")
     pairs = (entry.get("branches") or {}).get("compared")
+    critic_rate = entry.get("critic_learning_rate")
+    critic = "" if critic_rate is None else f" critic {critic_rate:.3g}"
     return (
         f"r{entry['round']} {when}{minutes} | floor {runs.get('mean_floor')} | "
         f"Act1 {runs.get('act1_clears')} Act2 {runs.get('act2_clears')} "
         f"wins {runs.get('wins')} / {runs.get('games')}"
         f"{' | practice ' + ', '.join(practice) if practice else ''}"
         f"{'' if pairs is None else f' | pairs {pairs}'}"
-        f" | lr {entry['learning_rate']:.3g} | failed {runs.get('failed')}{following}"
+        f" | lr {entry['learning_rate']:.3g}"
+        f"{critic}"
+        f" | failed {runs.get('failed')}{following}"
     )
+
+
+def tuning_line(entry: dict[str, Any]) -> str:
+    """The live settings a round changed, and any problems with the file (main-v16)."""
+    tuned = entry["tuning"]
+    parts = [f"{name} {old!r} -> {new!r}" for name, (old, new) in tuned["changed"].items()]
+    text = f"  settings r{entry['round']}: " + ("; ".join(parts) if parts else "unchanged")
+    if tuned["problems"]:
+        text += " | problems: " + "; ".join(tuned["problems"])
+    return text
+
+
+# The critic's seen-games check: at most this many choices outside fights per round.
+CRITIC_SAMPLE = 4096
+TUNING_FILE = "tuning.json"
+
+
+def critic_sample(steps: list[Any]) -> tuple[list[Any], np.ndarray, np.ndarray]:
+    """An even sample of the round's ordinary choices outside fights, with their
+    targets and the critic's values before the update (main-v16, reports only)."""
+    pool = [s for s in steps if s.big_picture and s.value_mask and not s.branch]
+    chosen = pool[:: max(1, len(pool) // CRITIC_SAMPLE)][:CRITIC_SAMPLE]
+    return (
+        [s.factors[0][0].encoded() for s in chosen],
+        np.array([s.target for s in chosen], dtype=float),
+        np.array([s.behavior_value for s in chosen], dtype=float),
+    )
+
+
+def sample_after_update(
+    sample: tuple[list[Any], np.ndarray, np.ndarray], value_of: Any
+) -> dict[str, Any]:
+    """How well the critic fits the sampled choices before and after this round's update
+    on them: the gap from the unseen check shows fitting versus forecasting."""
+    encoded, target, before = sample
+    if len(target) < 2:
+        return {}
+    after = np.array(value_of(encoded), dtype=float)
+    return {
+        "before_update": fit_quality(target, before),
+        "after_update": fit_quality(target, after),
+    }
 
 
 def short_test(development: dict[str, Any]) -> str:
@@ -1320,6 +1416,10 @@ class Trainer:
                 "changes": [],
                 **({"round_offset": offset} if offset else {}),
             }
+            if origin is not None and self.plan.get("live_tuning"):
+                # main-v16: the player's schedule continues from the rate the earlier run
+                # had reached (its next round's), with no jump; see entity_tuning.
+                schedule["learning_rate"] = float(earlier["schedule"]["learning_rate"])
             if origin is not None and origin.get("inherit_schedule"):
                 # Continue the earlier run's declared schedule where it stood at that round.
                 inherited = earlier["schedule"]
@@ -1384,6 +1484,8 @@ class Trainer:
         for group in optimizer.param_groups:
             group["lr"] = progress["schedule"]["learning_rate"]
         critic, critic_optimizer = self.critic(saved, model, optimizer, progress, device)
+        if self.plan.get("live_tuning"):
+            self.start_tuning(progress)
         conversion = progress.get("value_head_conversion")
         if converted and conversion is not None:
             # The earlier run's value output in this run's value units (recorded at start).
@@ -1421,6 +1523,11 @@ class Trainer:
                 watch.mark("results_received")
                 watch.phase = "preparing"
                 taken = None
+                # main-v16: the live settings for this round's sources, credit and update,
+                # read once between rounds (entity_tuning); other plans use their own.
+                settings, plan, tuned = self.settings, self.plan, None
+                if self.plan.get("live_tuning"):
+                    settings, plan, tuned = self.tune(progress, r, optimizer, critic_optimizer)
                 if self.own_sources:
                     # This round's own runs give the next round's practice fights and branch
                     # points (chosen from public facts with a declared stream, never outcomes).
@@ -1429,7 +1536,7 @@ class Trainer:
                     ]
                     sources = select_sources(
                         own_runs,
-                        self.plan,
+                        plan,
                         random.Random(f"entity-{self.name}-sources-{launched.label}"),
                         r,
                     )
@@ -1484,13 +1591,18 @@ class Trainer:
                 del runs, fights, results
                 t = time.monotonic()
                 pairing: dict[str, Any] = {}
+                accuracy: list[tuple[Any, Any, Any, float, float]] | None = (
+                    [] if self.plan.get("critic_report") else None
+                )
                 steps = prepare(
                     clean,
                     value_function(model if critic is None else critic, device),
-                    self.settings,
+                    settings,
                     encoder_for(self.config.encoder),
                     pairing,
+                    accuracy=accuracy,
                 )
+                sample = None if accuracy is None or critic is None else critic_sample(steps)
                 episodes, prepared_steps = len(clean), len(steps)
                 del clean
                 prepared_seconds = time.monotonic() - t
@@ -1504,7 +1616,7 @@ class Trainer:
                     ema,
                     optimizer,
                     steps,
-                    self.settings,
+                    settings,
                     device,
                     seed=r,
                     critic=critic,
@@ -1512,6 +1624,14 @@ class Trainer:
                 )
                 del steps
                 fit_seconds = time.monotonic() - t
+                report_accuracy = None
+                if accuracy is not None:
+                    report_accuracy = {"unseen": critic_accuracy(accuracy)}
+                    if sample is not None and critic is not None:
+                        report_accuracy["seen_sample"] = sample_after_update(
+                            sample, value_function(critic, device)
+                        )
+                    del accuracy, sample
                 if device.type == "mps":
                     torch.mps.empty_cache()
                 watch.mark("fitted", release_free_memory())
@@ -1544,6 +1664,11 @@ class Trainer:
                     "failed": failed,
                     "device": str(device),
                 }
+                if tuned is not None:
+                    entry["critic_learning_rate"] = schedule.get("critic_learning_rate")
+                    entry["tuning"] = tuned
+                if report_accuracy is not None:
+                    entry["critic_accuracy"] = report_accuracy
                 if self.own_sources:
                     entry.update(
                         own_fights=summaries["own_fights"],
@@ -1563,6 +1688,8 @@ class Trainer:
                 atomic_json(progress_path, progress)
                 if self.plan.get("console") == "short":
                     print(short_round(entry), flush=True)
+                    if tuned is not None and (tuned["changed"] or tuned["problems"]):
+                        print(tuning_line(entry), flush=True)
                 else:
                     print(json.dumps(round_line(entry)), flush=True)
                 if r % self.plan["development_every"] == 0:
@@ -1844,6 +1971,8 @@ class Trainer:
         """Halve the learning rate and double the runs when training floors stop improving;
         or, with a declared ``learning_rate_decay``, set the next round's fixed rate."""
         schedule = progress["schedule"]
+        if self.plan.get("live_tuning"):
+            return  # main-v16: each round's rates come from the live schedules (``tune``)
         decay = self.plan.get("learning_rate_decay")
         if decay is not None:
             rate = decayed_rate(
@@ -1883,6 +2012,62 @@ class Trainer:
             for opt in (optimizer, critic_optimizer):
                 for group in [] if opt is None else opt.param_groups:
                     group["lr"] = schedule["learning_rate"]
+
+    def start_tuning(self, progress: dict[str, Any]) -> None:
+        """main-v16: the live settings file and its record, made when the run first
+        starts. An existing file is kept (it is read and checked at round 1)."""
+        if "live_tuning" in progress:
+            return
+        declared = entity_tuning.defaults(
+            self.plan, self.settings, float(progress["schedule"]["learning_rate"])
+        )
+        path = self.out / TUNING_FILE
+        if not path.exists():
+            atomic_json(path, declared)
+        progress["live_tuning"] = {
+            "file": TUNING_FILE,
+            "declared": declared,
+            "applied": declared,
+            "schedules": {},
+            "rates": {},
+        }
+
+    def tune(
+        self,
+        progress: dict[str, Any],
+        r: int,
+        optimizer: torch.optim.Optimizer,
+        critic_optimizer: torch.optim.Optimizer | None,
+    ) -> tuple[Settings, dict[str, Any], dict[str, Any]]:
+        """Round r's live settings (entity_tuning): read the file once, keep the last
+        values of any field it gets wrong, set both optimizers' rates from their
+        schedules, and return the round's settings, plan and record."""
+        live = progress["live_tuning"]
+        values, problems, digest = entity_tuning.read(self.out / TUNING_FILE, live["applied"])
+        changed = entity_tuning.changes(live["applied"], values)
+        rates: dict[str, float] = {}
+        for name, opt in (
+            ("learning_rate", optimizer),
+            ("critic_learning_rate", critic_optimizer),
+        ):
+            rate, state = entity_tuning.schedule_rate(
+                values[name], live["schedules"].get(name), r, live["rates"].get(name)
+            )
+            live["schedules"][name], live["rates"][name], rates[name] = state, rate, rate
+            for group in [] if opt is None else opt.param_groups:
+                group["lr"] = rate
+        progress["schedule"]["learning_rate"] = rates["learning_rate"]
+        progress["schedule"]["critic_learning_rate"] = rates["critic_learning_rate"]
+        live["applied"] = values
+        settings, plan = entity_tuning.apply(self.settings, self.plan, values)
+        record = {
+            "file_sha256": digest,
+            "values": values,
+            "changed": changed,
+            "problems": problems,
+            "rates": rates,
+        }
+        return settings, plan, record
 
     def critic(
         self,
@@ -2511,6 +2696,17 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
     same_label = sum(p.get("better") == p.get("worse") for p in pick_rows)
     if plan.get("pick_distinct") and pick_rows and same_label == len(pick_rows):
         problems.append("every card-pick pair compared two copies of one card")
+    # main-v16: every round applied the live settings cleanly, with both rates, and
+    # reported the critic's accuracy.
+    if plan.get("live_tuning"):
+        for entry in rounds:
+            tuned = entry.get("tuning") or {}
+            if not tuned or tuned.get("problems"):
+                problems.append(f"round {entry.get('round')}: live settings not applied cleanly")
+            if not isinstance(entry.get("critic_learning_rate"), float):
+                problems.append(f"round {entry.get('round')}: no critic learning rate")
+    if plan.get("critic_report") and not ((last.get("critic_accuracy") or {}).get("unseen")):
+        problems.append("no critic accuracy report")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {
