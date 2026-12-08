@@ -17,7 +17,7 @@ import math
 import random
 import re
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -166,8 +166,14 @@ def uniform(key: str) -> float:
 
 
 def sample_within(logs: list[float], allowed: tuple[int, ...] | list[int], u: float) -> int:
-    """Inverse-CDF sample from the policy restricted to ``allowed`` (renormalized)."""
+    """Inverse-CDF sample from the policy restricted to ``allowed`` (renormalized).
+
+    When every allowed answer has probability 0 in floating point (the policy is
+    certain of an answer outside them), the allowed answer the policy rates highest is
+    taken (ties: the first), instead of dividing by zero."""
     scale = math.fsum(math.exp(logs[i]) for i in allowed)
+    if not scale > 0.0:
+        return most_likely(logs, allowed)
     cumulative = 0.0
     for i in allowed:
         cumulative += math.exp(logs[i]) / scale
@@ -177,15 +183,37 @@ def sample_within(logs: list[float], allowed: tuple[int, ...] | list[int], u: fl
 
 
 def sample(logs: list[float], u: float, excluded: int | None = None) -> int:
-    """Inverse-CDF sample from a log-softmax; ``excluded`` removes one answer first."""
+    """Inverse-CDF sample from a log-softmax; ``excluded`` removes one answer first.
+
+    The policy can be certain of the excluded answer: its float32 log-probability is
+    then exactly 0 (a confident Act 3 map choice), so the rest has probability
+    ``1 - 1 = 0`` and the old division failed both games of the pair. When the rest's
+    probability is below ``DEGENERATE`` it is summed directly instead (the
+    renormalized policy over the other answers); when that is 0 too, the other answer
+    the policy rates highest is taken (ties: the first). Draws with a usable remainder
+    are unchanged. An answer with probability 0 (a padded slot) is never returned."""
     scale = 1.0 if excluded is None else 1.0 - math.exp(logs[excluded])
-    cumulative = 0.0
     candidates = [i for i in range(len(logs)) if i != excluded]
+    if scale < DEGENERATE:
+        scale = math.fsum(math.exp(logs[i]) for i in candidates)
+        if not scale > 0.0:
+            return most_likely(logs, candidates)
+    cumulative = 0.0
     for i in candidates:
         cumulative += math.exp(logs[i]) / scale
         if u < cumulative:
             return i
-    return candidates[-1]
+    possible = [i for i in candidates if math.exp(logs[i]) > 0.0]
+    return (possible or candidates)[-1]
+
+
+# Below this, ``1 - p`` of the excluded answer has lost too many digits to renormalize by.
+DEGENERATE = 1e-9
+
+
+def most_likely(logs: list[float], allowed: Sequence[int]) -> int:
+    """The allowed answer with the highest log-probability; ties go to the first."""
+    return max(allowed, key=lambda i: (logs[i], -i))
 
 
 def pair_weight(logs: list[float], a: int, b: int) -> float:
@@ -334,14 +362,87 @@ class HoldPairChooser(PairChooser):
             self.held = None
 
 
+# A card's public facts that tell one card from another; its slot and selection state
+# only say which copy it is.
+COPY_FIELDS = frozenset({"entity_id", "is_selected"})
+
+
+def card_identity(candidate: dict[str, Any]) -> str:
+    """What an answer does to the deck, read from its public facts: the cards it picks
+    (each card's public properties without its slot or selection state, as a multiset),
+    or, for an answer that picks no card, its verb and label. Two copies of the same
+    card (same definition, upgrade, cost, description, enchantment...) are the same
+    answer; Strike and Strike+ are not."""
+    cards = sorted(
+        json.dumps(
+            {k: v for k, v in (entity.get("properties") or {}).items() if k not in COPY_FIELDS},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        for argument in candidate.get("arguments") or []
+        if isinstance(entity := argument.get("entity"), dict) and entity.get("role") == "card"
+    )
+    if not cards:
+        return json.dumps(["answer", candidate.get("verb"), candidate.get("label")])
+    return json.dumps(["cards", cards])
+
+
+def distinct_cards(public: dict[str, Any]) -> int:
+    """How many different answers (``card_identity``) a menu offers."""
+    return len({card_identity(c) for c in public["candidates"]})
+
+
+@dataclass
+class PickPairChooser(PairChooser):
+    """A card-pick pair whose two sides pick different cards (main-v15).
+
+    main-v14's pick pairs drew side 1's answer with only side 0's own answer removed,
+    so at a removal menu side 1 mostly removed another copy of the same card (another
+    Defend): 44 of 49 removal pairs tied. Here side 0's draw is unchanged (the plain
+    policy, its own stream) and side 1 draws from the policy restricted to the answers
+    that pick a different card (``card_identity``). Sampling the card rather than the
+    copy, the pair is two cards drawn from the policy without replacement, so its
+    weight is ``pair_weight``'s closed form on the two cards' probabilities (each the
+    sum over its copies). The step learns on the copy each side took: with copies drawn
+    in proportion to their probability, that is an unbiased estimate of the card's
+    gradient. A menu offering one card only is refused (sources never start one).
+    """
+
+    def select_menu(self, effective: dict[str, Any], logs: list[float], key: str) -> int:
+        candidates = effective["candidates"]
+        n = len(candidates)
+        if self.pair is None or self.model.greedy or n < 2:
+            return super().select_menu(effective, logs, key)
+        if key != f"{CONTRACT}|{self.pair[self.side]}|0":
+            raise ValueError("A branch's first answer must be its stream's first draw")
+        cards = [card_identity(c) for c in candidates]
+        first = sample(logs[:n], uniform(f"{CONTRACT}|{self.pair[0]}|0"))
+        others = [i for i in range(n) if cards[i] != cards[first]]
+        if not others:
+            raise ValueError("A card-pick pair's menu must offer two different cards")
+        second = sample_within(logs, others, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
+        pa = math.fsum(math.exp(logs[i]) for i in range(n) if cards[i] == cards[first])
+        pb = math.fsum(math.exp(logs[i]) for i in range(n) if cards[i] == cards[second])
+        self.weight = 1.0 / (1.0 / max(1e-12, 1.0 - pa) + 1.0 / max(1e-12, 1.0 - pb))
+        self.pair = None
+        return (first, second)[self.side]
+
+
 def pair_chooser(
     model: Player, job: dict[str, Any], navigation: CycleGuard, **extra: Any
 ) -> PairChooser:
     """A branch game's chooser: a ``HoldPairChooser`` for a held drink pair (main-v14),
-    else a ``PairChooser``. ``extra`` passes the fast path's id and digest functions."""
+    a ``PickPairChooser`` for a card-pick pair of different cards (main-v15), else a
+    ``PairChooser``. ``extra`` passes the fast path's id and digest functions."""
     branch = job["branch"]
     first, second = job["pair_streams"]
-    kind = HoldPairChooser if branch.get("hold") else PairChooser
+    kind = (
+        HoldPairChooser
+        if branch.get("hold")
+        else PickPairChooser
+        if branch.get("pick") and branch.get("distinct")
+        else PairChooser
+    )
     return kind(
         model,
         job["stream"],

@@ -36,6 +36,7 @@ from spireshift.entity_policy import (
     Core,
     HoldPairChooser,
     PairChooser,
+    PickPairChooser,
     Player,
     ReplayChooser,
     pair_chooser,
@@ -147,6 +148,7 @@ CHOOSER_FIELDS = frozenset(
 KNOWN_FIELDS: dict[type, frozenset[str]] = {
     Chooser: CHOOSER_FIELDS,
     PairChooser: CHOOSER_FIELDS | {"pair", "side", "weight", "group"},
+    PickPairChooser: CHOOSER_FIELDS | {"pair", "side", "weight", "group"},
     HoldPairChooser: CHOOSER_FIELDS
     | {"pair", "side", "weight", "group", "held", "kept", "withheld", "fought", "inside", "here"},
     ReplayChooser: CHOOSER_FIELDS | {"recorded", "position"},
