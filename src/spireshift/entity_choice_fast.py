@@ -141,6 +141,7 @@ CHOOSER_FIELDS = frozenset(
         "last",
         "potions",
         "removals",
+        "purchases",
         "identify",
         "menu_digest",
     }

@@ -96,7 +96,7 @@ def test_main_v17_is_main_v16_with_the_critic_phase_fallback_and_a_256_game_test
 def test_the_new_settings_are_live_and_checked() -> None:
     plan = PLANS["main-v17"]
     values = entity_tuning.defaults(plan, V17, 8e-5, 2.9e-5)
-    assert set(values) == {"schema", *entity_tuning.ALL_FIELDS}
+    assert set(values) == {"schema", *entity_tuning.FIELDS, *entity_tuning.V17_FIELDS}
     assert values["learning_rate"]["start"] == 8e-5
     assert values["critic_learning_rate"]["start"] == 2.9e-5
     assert {k: values[k] for k in entity_tuning.V17_FIELDS} == {

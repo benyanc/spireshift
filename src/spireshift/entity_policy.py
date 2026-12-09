@@ -88,8 +88,26 @@ def removal_answers(public: dict[str, Any]) -> tuple[int, ...]:
     )
 
 
+# main-v18: what a shop can sell (a purchase answer's subject role).
+PURCHASE_ROLES = frozenset({"card", "relic", "potion"})
+
+
+def purchase_answers(public: dict[str, Any]) -> tuple[int, ...]:
+    """Indices of a shop menu's purchases (main-v18): answers that buy a card, a relic or
+    a potion (subject role card, relic or potion, labelled "Buy ... for N gold"). A
+    potion's Use or Discard, the card removal and closing the shop are not purchases."""
+    if public["context"]["interaction"].get("kind") != "shop_inventory":
+        return ()
+    return tuple(
+        i
+        for i, candidate in enumerate(public["candidates"])
+        if (candidate.get("subject") or {}).get("role") in PURCHASE_ROLES
+        and str(candidate.get("label") or "").startswith("Buy ")
+    )
+
+
 # Answer groups a grouped pair can draw side 0 from (side 1 draws from the rest).
-GROUPS = ("drink", "discard", "remove")
+GROUPS = ("drink", "discard", "remove", "buy")
 
 
 def packed_digest(effective: dict[str, Any]) -> str:
@@ -108,6 +126,8 @@ class Chooser:
     potions: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
     # The current menu's card-removal answers (main-v13), set before each select.
     removals: tuple[int, ...] = ()
+    # The current menu's purchases (main-v18), set before each select.
+    purchases: tuple[int, ...] = ()
     # How a screen's id and a replayed menu's digest are computed. The defaults are
     # the original functions; entity_choice_fast passes exact, faster equivalents.
     identify: Callable[[Any], str] = manifest_identifier
@@ -126,6 +146,7 @@ class Chooser:
         self.draws += 1
         self.potions = potion_answers(effective)
         self.removals = removal_answers(effective)
+        self.purchases = purchase_answers(effective)
         selected = self.select_menu(effective, logs, key)
         self.last = Scored(
             pack(effective), encoded, selected, logs[selected], values[0], self.potions[1]
@@ -243,7 +264,8 @@ class PairChooser(Chooser):
     weight: float | None = None
     # Grouped pairs: "drink" (main-v12: side 0 drinks a potion, side 1 does anything
     # else), "discard" (side 0 discards one, side 1 does anything else) or "remove"
-    # (main-v13: side 0 opens a shop's card removal, side 1 does anything else). Each side
+    # (main-v13: side 0 opens a shop's card removal, side 1 does anything else) or "buy"
+    # (main-v18: side 0 buys something, side 1 does anything else). Each side
     # draws from the policy restricted to its group; ``weight`` is then the policy's
     # probability of side 0's group (see entity_ppo.branch_credit). None: an ordinary pair.
     group: str | None = None
@@ -257,7 +279,12 @@ class PairChooser(Chooser):
             raise ValueError("A branch's first answer must be its stream's first draw")
         if self.group is not None:
             use, discard = self.potions
-            group = {"drink": use, "discard": discard, "remove": self.removals}[self.group]
+            group = {
+                "drink": use,
+                "discard": discard,
+                "remove": self.removals,
+                "buy": self.purchases,
+            }[self.group]
             others = tuple(i for i in range(len(logs)) if i not in group)
             if not group or not others:
                 raise ValueError("A grouped pair's menu must offer two groups of answers")

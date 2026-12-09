@@ -170,6 +170,7 @@ class Prepared:
     discard: tuple[int, ...] = ()  # potion Discard answers in the first menu (main-v12)
     potion: bool = False  # a potion pair's decision (credited against the critic)
     removal: bool = False  # a removal pair's decision (main-v13; against the critic)
+    purchase: bool = False  # a buy-or-not shop pair's decision (main-v18; against the critic)
     replays: int = 1  # pairs played from this decision's start (they share its weight)
     in_fight: bool = False  # a branch decision made inside a fight (fight entropy)
     episode: int = -1  # main-v17: its episode's index in the round (-1: a branch step)
@@ -923,6 +924,8 @@ def branch_credit(
             a.advantage, b.advantage = wa * (ra - baseline), (1 - wa) * (rb - baseline)
             a.potion = b.potion = bool(potion)
             a.removal = b.removal = group == "remove"
+            # main-v18: buy-or-not shop pairs, with G the menu's purchases.
+            a.purchase = b.purchase = group == "buy"
             a.in_fight = b.in_fight = bool(ea["steps"][0]["facts"].get("in_fight"))
         else:
             # Unbiased credit for two answers drawn without replacement (``pair_weight``).
@@ -1233,8 +1236,13 @@ class Minibatch:
 
 
 def pair_scale(step: Prepared) -> str:
-    """The scale group of a paired branch step: potion, removal or an ordinary pair."""
-    return "potion" if step.potion else "removal" if step.removal else "branch"
+    """The scale group of a paired branch step: potion, removal, purchase (main-v18) or
+    an ordinary pair."""
+    if step.potion:
+        return "potion"
+    if step.removal:
+        return "removal"
+    return "purchase" if step.purchase else "branch"
 
 
 def normalized(step: Prepared, scale: dict[Any, tuple[float, float]]) -> float:
@@ -1387,7 +1395,7 @@ def fit(
         # Each pair's two advantages are opposite, so the group mean is zero by design.
         # Potion pairs (credited against the critic) are scaled on their own, unshifted:
         # a shift would change their unbiased estimate.
-        for key in ("branch", "potion", "removal"):
+        for key in ("branch", "potion", "removal", "purchase"):
             members = [s for s in paired if pair_scale(s) == key]
             gaps = np.array([s.advantage for s in members] or [0.0])
             scale[key] = (0.0, float(np.sqrt((gaps**2).mean())) + 1e-8)
@@ -1403,7 +1411,7 @@ def fit(
             uncapped,
         )
         for s in paired:
-            s.weight = (grouped if s.potion or s.removal else multiplier) / s.replays
+            s.weight = (grouped if s.potion or s.removal or s.purchase else multiplier) / s.replays
         total = math.fsum(s.weight for s in paired)
         branch_stats = {
             "steps": len(paired),
@@ -1420,6 +1428,18 @@ def fit(
             ),
             "removal_share_of_big_picture_loss": round(
                 math.fsum(s.weight for s in paired if s.removal) / (total + ordinary), 4
+            ),
+            **(
+                {
+                    "purchase_steps": sum(s.purchase for s in paired),
+                    "purchase_advantage_rms": scale["purchase"][1],
+                    "purchase_share_of_big_picture_loss": round(
+                        math.fsum(s.weight for s in paired if s.purchase) / (total + ordinary),
+                        4,
+                    ),
+                }
+                if any(s.purchase for s in paired)
+                else {}
             ),
         }
     if two_level:

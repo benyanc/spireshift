@@ -701,6 +701,53 @@ PLANS["control-v17"] = {
     "ppo": {**PPO_V17, "critic_rounds": 2},
     "live_tuning": LIVE_TUNING_V17,
 }
+# main-v18 (docs/entity-learning-v18.md), after main-v17's round 30 test. Its credit
+# check found that no credit range predicts pair results from a single game, so choices
+# outside fights learn mostly from the pairs. Five changes, all live:
+# 1. Pairs carry their intended share: the pair weight cap 16 -> 25 (pairs were held to
+#    5.8% of the learning outside fights instead of 10%).
+# 2. Shop pairs at menus that sell something (``shop_pairs``): "buy" (two draws from the
+#    policy, at a menu with two purchases or more) and "buy_or_not" (one side buys, the
+#    other does anything else, credited against the critic like removal pairs). Most
+#    old shop pairs compared leaving with opening the shop; those drop from 8 to 2.
+# 3. Map pairs 4 -> 12 per round (about 10,300 map choices a round had 4 pairs).
+# 4. Pairs at Ancients' offers (Neow and the later acts' Ancients), 4 per round, apart
+#    from the other events (``ancient_pairs``).
+# 5. Boss practice toward the Act 2 boss (68 of 255 test games ended there): starts per
+#    act 6/12/4 -> 4/14/4.
+# Continues from main-v17's latest saved state and both its rates (main-v17's schedules,
+# 30 more rounds from where they are); new training worlds; the same 256 fixed test games.
+PPO_V18 = {**PPO_V17, "branch_weight_cap": 25.0}
+PLANS["main-v18"] = {
+    **PLANS["main-v17"],
+    "area": "artifacts/entity-learning/main-v18",
+    "train_prefix": "SP1RESH1FTA8E9",
+    "continue_from": {"area": "artifacts/entity-learning/main-v17", "round": "latest"},
+    "ppo": PPO_V18,
+    "branch_points": {
+        **PLANS["main-v17"]["branch_points"],
+        "shop_inventory": 2,
+        "map_navigation": 12,
+    },
+    "shop_pairs": {"buy": 6, "buy_or_not": 6},
+    "ancient_pairs": 4,
+    "own_fight_starts": {
+        **PLANS["main-v17"]["own_fight_starts"],
+        "boss": {"1": 4, "2": 14, "3": 4},
+    },
+}
+# Short live check of main-v18: main-v17's latest state, two tiny rounds of 8 runs with
+# both shop pairs and Ancient pairs. Nothing is promoted.
+PLANS["control-v18"] = {
+    **PLANS["control-v17"],
+    "area": "artifacts/entity-learning/control-v18",
+    "train_prefix": "SP1RESH1FTA8E1",
+    "continue_from": {"area": "artifacts/entity-learning/main-v17", "round": "latest"},
+    "ppo": {**PPO_V18, "critic_rounds": 2},
+    "branch_points": {**PLANS["control-v17"]["branch_points"], "map_navigation": 1},
+    "shop_pairs": {"buy": 2, "buy_or_not": 2},
+    "ancient_pairs": 2,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1410,7 +1457,14 @@ class Trainer:
         # main-v9: practice fights and branch points from this run's own recent games.
         self.own_sources = any(
             self.plan.get(key)
-            for key in ("own_fight_starts", "branch_points", "potion_pairs", "removal_pairs")
+            for key in (
+                "own_fight_starts",
+                "branch_points",
+                "potion_pairs",
+                "removal_pairs",
+                "shop_pairs",
+                "ancient_pairs",
+            )
         )
 
     def guards(self, others_running: bool = False) -> tuple[Any, Any, Any]:
@@ -2067,6 +2121,12 @@ class Trainer:
                 if s.get("potion")
                 else "removal"
                 if s.get("group") == "remove"
+                else "shop_buy_or_not"
+                if s.get("group") == "buy"
+                else "shop_buy"
+                if s.get("shop") == "buy"
+                else "ancient_event"
+                if s.get("ancient")
                 else f"pick_{s['pick']}"
                 if s.get("pick")
                 else s["kind"]
@@ -3030,6 +3090,19 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             problems.append("the last round's critic did not learn from an earlier round")
         if len(rounds) >= 2 and "credit_check" not in last:
             problems.append("no credit check")
+    # main-v18: the last round compared a pair at an Ancient's offer and a shop pair at a
+    # menu that sells something, and the new pair counts were live.
+    if plan.get("ancient_pairs") and not (by_menu.get("ancient_event") or {}).get("compared"):
+        problems.append("no Ancient pair compared")
+    if plan.get("shop_pairs") and not any(
+        (by_menu.get(k) or {}).get("compared") for k in ("shop_buy", "shop_buy_or_not")
+    ):
+        problems.append("no shop purchase pair compared")
+    if plan.get("shop_pairs") or plan.get("ancient_pairs"):
+        for entry in rounds:
+            values = (entry.get("tuning") or {}).get("values") or {}
+            if not all(name in values for name in entity_tuning.V18_FIELDS):
+                problems.append(f"round {entry.get('round')}: the new pair counts are not live")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {
