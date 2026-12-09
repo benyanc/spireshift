@@ -33,6 +33,7 @@ from spireshift.entity_policy import (
     distinct_cards,
     effective_digest,
     potion_answers,
+    purchase_answers,
     removal_answers,
     unpack,
 )
@@ -132,6 +133,49 @@ def removal_menu(episode: dict[str, Any], t: int) -> bool:
     public = unpack(step["factors"][0][0])
     group = removal_answers(public)
     return bool(group) and len(group) < len(public["candidates"])
+
+
+# main-v18 shop pairs, at shop menus that sell something (``purchase_answers``):
+# "buy", an ordinary pair (both answers drawn from the policy) at a menu with at least two
+# purchases; "buy_or_not", a grouped pair (side 0 buys something, side 1 does anything
+# else: closes the shop, opens the card removal or discards a potion).
+SHOP_PAIRS = ("buy", "buy_or_not")
+
+
+def shop_menu(episode: dict[str, Any], t: int, kind: str) -> bool:
+    """The guarded menu at step t sells something and suits a shop pair of ``kind``, and
+    its answer was one native decision. Read from its public answers only."""
+    step = episode["steps"][t]
+    if len(step["factors"]) != 1:
+        return False
+    public = unpack(step["factors"][0][0])
+    buys = purchase_answers(public)
+    if kind == "buy":
+        return len(buys) >= 2
+    return bool(buys) and len(buys) < len(public["candidates"])
+
+
+def shop_test(kind: str) -> Accept:
+    if kind not in SHOP_PAIRS:
+        raise ValueError(f"Unknown shop pair: {kind}")
+    return lambda g, t: shop_menu(g, t, kind)
+
+
+def ancient_menu(episode: dict[str, Any], t: int) -> bool:
+    """main-v18: the guarded menu at step t is an Ancient's offer (Neow at the start of
+    the run, another Ancient at the start of a later act: the event's public context says
+    ``ancient``) with at least two answers, answered in one native decision."""
+    step = episode["steps"][t]
+    if len(step["factors"]) != 1:
+        return False
+    public = unpack(step["factors"][0][0])
+    interaction = public["context"]["interaction"]
+    context = (interaction.get("content") or {}).get("context") or {}
+    return (
+        interaction.get("kind") == "event_option"
+        and context.get("ancient") is True
+        and len(public["candidates"]) >= 2
+    )
 
 
 # main-v14 card-pick pairs: card selection menus outside fights whose public prompt asks
@@ -398,6 +442,22 @@ def select_sources(
         if len(picked) < count:
             shortfall[f"potion:{potion}"] = count - len(picked)
         branches.extend(make_start(g, t, type="branch", potion=potion) for g, t in picked)
+    for kind, count in sorted((plan.get("shop_pairs") or {}).items()):
+        # main-v18: shop pairs at menus that sell something (``shop_menu``).
+        eligible = [(g, t) for g in games for t in removal_points(g)]
+        picked = draw(eligible, count, shop_test(kind), rng)
+        if len(picked) < count:
+            shortfall[f"shop:{kind}"] = count - len(picked)
+        shop_extra: dict[str, Any] = {"group": "buy"} if kind == "buy_or_not" else {"shop": "buy"}
+        branches.extend(make_start(g, t, type="branch", **shop_extra) for g, t in picked)
+    ancients = int(plan.get("ancient_pairs") or 0)
+    if ancients:
+        # main-v18: ordinary pairs at Ancients' offers, apart from the other events.
+        eligible = [(g, t) for g in games for t in branch_points(g, ("event_option",))]
+        picked = draw(eligible, ancients, ancient_menu, rng)
+        if len(picked) < ancients:
+            shortfall["ancient"] = ancients - len(picked)
+        branches.extend(make_start(g, t, type="branch", ancient=True) for g, t in picked)
     removals = int(plan.get("removal_pairs") or 0)
     if removals:
         eligible = [(g, t) for g in games for t in removal_points(g)]

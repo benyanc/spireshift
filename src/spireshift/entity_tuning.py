@@ -92,7 +92,11 @@ V17_INTEGERS: dict[str, tuple[int, int]] = {
     "critic_patience": (1, 8),  # checks without a new best before it stops
 }
 V17_FIELDS = (*V17_NUMBERS, *V17_INTEGERS)
-ALL_FIELDS = (*FIELDS, *V17_FIELDS)
+# main-v18: shop pairs at menus that sell something and pairs at Ancients' offers, live in
+# runs whose plan declares them (entity_sources.SHOP_PAIRS, ``ancient_pairs``).
+SHOP_KINDS = frozenset({"buy", "buy_or_not"})
+V18_FIELDS = ("shop_pairs", "ancient_pairs")
+ALL_FIELDS = (*FIELDS, *V17_FIELDS, *V18_FIELDS)
 
 
 def defaults(
@@ -126,6 +130,10 @@ def defaults(
     if settings.critic_epochs > 0:
         for name in V17_FIELDS:
             out[name] = getattr(settings, name)
+    if "shop_pairs" in plan:
+        out["shop_pairs"] = dict(plan["shop_pairs"] or {})
+    if "ancient_pairs" in plan:
+        out["ancient_pairs"] = int(plan["ancient_pairs"] or 0)
     problems = check(out, out)[1]
     if problems:
         raise ValueError(f"The declared live settings are out of bounds: {problems}")
@@ -180,9 +188,17 @@ def check_field(name: str, value: Any) -> str | None:
         return None if within(value, NUMBERS[name]) else f"must be a number in {NUMBERS[name]}"
     if name in PAIR_KINDS:
         return check_counts(name, value)
-    if name == "removal_pairs":
+    if name in ("removal_pairs", "ancient_pairs"):
         ok = isinstance(value, int) and within(value, COUNT_BOUNDS)
         return None if ok else f"must be a whole number in {COUNT_BOUNDS}"
+    if name == "shop_pairs":
+        if not isinstance(value, dict):
+            return "not an object"
+        unknown = set(value) - SHOP_KINDS
+        if unknown:
+            return f"unknown kinds {sorted(unknown)}"
+        bad = [k for k, v in value.items() if not isinstance(v, int) or not within(v, COUNT_BOUNDS)]
+        return f"counts must be whole numbers in {COUNT_BOUNDS}: {sorted(bad)}" if bad else None
     if name == "boss_practice":
         return None if value in BOSS_PRACTICE else f"must be one of {list(BOSS_PRACTICE)}"
     if name in V17_NUMBERS:
@@ -280,6 +296,10 @@ def apply(
         out[name] = dict(values[name])
     out["removal_pairs"] = values["removal_pairs"]
     out["boss_practice"] = values["boss_practice"]
+    if "shop_pairs" in values:
+        out["shop_pairs"] = dict(values["shop_pairs"])
+    if "ancient_pairs" in values:
+        out["ancient_pairs"] = values["ancient_pairs"]
     starts = dict(plan.get("own_fight_starts") or {})
     starts["boss"] = dict(values["boss_starts"])
     out["own_fight_starts"] = starts
