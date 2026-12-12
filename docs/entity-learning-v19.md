@@ -90,3 +90,21 @@ The average of three fixed tests (rounds 10, 20 and 30) against main-v18's lates
 tests on the same 256 games, paired game by game, alongside per-act clears, the Act 2
 boss's share of endings, the practice log's win rate per boss, and the pairs' result gaps
 by menu. No candidate is promoted automatically.
+
+## Building the human examples
+
+`python -m spireshift.entity_human` (after main-v19 has saved a few rounds of map menus)
+reads the export twice: first it lists the eligible runs (single-player standard Ironclad,
+Ascension 8–10, v0.111.0, no modifiers, finished by a death or a win, not abandoned), then
+it rebuilds about 1.3 × 40,000 / 8 randomly chosen runs, up to 8 menus each, and cuts the
+examples to 40,000 at random. For each chosen room it rebuilds the deck (undoing later
+removals, transforms and upgrades from the final deck), relics, potions, HP, gold, floor,
+act and the act's boss, and writes them into one of the run's own map menus from the same
+act and the nearest floor, using the public facts this run's own menus showed for each
+card, relic, potion, act and boss. Examples with a card, relic or act the run never showed
+are left out and counted (`left_out`); unknown potions are dropped from the state and
+counted; a boss the human never reached keeps the template's boss. Enchantments are not
+rebuilt. The target is the run's discounted result from that menu with the declared
+rewards (potential HP), discounting each room by gamma ** 4.7 (main-v18 made about 4.7
+choices outside fights per floor). The file is written atomically with a JSON report next
+to it (`critic-examples-v1.json`); the trainer picks it up at its next critic phase.
