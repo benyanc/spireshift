@@ -117,8 +117,31 @@ def rest_answers(public: dict[str, Any]) -> tuple[int, ...]:
     return tuple(i for i, label in enumerate(labels) if label == "Rest")
 
 
+def skip_answers(public: dict[str, Any]) -> tuple[int, ...]:
+    """Indices of a card reward's Skip answer (main-v20), at a card-reward menu whose
+    every other answer takes a card ("Take ..."); empty anywhere else, so the rest of
+    such a menu is exactly its cards."""
+    if public["context"]["interaction"].get("kind") != "card_reward_selection":
+        return ()
+    labels = [str(c.get("label") or "") for c in public["candidates"]]
+    skips = tuple(i for i, label in enumerate(labels) if label == "Skip")
+    takes = [i for i, label in enumerate(labels) if label.startswith("Take ")]
+    if not skips or not takes or len(skips) + len(takes) != len(labels):
+        return ()
+    return skips
+
+
+def tempered(logs: list[float], temperature: float) -> list[float]:
+    """main-v20: log-probabilities of the policy at a sampling temperature (each
+    log-probability divided by it, renormalized); answers with probability 0 keep 0."""
+    scaled = [v / temperature for v in logs]
+    top = max(scaled)
+    total = math.log(math.fsum(math.exp(v - top) for v in scaled if v != -math.inf)) + top
+    return [v - total if v != -math.inf else -math.inf for v in scaled]
+
+
 # Answer groups a grouped pair can draw side 0 from (side 1 draws from the rest).
-GROUPS = ("drink", "discard", "remove", "buy", "rest")
+GROUPS = ("drink", "discard", "remove", "buy", "rest", "skip")
 
 
 def packed_digest(effective: dict[str, Any]) -> str:
@@ -146,6 +169,12 @@ class Chooser:
     explore_removal: float = 0.0
     # The current menu's Rest answers at a rest site offering Smith (main-v19).
     rests: tuple[int, ...] = ()
+    # The current menu's Skip answer at a card reward offering only cards (main-v20).
+    skips: tuple[int, ...] = ()
+    # main-v20: a sampling temperature for repeated boss practice tries (1: the policy).
+    # The recorded probability is that of the tempered draw, so the update weighs the
+    # step by policy / tempered like any other off-policy step. Greedy play ignores it.
+    temperature: float = 1.0
     # How a screen's id and a replayed menu's digest are computed. The defaults are
     # the original functions; entity_choice_fast passes exact, faster equivalents.
     identify: Callable[[Any], str] = manifest_identifier
@@ -166,9 +195,13 @@ class Chooser:
         self.removals = removal_answers(effective)
         self.purchases = purchase_answers(effective)
         self.rests = rest_answers(effective)
+        self.skips = skip_answers(effective)
         behavior = logs
         if self.explore_removal and self.removals and not self.model.greedy:
             behavior = removal_mixture(logs, self.removals, self.explore_removal)
+            selected = sample(behavior, uniform(key))
+        elif self.temperature != 1.0 and not self.model.greedy:
+            behavior = tempered(logs, self.temperature)
             selected = sample(behavior, uniform(key))
         else:
             selected = self.select_menu(effective, logs, key)
@@ -327,6 +360,7 @@ class PairChooser(Chooser):
                 "remove": self.removals,
                 "buy": self.purchases,
                 "rest": self.rests,
+                "skip": self.skips,
             }[self.group]
             others = tuple(i for i in range(len(logs)) if i not in group)
             if not group or not others:

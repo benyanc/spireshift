@@ -126,9 +126,18 @@ SCORED_MENUS = frozenset(
         "ancient_event",
         "reward_claim",
         "map_navigation",
+        "skip_or_take",
     }
 )
-ALL_FIELDS = (*FIELDS, *V17_FIELDS, *V18_FIELDS, *V19_FIELDS)
+# main-v20 (docs/entity-learning-v20.md), live in runs whose plan declares them: the
+# closeness credit of lost practice tries (entity_ppo.Settings.practice_close), the
+# sampling temperature of repeated boss tries, skip-or-take card-reward pairs, and the
+# pair menus followed to the end of the act.
+V20_SETTINGS: dict[str, tuple[float, float]] = {"practice_close": (0.0, 3.0)}
+V20_PLAN = ("boss_temperature", "skip_pairs", "act_end_pairs")
+V20_FIELDS = (*V20_SETTINGS, *V20_PLAN)
+TEMPERATURE_BOUNDS = (1.0, 3.0)
+ALL_FIELDS = (*FIELDS, *V17_FIELDS, *V18_FIELDS, *V19_FIELDS, *V20_FIELDS)
 
 
 def defaults(
@@ -174,6 +183,12 @@ def defaults(
         out["scored_pairs"] = sorted(plan.get("scored_pairs") or [])
         out["rest_pairs"] = int(plan.get("rest_pairs") or 0)
         out["explore_removal"] = float(plan.get("explore_removal") or 0.0)
+    if "boss_temperature" in plan:
+        for name in V20_SETTINGS:
+            out[name] = getattr(settings, name)
+        out["boss_temperature"] = float(plan["boss_temperature"])
+        out["skip_pairs"] = int(plan.get("skip_pairs") or 0)
+        out["act_end_pairs"] = sorted(plan.get("act_end_pairs") or [])
     problems = check(out, out)[1]
     if problems:
         raise ValueError(f"The declared live settings are out of bounds: {problems}")
@@ -231,6 +246,12 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V19_SETTINGS:
         ok = within(value, V19_SETTINGS[name])
         return None if ok else f"must be a number in {V19_SETTINGS[name]}"
+    if name in V20_SETTINGS:
+        ok = within(value, V20_SETTINGS[name])
+        return None if ok else f"must be a number in {V20_SETTINGS[name]}"
+    if name == "boss_temperature":
+        ok = within(value, TEMPERATURE_BOUNDS)
+        return None if ok else f"must be a number in {TEMPERATURE_BOUNDS}"
     if name == "explore_removal":
         return None if within(value, EXPLORE_BOUNDS) else f"must be a number in {EXPLORE_BOUNDS}"
     if name == "boss_attempts":
@@ -250,12 +271,12 @@ def check_field(name: str, value: Any) -> str | None:
             or not within(v, FOCUS_BOUNDS)
         ]
         return f"keys must be act<N>:<BOSS> with numbers in {FOCUS_BOUNDS}: {bad}" if bad else None
-    if name == "scored_pairs":
+    if name in ("scored_pairs", "act_end_pairs"):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return "must be a list of menu names"
         unknown = set(value) - SCORED_MENUS
         return f"unknown menus {sorted(unknown)}" if unknown else None
-    if name in ("removal_pairs", "ancient_pairs", "rest_pairs"):
+    if name in ("removal_pairs", "ancient_pairs", "rest_pairs", "skip_pairs"):
         ok = isinstance(value, int) and within(value, COUNT_BOUNDS)
         return None if ok else f"must be a whole number in {COUNT_BOUNDS}"
     if name == "shop_pairs":
@@ -357,7 +378,11 @@ def apply(
     """The run's settings and plan with the live values in place."""
     tuned = dataclasses.replace(
         settings,
-        **{name: values[name] for name in (*NUMBERS, *V17_FIELDS, *V19_SETTINGS) if name in values},
+        **{
+            name: values[name]
+            for name in (*NUMBERS, *V17_FIELDS, *V19_SETTINGS, *V20_SETTINGS)
+            if name in values
+        },
     )
     out = dict(plan)
     for name in PAIR_KINDS:
@@ -368,7 +393,7 @@ def apply(
         out["shop_pairs"] = dict(values["shop_pairs"])
     if "ancient_pairs" in values:
         out["ancient_pairs"] = values["ancient_pairs"]
-    for name in V19_PLAN:
+    for name in (*V19_PLAN, *V20_PLAN):
         if name in values:
             out[name] = copy.deepcopy(values[name])
     starts = dict(plan.get("own_fight_starts") or {})

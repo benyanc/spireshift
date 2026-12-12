@@ -309,7 +309,22 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 )
             policy = Switch(AnswerPolicy(source.core), job["start"], entity, view)
         elif kind == "own_fight":
-            policy = Switch(recorded_source(player, job, ids), job["start"], entity)
+            temperature = float(job.get("temperature") or 1.0)
+
+            def practiced(guard: CycleGuard | None) -> EntityAnswer:
+                # main-v20: repeated boss tries draw at a sampling temperature
+                # (Chooser.temperature); their recorded probabilities say so.
+                answer = entity(guard)
+                chooser = answer.core.chooser
+                assert isinstance(chooser, Chooser)
+                chooser.temperature = temperature
+                return answer
+
+            policy = Switch(
+                recorded_source(player, job, ids),
+                job["start"],
+                practiced if temperature != 1.0 else entity,
+            )
         elif kind == "branch":
 
             def brancher(guard: CycleGuard | None) -> EntityAnswer:
@@ -422,9 +437,16 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 if fight is not None and fight["won"] is None:
                     if now and public["context"]["interaction"]["kind"] == "combat_turn":
                         fight["enemy_hp_left"] = enemy_hp(public)
+                        # main-v20 (reports only): potions held at the fight's latest turn.
+                        fight["potions_end"] = potion_count(public)
                     if not now and inside:
                         player_now = public["context"]["persistent"]["player"]
-                        fight.update(won=True, hp_end=player_now["hp"], max_hp=player_now["max_hp"])
+                        fight.update(
+                            won=True,
+                            hp_end=player_now["hp"],
+                            max_hp=player_now["max_hp"],
+                            potions_end=potion_count(public),
+                        )
                         if kind in PRACTICE:
                             final_public = public
                             result.update(status="fight_won", won=True)
@@ -545,6 +567,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "stream": stream,
             "model_id": player.model_id,
             "start": None if kind == "run" else start_key(job["start"]),
+            **({"temperature": job["temperature"]} if job.get("temperature") else {}),
             **result,
             "fights": fights,
             "rest_sites": rest_sites,
@@ -672,6 +695,11 @@ def changed_paths(a: Any, b: Any, path: str = "", limit: int = 24) -> list[str]:
 
     walk(a, b, path)
     return out
+
+
+def potion_count(public: dict[str, Any]) -> int:
+    """Potions the player holds in this public state (reports only)."""
+    return len(public["context"]["persistent"]["player"].get("potions", []))
 
 
 def deck_facts(public: dict[str, Any]) -> dict[str, Any]:

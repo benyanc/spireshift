@@ -159,6 +159,16 @@ class Settings:
     # entity_human), this many per choice outside fights of its own data (0: none). Its
     # held-back check stays on this round's own games.
     human_share: float = 0.0
+    # main-v20 (docs/entity-learning-v20.md). A practice try that loses its fight is also
+    # credited, in its practice group only, with this many times the fight's declared
+    # reward (FIGHT_REWARD by type) in proportion to the share of the enemies' HP it
+    # removed, so a loss that nearly kills the boss counts as better than a quick loss
+    # while every win still counts as better than every loss. 0: wins and losses only.
+    practice_close: float = 0.0
+    # main-v20: whether human examples (``human_share``) teach the critic's main value.
+    # False: they teach only its side predictions (how far the run gets, whether it is
+    # won); the value is learned from this run's own games alone.
+    human_value: bool = True
 
 
 def reward_id(settings: Settings) -> str:
@@ -184,6 +194,7 @@ class Prepared:
     removal: bool = False  # a removal pair's decision (main-v13; against the critic)
     purchase: bool = False  # a buy-or-not shop pair's decision (main-v18; against the critic)
     rest: bool = False  # a rest-or-not campfire pair's decision (main-v19; against the critic)
+    skip: bool = False  # a skip-or-take card-reward pair's decision (main-v20; against the critic)
     replays: int = 1  # pairs played from this decision's start (they share its weight)
     in_fight: bool = False  # a branch decision made inside a fight (fight entropy)
     episode: int = -1  # main-v17: its episode's index in the round (-1: a branch step)
@@ -734,16 +745,23 @@ def practice_baselines(
 
     A try's result is the sum of its declared rewards plus the critic's value after the
     fight (0 after a death), the same return its fight chain uses (``fight_gamma`` is 1).
-    The baseline uses only the other tries' results, never this try's own, so it is an
-    unbiased baseline; starts with one finished try are left alone."""
+    main-v20 (``practice_close``): a lost try also gets ``close_credit``, its closeness
+    to winning. The baseline uses only the other tries' results, never this try's own,
+    so it is an unbiased baseline; starts with one finished try are left alone."""
     if not settings.practice_group_mix:
         return {}
     groups: dict[str, list[tuple[int, float]]] = {}
+    closeness: list[float] = []
     for n, row in enumerate(rows):
         episode = row["episode"]
         if episode.get("kind") != "own_fight" or not episode.get("start"):
             continue
         result = math.fsum(row["rewards"]) + row["last"]
+        if settings.practice_close and episode.get("status") == "died":
+            share = removed_share(episode)
+            if share is not None:
+                closeness.append(share)
+                result += close_credit(episode, share, settings)
         groups.setdefault(str(episode["start"]), []).append((n, result))
     out: dict[int, float] = {}
     spreads: list[float] = []
@@ -761,8 +779,40 @@ def practice_baselines(
             "tries": len(out),
             "mean_result_spread": round(statistics.fmean(spreads), 5) if spreads else None,
             "starts_with_different_results": sum(x > 1e-9 for x in spreads),
+            **(
+                {
+                    "close": settings.practice_close,
+                    "losses_credited": len(closeness),
+                    "mean_enemy_hp_removed": round(statistics.fmean(closeness), 4)
+                    if closeness
+                    else None,
+                }
+                if settings.practice_close
+                else {}
+            ),
         }
     return out
+
+
+def removed_share(episode: dict[str, Any]) -> float | None:
+    """main-v20: the share of the enemies' HP a practice try removed before it ended,
+    from the public enemy HP its fight record kept (at its first menu and at its last
+    combat turn), between 0 and 1; None without a record."""
+    fight = (episode.get("fights") or [None])[0]
+    if not fight or fight.get("enemy_hp_start") is None or fight.get("enemy_hp_left") is None:
+        return None
+    start = max(1, int(fight["enemy_hp_start"]))
+    return min(1.0, max(0.0, 1.0 - int(fight["enemy_hp_left"]) / start))
+
+
+def close_credit(episode: dict[str, Any], share: float, settings: Settings) -> float:
+    """main-v20: a lost practice try's closeness credit, in value units: ``practice_close``
+    times its fight's declared reward times the share of the enemies' HP it removed. It
+    never reaches the fight's reward, which a win earns in full with the HP it keeps and
+    the critic's value after it, so every win stays above every loss."""
+    fight = (episode.get("fights") or [{}])[0] or {}
+    reward = FIGHT_REWARD.get(str(fight.get("type")), 0.0)
+    return settings.practice_close * settings.value_scale * reward * share
 
 
 def record_credits(
@@ -993,6 +1043,8 @@ def branch_credit(
             a.purchase = b.purchase = group == "buy"
             # main-v19: rest-or-not campfire pairs, with G the menu's Rest answers.
             a.rest = b.rest = group == "rest"
+            # main-v20: skip-or-take card-reward pairs, with G the menu's Skip answer.
+            a.skip = b.skip = group == "skip"
             a.in_fight = b.in_fight = bool(ea["steps"][0]["facts"].get("in_fight"))
         else:
             # Unbiased credit for two answers drawn without replacement (``pair_weight``).
@@ -1315,6 +1367,8 @@ def pair_scale(step: Prepared) -> str:
         return "removal"
     if step.rest:
         return "rest"
+    if step.skip:
+        return "skip"
     return "purchase" if step.purchase else "branch"
 
 
@@ -1468,7 +1522,7 @@ def fit(
         # Each pair's two advantages are opposite, so the group mean is zero by design.
         # Potion pairs (credited against the critic) are scaled on their own, unshifted:
         # a shift would change their unbiased estimate.
-        for key in ("branch", "potion", "removal", "purchase", "rest"):
+        for key in ("branch", "potion", "removal", "purchase", "rest", "skip"):
             members = [s for s in paired if pair_scale(s) == key]
             gaps = np.array([s.advantage for s in members] or [0.0])
             scale[key] = (0.0, float(np.sqrt((gaps**2).mean())) + 1e-8)
@@ -1485,7 +1539,7 @@ def fit(
         )
         for s in paired:
             s.weight = (
-                grouped if s.potion or s.removal or s.purchase or s.rest else multiplier
+                grouped if s.potion or s.removal or s.purchase or s.rest or s.skip else multiplier
             ) / s.replays
         total = math.fsum(s.weight for s in paired)
         branch_stats = {
@@ -1525,6 +1579,17 @@ def fit(
                     ),
                 }
                 if any(s.rest for s in paired)
+                else {}
+            ),
+            **(
+                {
+                    "skip_steps": sum(s.skip for s in paired),
+                    "skip_advantage_rms": scale["skip"][1],
+                    "skip_share_of_big_picture_loss": round(
+                        math.fsum(s.weight for s in paired if s.skip) / (total + ordinary), 4
+                    ),
+                }
+                if any(s.skip for s in paired)
                 else {}
             ),
         }
@@ -1830,6 +1895,12 @@ def fit_critic(
             aux_mask_all = item.auxiliary_mask.to(device)
             aux_total = aux_mask_all.sum().clamp(min=1)
             mask_all = None if item.value_mask is None else item.value_mask.to(device)
+            if w is not None and mask_all is not None and not settings.human_value:
+                # main-v20: rows without a value target (human examples) are left out of the
+                # value term, and each level's value weights are scaled back to its share,
+                # so the value learns from own games exactly as if they were not there.
+                w = value_weights(w, mask_all, item.levels, device)
+                mask_all = None
             optimizer.zero_grad(set_to_none=True)
             value_total = aux_value = 0.0
             for positions, planned in item.pieces:
@@ -1894,6 +1965,22 @@ def fit_critic(
         "mean_auxiliary_loss": round(statistics.fmean(losses["auxiliary"]), 6) if updates else None,
         **{k: round(v, 3) for k, v in device_seen.items()},
     }
+
+
+def value_weights(
+    weights: Tensor, mask: Tensor, levels: dict[bool, list[int]], device: torch.device
+) -> Tensor:
+    """main-v20: per-step value weights with masked rows at 0 and each level's remaining
+    weights scaled up to that level's total (its ``run_share``)."""
+    out = weights * mask
+    for members in levels.values():
+        if not members:
+            continue
+        at = torch.tensor(members, device=device)
+        kept = out[at].sum()
+        if float(kept) > 0.0:
+            out[at] = out[at] * (weights[at].sum() / kept)
+    return out
 
 
 def value_function(

@@ -817,6 +817,8 @@ def test_only_main_v6_to_v9_declare_cycle_guard_v3() -> None:
         "control-v18",
         "main-v19",
         "control-v19",
+        "main-v20",
+        "control-v20",
     }
     assert all(PLANS[n]["cycle_guard"] == "v3" for n in later)
     assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n not in later)
@@ -860,6 +862,8 @@ def test_main_v7_is_main_v6_with_projection_v4_host_v61_and_game_build_v62() -> 
                 "control-v18",
                 "main-v19",
                 "control-v19",
+                "main-v20",
+                "control-v20",
             )
         )
     assert v7["continue_from"] == {**v6["continue_from"], "area": v6["area"]}
@@ -932,6 +936,8 @@ def test_memory_logging_records_each_round_and_leaves_training_unchanged(
 ) -> None:
     from spireshift import entity_training, memory_watch
 
+    # Two runs are compared bit for bit, which the Mac GPU does not promise: learn on the CPU.
+    monkeypatch.setattr(entity_training, "pick_device", lambda: torch.device("cpu"))
     trainer = fake_trainer(tmp_path / "watched", monkeypatch, rounds=3, overlap=True)
     watched = trainer.train()
     for entry in watched["rounds"]:
