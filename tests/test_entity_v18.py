@@ -222,7 +222,8 @@ def test_the_new_pair_counts_are_live_and_checked() -> None:
     plan = PLANS["main-v18"]
     values = entity_tuning.defaults(plan, V18, 8e-5, 2.9e-5)
     # main-v19's fields exist only in plans that declare them.
-    assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - set(entity_tuning.V19_FIELDS)
+    later = {*entity_tuning.V19_FIELDS, *entity_tuning.V20_FIELDS}
+    assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - later
     assert values["shop_pairs"] == {"buy": 6, "buy_or_not": 6} and values["ancient_pairs"] == 4
     assert values["branch_weight_cap"] == 25.0
     assert values["branch_points"]["map_navigation"] == 12

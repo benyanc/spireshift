@@ -848,6 +848,65 @@ PLANS["control-v19"] = {
     "human_templates": True,
     "human_examples": HUMAN_EXAMPLES_V1,
 }
+# main-v20 (docs/entity-learning-v20.md), after main-v19's round 20 test. About 80% of
+# repeated boss starts taught nothing, because every try lost (or every try won) and a
+# loss counted the same however close it came; the tries also played nearly the same
+# moves. Outside fights, the campfire and card-skip choices were furthest from human play
+# (Smith 0-39% vs humans' 70-92% at 40% HP or more; card skips 5.5% vs 21%). Changes:
+# 1. A lost practice try is credited with the boss fight's reward in proportion to the
+#    share of the boss's HP it removed (``practice_close``), in its practice group only;
+#    a win keeps counting above every loss, and a win with more HP above one with less.
+# 2. Repeated boss tries draw at a sampling temperature 1.5 (``boss_temperature``), so
+#    the tries test different plans. Everything else keeps the policy's own randomness.
+# 3. Rest-or-Smith pairs (and ordinary campfire pairs) from 40% HP, not 70%, judged at
+#    the end of the act instead of the next elite or boss (``act_end_pairs``).
+# 4. Potions at every fight, start and end, in the run summaries and choice logs.
+# 5. Human games teach the critic's side predictions only (run floor and win), never its
+#    main value (``human_value`` False), at ``human_share`` 0.5 again.
+# 6. Skip-or-take card-reward pairs (``skip_pairs``, 12 a round), judged at the end of the
+#    act.
+# Continues from main-v19's latest saved state and both its rates; new training worlds;
+# the same 256 fixed tests.
+LIVE_TUNING_V20 = {
+    "learning_rate": {"start": "continue", "rounds": 40, "floor": 5e-5, "hold": False},
+    "critic_learning_rate": LIVE_TUNING_V17["critic_learning_rate"],
+}
+PPO_V20 = {
+    **PPO_V19,
+    "practice_close": 1.0,
+    "human_value": False,
+}
+SCORED_PAIRS_V20 = [m for m in SCORED_PAIRS_V19 if m not in ("rest_or_smith", "rest_site")]
+ACT_END_PAIRS_V20 = ["rest_or_smith", "rest_site", "skip_or_take"]
+PLANS["main-v20"] = {
+    **PLANS["main-v19"],
+    "area": "artifacts/entity-learning/main-v20",
+    "train_prefix": "SP1RESH1FTA8F4",
+    "continue_from": {"area": "artifacts/entity-learning/main-v19", "round": "latest"},
+    "ppo": PPO_V20,
+    "live_tuning": LIVE_TUNING_V20,
+    "rest_site_hp": {"at_least": 0.4, "share": 0.7},
+    "scored_pairs": SCORED_PAIRS_V20,
+    "act_end_pairs": ACT_END_PAIRS_V20,
+    "skip_pairs": 12,
+    "boss_temperature": 1.5,
+}
+# Short live check of main-v20: main-v19's latest state, two tiny rounds of 8 runs with
+# close-scored and tempered boss tries, skip-or-take and low-HP rest pairs judged at the
+# act's end, potions per fight and side-only human examples. Nothing is promoted.
+PLANS["control-v20"] = {
+    **PLANS["control-v19"],
+    "area": "artifacts/entity-learning/control-v20",
+    "train_prefix": "SP1RESH1FTA8F3",
+    "continue_from": {"area": "artifacts/entity-learning/main-v19", "round": "latest"},
+    "ppo": {**PPO_V20, "critic_rounds": 2},
+    "live_tuning": LIVE_TUNING_V20,
+    "rest_site_hp": PLANS["main-v20"]["rest_site_hp"],
+    "scored_pairs": SCORED_PAIRS_V20,
+    "act_end_pairs": ACT_END_PAIRS_V20,
+    "skip_pairs": 2,
+    "boss_temperature": PLANS["main-v20"]["boss_temperature"],
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -888,6 +947,19 @@ def write_choice_log(path: Path, games: list[dict[str, Any]]) -> None:
             "completed_acts": g.get("completed_acts"),
             "ending": ending_fight(g),
             "choices": g.get("choice_log"),
+            # main-v20: every fight's act, floor, type, potions held at its start and at
+            # its end (or its last turn), and whether it was won (reports only).
+            "fight_potions": [
+                [
+                    f.get("act"),
+                    f.get("floor"),
+                    f.get("type"),
+                    f.get("potions"),
+                    f.get("potions_end"),
+                    f.get("won"),
+                ]
+                for f in g.get("fights", [])
+            ],
             "bosses": [
                 {
                     k: f.get(k)
@@ -929,6 +1001,7 @@ def write_practice_log(path: Path, results: list[dict[str, Any]], kinds: list[st
                 "kind": kind,
                 "start": result.get("start"),
                 "try": tag.rsplit("-", 1)[-1],
+                "temperature": result.get("temperature", 1.0),
                 "status": result.get("status"),
                 "won": result.get("status") == "fight_won",
                 "type": fight.get("type"),
@@ -1429,6 +1502,7 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "boss_deck_starter_cards": mean_of([f["basic"] for f in arrivals]),
         "boss_relics": mean_of([f["relics"] for f in arrivals]),
         "boss_potions_by_act": boss_potions(runs),
+        "fight_potions": fight_potions(runs),
         **choice_rates(runs),
         "campfire_by_hp": {
             band: {
@@ -1456,6 +1530,31 @@ def boss_potions(runs: list[dict[str, Any]]) -> dict[str, Any]:
         }
         for act, v in sorted(held.items())
     }
+
+
+def fight_potions(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """main-v20: potions at every fight, by act and fight type: fights, mean held at the
+    start, the share holding none, and the mean used (held at the start minus held at
+    the end or the last turn; potions gained during a fight lower it). Reports only."""
+    rows: dict[str, list[tuple[int, int | None]]] = {}
+    for r in runs:
+        for f in r["fights"]:
+            if "potions" in f:
+                end = f.get("potions_end")
+                key = f"act{f.get('act')}:{f.get('type')}"
+                rows.setdefault(key, []).append(
+                    (int(f["potions"]), None if end is None else int(end))
+                )
+    out: dict[str, Any] = {}
+    for key, v in sorted(rows.items()):
+        used = [a - b for a, b in v if b is not None]
+        out[key] = {
+            "fights": len(v),
+            "mean_held": mean_of([float(a) for a, _ in v]),
+            "none": round(sum(a == 0 for a, _ in v) / len(v), 3),
+            "mean_used": mean_of([float(x) for x in used]) if used else None,
+        }
+    return out
 
 
 def choice_rates(runs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -2340,6 +2439,8 @@ class Trainer:
                         "start": s,
                         "stream": f"{start_key(s)}|entity-{label}-own-a{a:02d}",
                         "tag": f"{label}-own-{s['type']}-{j:03d}-{a:02d}",
+                        # main-v20: a repeated boss start's tries draw at its temperature.
+                        **({"temperature": s["temperature"]} if s.get("temperature") else {}),
                     }
                 )
                 kinds.append(f"own-{s['type']}:{s['act']}")
@@ -2354,6 +2455,9 @@ class Trainer:
         # boss fight (rewards to there plus the critic's value there) and stop there. The
         # menus played are the ones the sources (chosen with the live values) declare.
         scored_menus = set(sources.get("scored_pairs") or ())
+        # main-v20: pairs at these menus are followed to the end of the act (the end of
+        # their next boss fight), and scored there with the critic's value there.
+        act_end_menus = set(sources.get("act_end_pairs") or ())
         for j, s in enumerate(sources["branches"]):
             menu = (
                 f"potion_{s['potion']}"
@@ -2362,6 +2466,8 @@ class Trainer:
                 if s.get("group") == "remove"
                 else "rest_or_smith"
                 if s.get("group") == "rest"
+                else "skip_or_take"
+                if s.get("group") == "skip"
                 else "shop_buy_or_not"
                 if s.get("group") == "buy"
                 else "shop_buy"
@@ -2385,6 +2491,8 @@ class Trainer:
                 if s.get("potion") == "save":
                     # main-v19: a keep-for-the-boss pair ends after the next boss fight
                     # and bootstraps from the critic's value there (status "horizon").
+                    scored, horizon_here = None, "boss"
+                elif menu in act_end_menus:
                     scored, horizon_here = None, "boss"
                 elif menu in scored_menus:
                     scored, horizon_here = "elite_boss", "elite_boss"
@@ -2606,8 +2714,15 @@ class Trainer:
             "file_id": self._human.get("id"),
             "available": len(pool),
             "used": count,
+            "teaches": "value_and_side" if settings.human_value else "side_only",
         }
-        return [copy.copy(s) for s in chosen]
+        out = [copy.copy(s) for s in chosen]
+        if not settings.human_value:
+            # main-v20: human examples teach only the critic's side predictions (how far
+            # the run gets, whether it is won), never its main value.
+            for s in out:
+                s.value_mask = 0.0
+        return out
 
     def prune_history(self, r: int) -> None:
         """The critic's kept choices from rounds older than ``HISTORY_KEEP`` go."""
@@ -3407,6 +3522,27 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             values = (entry.get("tuning") or {}).get("values") or {}
             if not all(name in values for name in entity_tuning.V19_FIELDS):
                 problems.append(f"round {entry.get('round')}: the v19 settings are not live")
+    # main-v20: lost practice tries were credited by closeness, repeated boss tries drew
+    # at their temperature, a skip-or-take pair was compared, every fight's potions were
+    # reported, human examples (when present) taught side predictions only, and the new
+    # settings were live in every round.
+    if plan.get("boss_temperature"):
+        groups = (last.get("credit") or {}).get("practice_groups") or {}
+        if "close" not in groups:
+            problems.append("practice groups were not credited by closeness")
+        if not sum(a.get("tempered", 0) for a in boss.values()):
+            problems.append("no boss practice try drew at its temperature")
+        if plan.get("skip_pairs") and not (by_menu.get("skip_or_take") or {}).get("compared"):
+            problems.append("no skip-or-take pair compared")
+        if not ((last.get("runs") or {}).get("deck") or {}).get("fight_potions"):
+            problems.append("no potions per fight reported")
+        human = (last.get("critic_phase") or {}).get("human") or {}
+        if human.get("used") and human.get("teaches") != "side_only":
+            problems.append("human examples taught the critic's main value")
+        for entry in rounds:
+            values = (entry.get("tuning") or {}).get("values") or {}
+            if not all(name in values for name in entity_tuning.V20_FIELDS):
+                problems.append(f"round {entry.get('round')}: the v20 settings are not live")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

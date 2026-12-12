@@ -144,6 +144,8 @@ CHOOSER_FIELDS = frozenset(
         "purchases",
         "explore_removal",
         "rests",
+        "skips",
+        "temperature",
         "identify",
         "menu_digest",
     }

@@ -36,6 +36,7 @@ from spireshift.entity_policy import (
     purchase_answers,
     removal_answers,
     rest_answers,
+    skip_answers,
     unpack,
 )
 
@@ -133,6 +134,16 @@ def rest_menu(episode: dict[str, Any], t: int) -> bool:
     public = unpack(step["factors"][0][0])
     group = rest_answers(public)
     return bool(group) and len(group) < len(public["candidates"])
+
+
+def skip_menu(episode: dict[str, Any], t: int) -> bool:
+    """main-v20: the guarded menu at step t is a card reward offering Skip and cards
+    only (``skip_answers``), answered in one native decision. Read from its public
+    answers only."""
+    step = episode["steps"][t]
+    if len(step["factors"]) != 1:
+        return False
+    return bool(skip_answers(unpack(step["factors"][0][0])))
 
 
 def removal_points(episode: dict[str, Any]) -> list[int]:
@@ -410,6 +421,8 @@ def select_sources(
                 shortfall[f"{kind}:act{act}"] = count - len(chosen)
             # main-v19: each start names its boss and how many tries it gets (by act).
             tries = (plan.get("boss_attempts") or {}).get(act) if kind == "boss" else None
+            # main-v20: repeated boss tries draw at a declared sampling temperature.
+            temperature = float(plan.get("boss_temperature") or 1.0)
             for g, t in chosen:
                 extra: dict[str, Any] = {}
                 if "boss_attempts" in plan and kind == "boss":
@@ -417,6 +430,8 @@ def select_sources(
                     extra["boss"] = None if fight is None else boss_key(fight)[1]
                     if tries:
                         extra["attempts"] = int(tries)
+                    if tries and int(tries) > 1 and temperature != 1.0:
+                        extra["temperature"] = temperature
                 fights.append(make_start(g, t, type=kind, **extra))
     branches: list[dict[str, Any]] = []
     rest_hp = plan.get("rest_site_hp")
@@ -510,6 +525,15 @@ def select_sources(
         if len(picked) < rests:
             shortfall["rest"] = rests - len(picked)
         branches.extend(make_start(g, t, type="branch", group="rest") for g, t in picked)
+    skips = int(plan.get("skip_pairs") or 0)
+    if skips:
+        # main-v20: skip or take at card rewards offering Skip and cards only (a grouped
+        # pair, group "skip": side 0 skips, side 1 takes a card).
+        eligible = [(g, t) for g in games for t in branch_points(g, ("card_reward_selection",))]
+        picked = draw(eligible, skips, skip_menu, rng)
+        if len(picked) < skips:
+            shortfall["skip"] = skips - len(picked)
+        branches.extend(make_start(g, t, type="branch", group="skip") for g, t in picked)
     removals = int(plan.get("removal_pairs") or 0)
     if removals:
         eligible = [(g, t) for g in games for t in removal_points(g)]
@@ -531,6 +555,7 @@ def select_sources(
         "branches": branches,
         "shortfall": shortfall,
         **({"scored_pairs": sorted(plan["scored_pairs"])} if plan.get("scored_pairs") else {}),
+        **({"act_end_pairs": sorted(plan["act_end_pairs"])} if plan.get("act_end_pairs") else {}),
         **report,
     }
 
@@ -589,6 +614,9 @@ def summarize_own(results: Sequence[dict[str, Any]], kinds: Sequence[str]) -> di
         row = out.setdefault(fight_type, {}).setdefault(
             f"act{act}", {"fights": 0, "failed": 0, "won": 0}
         )
+        if result.get("temperature"):
+            # main-v20: tries drawn at a sampling temperature.
+            row["tempered"] = row.get("tempered", 0) + 1
         row["fights"] += 1
         row["failed"] += result["status"] == "failed"
         row["won"] += result["status"] == "fight_won"
