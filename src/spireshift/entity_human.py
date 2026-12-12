@@ -17,8 +17,9 @@ choice outside fights; main-v18's round-50 runs made about 4.7 such choices per 
 (3.73 logged choices plus one map choice), so each room is discounted by gamma ** 4.7.
 
 Only the critic learns from these examples (``Settings.human_share``), never the player's
-own choices, and the critic's held-back check stays on its own games. Rooms or runs whose
-cards, relics or boss the templates never showed are left out and counted.
+own choices, and the critic's held-back check stays on its own games. Cards or relics the
+templates never showed are left out of that state (not the whole example, which would
+favour short, losing runs) and counted.
 """
 
 from __future__ import annotations
@@ -301,29 +302,35 @@ def render(
     missing: Counter[str],
 ) -> dict[str, Any] | None:
     """The template's map menu with the human state's deck, relics, potions, HP, gold,
-    floor, act and boss; None (counted in ``missing``) when the catalog lacks one."""
+    floor, act and boss. Items the catalog lacks are left out of the state, an act it
+    lacks keeps the template's act, and each is counted in ``missing``."""
     public: dict[str, Any] = copy.deepcopy(template["public"])
     context = public["context"]
     player = context["persistent"]["player"]
     run = context["persistent"]["run"]
+    # Leaving whole examples out when one item is unseen would favour short runs with
+    # common cards (most of them losses), so an unseen item is left out of the state
+    # instead (counted); a card seen only upgraded or only not is used as seen.
     cards = []
     for card_id, level in state["deck"]:
-        card = catalog.cards.get((strip(card_id), level > 0))
+        name = strip(card_id)
+        card = catalog.cards.get((name, level > 0))
         if card is None:
-            missing["card"] += 1
-            return None
-        cards.append(card)
+            card = catalog.cards.get((name, level <= 0))
+            missing["card_other_upgrade" if card is not None else "card_dropped"] += 1
+        if card is not None:
+            cards.append(card)
     relics = []
     for relic_id in state["relics"]:
         relic = catalog.relics.get(strip(relic_id))
         if relic is None:
-            missing["relic"] += 1
-            return None
-        relics.append(relic)
+            missing["relic_dropped"] += 1
+        else:
+            relics.append(relic)
     act_id = strip(state["act_id"])
     if act_id not in catalog.acts:
-        missing["act"] += 1
-        return None
+        missing["act_kept_template"] += 1
+        act_id = str(run.get("act_definition_id"))
     # The act's boss is shown from the act's start; when the human never reached it (or
     # this run never met it), the template's boss stays.
     boss = state["boss"]
@@ -377,7 +384,8 @@ def render(
     player["hp"], player["max_hp"], player["gold"] = state["hp"], state["max_hp"], state["gold"]
     player["max_potion_slots"] = state["slots"]
     run["floor"], run["act_definition_id"] = state["floor"], act_id
-    run["act_name"] = catalog.acts[act_id]
+    run["act"] = state["act"]
+    run["act_name"] = catalog.acts.get(act_id, run.get("act_name"))
     if boss is not None:
         run["bosses"] = [{"definition_id": boss, "name": catalog.bosses[boss], "order": 0}]
     run["ascension"] = state["ascension"]
@@ -461,6 +469,7 @@ def build(
                 "max_hp": int(room["stats"].get("max_hp") or 0),
                 "gold": int(room["stats"].get("current_gold") or 0),
                 "floor": room["floor"],
+                "act": room["act"],
                 "act_id": acts[room["act"] - 1],
                 "boss": boss_of(run, room["act"]),
                 "slots": slots,
