@@ -106,8 +106,19 @@ def purchase_answers(public: dict[str, Any]) -> tuple[int, ...]:
     )
 
 
+def rest_answers(public: dict[str, Any]) -> tuple[int, ...]:
+    """Indices of a rest site's Rest answers (main-v19), at a rest site that also offers
+    Smith (an upgrade); empty anywhere else."""
+    if public["context"]["interaction"].get("kind") != "rest_site":
+        return ()
+    labels = [str(c.get("label") or "") for c in public["candidates"]]
+    if "Smith" not in labels:
+        return ()
+    return tuple(i for i, label in enumerate(labels) if label == "Rest")
+
+
 # Answer groups a grouped pair can draw side 0 from (side 1 draws from the rest).
-GROUPS = ("drink", "discard", "remove", "buy")
+GROUPS = ("drink", "discard", "remove", "buy", "rest")
 
 
 def packed_digest(effective: dict[str, Any]) -> str:
@@ -128,6 +139,13 @@ class Chooser:
     removals: tuple[int, ...] = ()
     # The current menu's purchases (main-v18), set before each select.
     purchases: tuple[int, ...] = ()
+    # main-v19: in training runs, at a shop menu offering the card removal, the draw
+    # takes the removal with at least this probability (the rest of the time it is the
+    # plain policy). The recorded probability is that of the mixture actually drawn
+    # from, so the update weighs the step by policy / mixture like any other.
+    explore_removal: float = 0.0
+    # The current menu's Rest answers at a rest site offering Smith (main-v19).
+    rests: tuple[int, ...] = ()
     # How a screen's id and a replayed menu's digest are computed. The defaults are
     # the original functions; entity_choice_fast passes exact, faster equivalents.
     identify: Callable[[Any], str] = manifest_identifier
@@ -147,9 +165,15 @@ class Chooser:
         self.potions = potion_answers(effective)
         self.removals = removal_answers(effective)
         self.purchases = purchase_answers(effective)
-        selected = self.select_menu(effective, logs, key)
+        self.rests = rest_answers(effective)
+        behavior = logs
+        if self.explore_removal and self.removals and not self.model.greedy:
+            behavior = removal_mixture(logs, self.removals, self.explore_removal)
+            selected = sample(behavior, uniform(key))
+        else:
+            selected = self.select_menu(effective, logs, key)
         self.last = Scored(
-            pack(effective), encoded, selected, logs[selected], values[0], self.potions[1]
+            pack(effective), encoded, selected, behavior[selected], values[0], self.potions[1]
         )
         action = indices[selected]
         self.navigation.advance(public, action)
@@ -163,7 +187,7 @@ class Chooser:
             "navigation_only": False,
             "policy_contract": CONTRACT,
             "behavior": "greedy" if self.model.greedy else "sampled_softmax",
-            "log_probability": 0.0 if self.model.greedy else logs[selected],
+            "log_probability": 0.0 if self.model.greedy else behavior[selected],
             "policy_log_probability": logs[selected],
             "value": values[0],
             "draw_key": key,
@@ -179,6 +203,24 @@ class Chooser:
         if self.model.greedy:
             return max(range(len(logs)), key=lambda i: (logs[i], -i))
         return sample(logs, uniform(key))
+
+
+def removal_mixture(logs: list[float], group: Sequence[int], floor: float) -> list[float]:
+    """main-v19: log-probabilities of drawing the removal ``group`` with probability at
+    least ``floor``: (1 - floor) * policy + floor * policy restricted to the group (its
+    answers in proportion to the policy, or evenly when the policy gives them 0).
+    Answers the policy gives probability 0 outside the group (padded slots) keep 0."""
+    probs = [math.exp(v) for v in logs]
+    inside = math.fsum(probs[i] for i in group)
+    if inside >= floor:
+        return list(logs)
+    members = set(group)
+    out: list[float] = []
+    for i, p in enumerate(probs):
+        share = (p / inside if inside > 0.0 else 1.0 / len(members)) if i in members else 0.0
+        q = (1 - floor) * p + floor * share
+        out.append(math.log(q) if q > 0.0 else -math.inf)
+    return out
 
 
 def uniform(key: str) -> float:
@@ -284,6 +326,7 @@ class PairChooser(Chooser):
                 "discard": discard,
                 "remove": self.removals,
                 "buy": self.purchases,
+                "rest": self.rests,
             }[self.group]
             others = tuple(i for i in range(len(logs)) if i not in group)
             if not group or not others:
@@ -335,6 +378,9 @@ class HoldPairChooser(PairChooser):
     kept: str | None = None  # the potion side 1 kept (reports only)
     withheld: int = 0  # side 1's menus that offered the held potion (reports only)
     fought: bool = False  # the hold has been inside an elite or boss fight
+    # main-v19: "boss" holds the potion through the next boss fight (a keep-for-the-boss
+    # pair), "elite_boss" (main-v14) through the next elite or boss fight.
+    until: str = "elite_boss"
     inside: bool = True  # the pair starts on a combat turn
     here: tuple[int, int, str] | None = None
 
@@ -383,7 +429,8 @@ class HoldPairChooser(PairChooser):
         if self.held is None:
             return
         if self.inside:
-            if public_facts(effective)["encounter"] in ("elite", "boss"):
+            scored = ("boss",) if self.until == "boss" else ("elite", "boss")
+            if public_facts(effective)["encounter"] in scored:
                 self.fought = True
         elif self.fought:
             self.held = None
@@ -470,13 +517,17 @@ def pair_chooser(
         if branch.get("pick") and branch.get("distinct")
         else PairChooser
     )
+    if branch.get("hold_until"):
+        extra = {**extra, "until": branch["hold_until"]}
+    group = branch.get("group") or branch.get("potion")
     return kind(
         model,
         job["stream"],
         navigation,
         pair=(first, second),
         side=branch["side"],
-        group=branch.get("group") or branch.get("potion"),
+        # main-v19: a keep-for-the-boss pair ("save") draws side 0 among the drinks.
+        group="drink" if group == "save" else group,
         **extra,
     )
 

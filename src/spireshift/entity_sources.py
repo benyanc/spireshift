@@ -35,6 +35,7 @@ from spireshift.entity_policy import (
     potion_answers,
     purchase_answers,
     removal_answers,
+    rest_answers,
     unpack,
 )
 
@@ -94,6 +95,15 @@ def potion_pair_points(episode: dict[str, Any], potion: str) -> list[int]:
             for t, step in enumerate(episode["steps"])
             if step["facts"].get("in_fight") and step["facts"].get("kind") == "combat_turn"
         ]
+    if potion == "save":
+        # main-v19: keep-for-the-boss pairs start on a combat turn outside boss fights.
+        return [
+            t
+            for t, step in enumerate(episode["steps"])
+            if step["facts"].get("in_fight")
+            and step["facts"].get("kind") == "combat_turn"
+            and step["facts"].get("encounter") != "boss"
+        ]
     # The player records each menu's Discard answers in its step facts (entity_policy).
     return [
         t
@@ -110,7 +120,18 @@ def potion_menu(episode: dict[str, Any], t: int, potion: str) -> bool:
         return False
     public = unpack(step["factors"][0][0])
     use, discard = potion_answers(public)
-    group = use if potion == "drink" else discard
+    group = use if potion in ("drink", "save") else discard
+    return bool(group) and len(group) < len(public["candidates"])
+
+
+def rest_menu(episode: dict[str, Any], t: int) -> bool:
+    """main-v19: the guarded menu at step t is a rest site offering both Rest and Smith,
+    answered in one native decision. Read from its public answers only."""
+    step = episode["steps"][t]
+    if len(step["factors"]) != 1:
+        return False
+    public = unpack(step["factors"][0][0])
+    group = rest_answers(public)
     return bool(group) and len(group) < len(public["candidates"])
 
 
@@ -380,13 +401,23 @@ def select_sources(
         for act, count in sorted(per_act.items()):
             here = [(g, t) for g, t in pool if str(g["steps"][t]["facts"].get("act")) == act]
             if weighted and kind == "boss":
-                weights = [start_weight(rates, g, t) for g, t in here]
+                focus = plan.get("boss_focus") or {}
+                weights = [start_weight(rates, g, t, focus) for g, t in here]
                 chosen = weighted_sample(here, weights, min(count, len(here)), rng)
             else:
                 chosen = rng.sample(here, min(count, len(here)))
             if len(chosen) < count:
                 shortfall[f"{kind}:act{act}"] = count - len(chosen)
-            fights.extend(make_start(g, t, type=kind) for g, t in chosen)
+            # main-v19: each start names its boss and how many tries it gets (by act).
+            tries = (plan.get("boss_attempts") or {}).get(act) if kind == "boss" else None
+            for g, t in chosen:
+                extra: dict[str, Any] = {}
+                if "boss_attempts" in plan and kind == "boss":
+                    fight = boss_at(g, t)
+                    extra["boss"] = None if fight is None else boss_key(fight)[1]
+                    if tries:
+                        extra["attempts"] = int(tries)
+                fights.append(make_start(g, t, type=kind, **extra))
     branches: list[dict[str, Any]] = []
     rest_hp = plan.get("rest_site_hp")
     for kind, count in sorted((plan.get("branch_points") or {}).items()):
@@ -423,7 +454,7 @@ def select_sources(
         extra = {"distinct": True} if distinct else {}
         branches.extend(make_start(g, t, type="branch", pick=pick, **extra) for g, t in picked)
     for potion, count in sorted((plan.get("potion_pairs") or {}).items()):
-        if potion not in ("drink", "discard"):
+        if potion not in ("drink", "discard", "save"):
             raise ValueError(f"Unknown potion pair: {potion}")
         eligible = [(g, t) for g in games for t in potion_pair_points(g, potion)]
         share = plan.get("drink_elite_boss_share")
@@ -441,6 +472,12 @@ def select_sources(
             picked = draw(eligible, count, potion_test(potion), rng)
         if len(picked) < count:
             shortfall[f"potion:{potion}"] = count - len(picked)
+        if potion == "save":
+            # main-v19: side 0 drinks now, side 1 keeps that potion through the next boss.
+            branches.extend(
+                make_start(g, t, type="branch", potion="save", hold_until="boss") for g, t in picked
+            )
+            continue
         branches.extend(make_start(g, t, type="branch", potion=potion) for g, t in picked)
     for kind, count in sorted((plan.get("shop_pairs") or {}).items()):
         # main-v18: shop pairs at menus that sell something (``shop_menu``).
@@ -458,6 +495,21 @@ def select_sources(
         if len(picked) < ancients:
             shortfall["ancient"] = ancients - len(picked)
         branches.extend(make_start(g, t, type="branch", ancient=True) for g, t in picked)
+    rests = int(plan.get("rest_pairs") or 0)
+    if rests:
+        # main-v19: rest or something else (Smith) at rest sites offering both, at a
+        # declared HP fraction or more, below full HP (a grouped pair, group "rest").
+        floor = float((plan.get("rest_site_hp") or {}).get("at_least", 0.7))
+        eligible = [
+            (g, t)
+            for g in games
+            for t in branch_points(g, ("rest_site",))
+            if floor <= (hp_fraction(g, t) or 0.0) < 1.0
+        ]
+        picked = draw(eligible, rests, rest_menu, rng)
+        if len(picked) < rests:
+            shortfall["rest"] = rests - len(picked)
+        branches.extend(make_start(g, t, type="branch", group="rest") for g, t in picked)
     removals = int(plan.get("removal_pairs") or 0)
     if removals:
         eligible = [(g, t) for g in games for t in removal_points(g)]
@@ -478,15 +530,27 @@ def select_sources(
         "own_fights": fights,
         "branches": branches,
         "shortfall": shortfall,
+        **({"scored_pairs": sorted(plan["scored_pairs"])} if plan.get("scored_pairs") else {}),
         **report,
     }
 
 
-def start_weight(rates: dict[tuple[str, str], dict[str, Any]], g: dict[str, Any], t: int) -> float:
-    """A boss practice start's weight: its boss's smoothed loss rate this round."""
+def start_weight(
+    rates: dict[tuple[str, str], dict[str, Any]],
+    g: dict[str, Any],
+    t: int,
+    focus: dict[str, float] | None = None,
+) -> float:
+    """A boss practice start's weight: its boss's smoothed loss rate this round, times
+    the plan's declared focus for that boss (main-v19 ``boss_focus``, "act2:BOSS"; 1 when
+    not named). The focus is fixed in the plan, never read from one start's outcome."""
     fight = boss_at(g, t)
     row = None if fight is None else rates.get(boss_key(fight))
-    return 0.5 if row is None else float(row["weight"])
+    weight = 0.5 if row is None else float(row["weight"])
+    if focus and fight is not None:
+        act, boss = boss_key(fight)
+        weight *= float(focus.get(f"act{act}:{boss}", 1.0))
+    return max(weight, 1e-6)
 
 
 def save_sources(directory: Path, sources: dict[str, Any]) -> Path:

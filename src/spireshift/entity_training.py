@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
 import gzip
 import json
 import math
@@ -748,6 +749,105 @@ PLANS["control-v18"] = {
     "shop_pairs": {"buy": 2, "buy_or_not": 2},
     "ancient_pairs": 2,
 }
+# main-v19 (docs/entity-learning-v19.md), after main-v18's round 50 test. The Act 2 boss
+# ended most lost test games (Crusher and Rocket won 35% in training), the player's
+# updates used about a quarter of their allowed size at the floor rate 5e-5, the critic
+# explained about 20% of results outside fights, card removal was never chosen, and
+# about half the deck-choice pairs played to the end of the game tied. Nine changes:
+# 1. Boss practice: Act 2 boss starts get 5 tries each (Acts 1 and 3: 2), drawn by loss
+#    rate with Crusher and Rocket weighted x2; each try's fight steps also learn from
+#    its result against the other tries' mean (practice_group_mix 0.5).
+# 2. Every practice fight's own result is saved (practice/rNNNN.jsonl.gz).
+# 3. The player's learning rate jumps to 1e-4 and decays slowly (cosine to 5e-5 over 60
+#    rounds).
+# 4. The critic's own phase also learns from Ironclad A8-A10 human games (Spire Codex
+#    v0.111.0 export, entity_human), checked on held-back own games as before; it starts
+#    when the examples file is built from this run's own map menus (``human_templates``).
+# 5. Deck-choice pairs are scored after the next elite or boss fight plus the critic's
+#    value there, and stop there (``scored_pairs``).
+# 6. More trying outside fights: entropy 0.007 -> 0.01, and training runs open the
+#    shop's card removal at least 5% of the time when offered (``explore_removal``).
+# 7. About twice the deck-choice pairs; ordinary pairs that tie are left out.
+# 8. Keep-for-the-boss potion pairs: drink now, or keep that potion through the next
+#    boss fight (``potion_pairs.save``).
+# 9. Rest-or-Smith pairs at campfires at 70% HP or more (``rest_pairs``).
+# Continues from main-v18's latest saved state; new training worlds; the same 256 tests.
+LIVE_TUNING_V19 = {
+    "learning_rate": {"start": 1e-4, "rounds": 60, "floor": 5e-5, "hold": False},
+    "critic_learning_rate": LIVE_TUNING_V17["critic_learning_rate"],
+}
+PPO_V19 = {
+    **PPO_V18,
+    "entropy": 0.01,
+    "practice_group_mix": 0.5,
+    "drop_tied_pairs": True,
+    "human_share": 0.5,
+}
+SCORED_PAIRS_V19 = [
+    "ancient_event",
+    "card_reward_selection",
+    "card_selection",
+    "pick_remove",
+    "pick_upgrade",
+    "relic_choice",
+    "removal",
+    "rest_or_smith",
+    "rest_site",
+    "shop_buy",
+    "shop_buy_or_not",
+]
+HUMAN_EXAMPLES_V1 = "artifacts/human-runs/critic-examples-v1.pkl"
+PLANS["main-v19"] = {
+    **PLANS["main-v18"],
+    "area": "artifacts/entity-learning/main-v19",
+    "train_prefix": "SP1RESH1FTA8F2",
+    "continue_from": {"area": "artifacts/entity-learning/main-v18", "round": "latest"},
+    "ppo": PPO_V19,
+    "live_tuning": LIVE_TUNING_V19,
+    "branch_points": {
+        **PLANS["main-v18"]["branch_points"],
+        "card_reward_selection": 32,
+        "card_selection": 12,
+    },
+    "pick_pairs": {"remove": 12, "upgrade": 16},
+    "potion_pairs": {"drink": 8, "discard": 6, "save": 6},
+    "shop_pairs": {"buy": 12, "buy_or_not": 12},
+    "removal_pairs": 16,
+    "rest_pairs": 8,
+    "own_fight_starts": {
+        **PLANS["main-v18"]["own_fight_starts"],
+        "boss": {"1": 3, "2": 12, "3": 3},
+    },
+    "boss_attempts": {"1": 2, "2": 5, "3": 2},
+    "boss_focus": {"act2:CRUSHER+ROCKET": 2.0},
+    "scored_pairs": SCORED_PAIRS_V19,
+    "explore_removal": 0.05,
+    "practice_log": True,
+    "human_templates": True,
+    "human_examples": HUMAN_EXAMPLES_V1,
+}
+# Short live check of main-v19: main-v18's latest state, two tiny rounds of 8 runs with
+# repeated boss tries, scored deck pairs, keep-for-the-boss and rest pairs, the removal
+# exploration (raised so a tiny round meets it), the practice log and templates.
+PLANS["control-v19"] = {
+    **PLANS["control-v18"],
+    "area": "artifacts/entity-learning/control-v19",
+    "train_prefix": "SP1RESH1FTA8F1",
+    "continue_from": {"area": "artifacts/entity-learning/main-v18", "round": "latest"},
+    "ppo": {**PPO_V19, "critic_rounds": 2},
+    "live_tuning": LIVE_TUNING_V19,
+    "potion_pairs": {"drink": 1, "save": 2},
+    "removal_pairs": 1,
+    "rest_pairs": 2,
+    "own_fight_starts": {**PLANS["control-v18"]["own_fight_starts"], "boss": {"1": 1, "2": 2}},
+    "boss_attempts": {"1": 2, "2": 3},
+    "boss_focus": PLANS["main-v19"]["boss_focus"],
+    "scored_pairs": SCORED_PAIRS_V19,
+    "explore_removal": 0.3,
+    "practice_log": True,
+    "human_templates": True,
+    "human_examples": HUMAN_EXAMPLES_V1,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -804,6 +904,83 @@ def write_choice_log(path: Path, games: list[dict[str, Any]]) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(gzip.compress(json.dumps(rows, separators=(",", ":")).encode()))
     tmp.replace(path)
+
+
+def write_practice_log(path: Path, results: list[dict[str, Any]], kinds: list[str]) -> None:
+    """main-v19: one JSON line per practice fight this round (own starts): its start,
+    boss, try, HP before and after and whether it won. Reports only."""
+    rows = []
+    for result, kind in zip(results, kinds, strict=True):
+        if not kind.startswith("own-"):
+            continue
+        fight = (result.get("fights") or [{}])[0]
+        tag = str(result.get("tag"))
+        rows.append(
+            {
+                "tag": tag,
+                "kind": kind,
+                "start": result.get("start"),
+                "try": tag.rsplit("-", 1)[-1],
+                "status": result.get("status"),
+                "won": result.get("status") == "fight_won",
+                "type": fight.get("type"),
+                "act": fight.get("act"),
+                "floor": fight.get("floor"),
+                "enemies": fight.get("enemies"),
+                "hp_start": fight.get("hp_start"),
+                "hp_end": fight.get("hp_end"),
+                "max_hp": fight.get("max_hp", fight.get("max_hp_start")),
+                "enemy_hp_start": fight.get("enemy_hp_start"),
+                "enemy_hp_left": fight.get("enemy_hp_left"),
+                "decisions": result.get("decisions"),
+                "seconds": round(float(result.get("seconds") or 0.0), 1),
+                "error": None
+                if result.get("status") != "failed"
+                else str(result.get("error"))[:200],
+            }
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(gzip.compress("".join(json.dumps(r) + "\n" for r in rows).encode()))
+    tmp.replace(path)
+
+
+TEMPLATES_PER_ROUND = 160
+TEMPLATES_KEEP = 6
+
+
+def write_templates(folder: Path, label: str, runs: list[dict[str, Any]], r: int) -> None:
+    """main-v19: up to ``TEMPLATES_PER_ROUND`` map menus outside fights from this round's
+    runs, as recorded (packed public input, act, floor), chosen with a declared stream;
+    rounds older than ``TEMPLATES_KEEP`` are removed."""
+    found = [
+        (g, t)
+        for g in runs
+        if g.get("status") != "failed"
+        for t, step in enumerate(g.get("steps") or [])
+        if step["facts"].get("kind") == "map_navigation"
+        and not step["facts"].get("in_fight")
+        and len(step["factors"]) == 1
+    ]
+    rng = random.Random(f"entity-templates-{label}")
+    chosen = rng.sample(found, min(TEMPLATES_PER_ROUND, len(found)))
+    rows = [
+        {
+            "act": g["steps"][t]["facts"].get("act"),
+            "floor": g["steps"][t]["facts"].get("floor"),
+            "public": g["steps"][t]["factors"][0][0],
+        }
+        for g, t in chosen
+    ]
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"r{r:04d}.pkl"
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("wb") as handle:
+        pickle.dump(rows, handle, protocol=pickle.HIGHEST_PROTOCOL)
+    tmp.replace(path)
+    old = folder / f"r{r - TEMPLATES_KEEP:04d}.pkl"
+    if old.exists():
+        old.unlink()
 
 
 def atomic_json(path: Path, value: Any) -> None:
@@ -1288,6 +1465,15 @@ def branch_summary(results: list[dict[str, Any]], kinds: list[str]) -> dict[str,
         "games": len(group),
         "ended": dict(ends),
         "menus": dict(menus),
+        # main-v19: games stopped after their next fight, by how they are scored
+        # ("elite_boss": a scored pair; "boss": a pair followed to the next boss).
+        "horizons": dict(
+            Counter(
+                (r["branch"].get("score") or "boss")
+                for r in group
+                if r["status"] == "horizon" and "branch" in r
+            )
+        ),
         "seconds_by_menu": {k: round(v, 1) for k, v in sorted(seconds.items())},
         # main-v14 held drink pairs: side-1 games that kept a potion, and how many of
         # them were later offered it (so the hold removed answers) at least once.
@@ -1794,6 +1980,15 @@ class Trainer:
                 }
                 if self.plan.get("choice_log"):
                     write_choice_log(self.out / "choice-log" / f"{launched.label}.json.gz", runs)
+                if self.plan.get("practice_log"):
+                    # main-v19: every practice fight's own result, one line each.
+                    write_practice_log(
+                        self.out / "practice" / f"{launched.label}.jsonl.gz", results, kinds
+                    )
+                if self.plan.get("human_templates"):
+                    # main-v19: a sample of this round's map menus, the shapes the human
+                    # games' examples are written in (entity_human); reports only.
+                    write_templates(self.out / "templates", launched.label, runs, r)
                 if self.own_sources:
                     summaries.update(
                         own_fights=summarize_own(results, kinds),
@@ -1877,6 +2072,8 @@ class Trainer:
                         seed=r,
                     )
                     critic_work["history_rounds"] = self.history_rounds(r, settings.critic_rounds)
+                    if getattr(self, "human_report", None) is not None:
+                        critic_work["human"] = self.human_report
                     critic_work["policy_seconds"] = round(policy_seconds, 1)
                     critic_work["seconds"] = round(time.monotonic() - t - policy_seconds, 1)
                     del train_steps, held_steps
@@ -2041,6 +2238,7 @@ class Trainer:
                     "cycle_guard": self.plan.get("cycle_guard", "v2"),
                     **self.speedups(),
                     "choice_log": bool(self.plan.get("choice_log")),
+                    **self.exploration(progress),
                     # main-v12: the first few runs of a round keep their whole record.
                     "keep_record": i < self.plan.get("kept_records", 0),
                 }
@@ -2071,6 +2269,15 @@ class Trainer:
         futures = [pool.submit(episode, job) for job in jobs]
         return Launched(r, label, play_id, first, count, kinds, futures, began, played)
 
+    def exploration(self, progress: dict[str, Any]) -> dict[str, Any]:
+        """main-v19: a training run's removal exploration (Chooser.explore_removal), the
+        live value last applied (the declared one before round 1); none for older plans."""
+        if "explore_removal" not in self.plan:
+            return {}
+        live = (progress.get("live_tuning") or {}).get("applied") or {}
+        value = float(live.get("explore_removal", self.plan["explore_removal"]))
+        return {"explore_removal": value} if value else {}
+
     def speedups(self) -> dict[str, Any]:
         """The game speedups a job declares (entity_choice_fast); none for older plans.
         They change no choice, input or record, so a run may switch at a round boundary;
@@ -2096,7 +2303,8 @@ class Trainer:
         }
         attempts = self.plan.get("own_fight_attempts") or {}
         for j, s in enumerate(sources["own_fights"]):
-            for a in range(attempts.get(s["type"], 1)):
+            # main-v19: a start may name its own number of tries (boss_attempts by act).
+            for a in range(int(s.get("attempts") or attempts.get(s["type"], 1))):
                 jobs.append(
                     {
                         **common,
@@ -2115,12 +2323,18 @@ class Trainer:
         # score against the real outcome), the others stop at that fight.
         potion_score = self.plan.get("potion_score")
         potion_replays = int(self.plan.get("potion_replays", 1))
+        # main-v19: pairs at these menus are scored at the menu after their next elite or
+        # boss fight (rewards to there plus the critic's value there) and stop there. The
+        # menus played are the ones the sources (chosen with the live values) declare.
+        scored_menus = set(sources.get("scored_pairs") or ())
         for j, s in enumerate(sources["branches"]):
             menu = (
                 f"potion_{s['potion']}"
                 if s.get("potion")
                 else "removal"
                 if s.get("group") == "remove"
+                else "rest_or_smith"
+                if s.get("group") == "rest"
                 else "shop_buy_or_not"
                 if s.get("group") == "buy"
                 else "shop_buy"
@@ -2133,11 +2347,22 @@ class Trainer:
             )
             # main-v14: in a drink pair, the side that does not drink keeps that potion
             # through the scored fight (entity_policy.HoldPairChooser).
-            hold = s.get("potion") == "drink" and bool(self.plan.get("potion_hold"))
+            hold = (s.get("potion") == "drink" and bool(self.plan.get("potion_hold"))) or s.get(
+                "potion"
+            ) == "save"
             replays = potion_replays if s.get("potion") else 1
             for k in range(replays):
                 pair = f"{label}-b{j:03d}" + (f"-r{k}" if replays > 1 else "")
                 scored = potion_score if s.get("potion") else None
+                horizon_here = horizon
+                if s.get("potion") == "save":
+                    # main-v19: a keep-for-the-boss pair ends after the next boss fight
+                    # and bootstraps from the critic's value there (status "horizon").
+                    scored, horizon_here = None, "boss"
+                elif menu in scored_menus:
+                    scored, horizon_here = "elite_boss", "elite_boss"
+                elif scored and k > 0:
+                    horizon_here = scored
                 for side in (0, 1):
                     jobs.append(
                         {
@@ -2160,11 +2385,12 @@ class Trainer:
                                 **({"pick": s["pick"]} if s.get("pick") else {}),
                                 **({"distinct": True} if s.get("distinct") else {}),
                                 **({"hold": True} if hold else {}),
+                                **({"hold_until": s["hold_until"]} if s.get("hold_until") else {}),
                                 **({"score": scored} if scored else {}),
                                 **({"replay": k, "replays": replays} if replays > 1 else {}),
                             },
                             "tag": f"{pair}-x{side}",
-                            "branch_horizon": scored if scored and k > 0 else horizon,
+                            "branch_horizon": horizon_here,
                             "record": "branch",
                             "maximum_decisions": self.plan["run_maximum_decisions"],
                         }
@@ -2323,7 +2549,38 @@ class Trainer:
         for k in self.history_rounds(r, settings.critic_rounds):
             with (folder / f"r{k:04d}.pkl").open("rb") as handle:
                 earlier.extend(pickle.load(handle))
-        return [*fights, *kept, *earlier], held
+        human = self.human_steps(len(kept) + len(earlier), r, settings)
+        return [*fights, *kept, *earlier, *human], held
+
+    def human_steps(self, own_big: int, r: int, settings: Settings) -> list[Prepared]:
+        """main-v19: ``human_share`` x ``own_big`` examples drawn from the human games'
+        prepared examples (``human_examples``, entity_human), when the file exists. The
+        held-back check is never on them. Recorded in ``self.human_report``."""
+        self.human_report: dict[str, Any] | None = None
+        path_name = self.plan.get("human_examples")
+        if not path_name or not settings.human_share:
+            return []
+        path = self.root / path_name
+        if not path.exists():
+            self.human_report = {"share": settings.human_share, "missing": str(path_name)}
+            return []
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+        if getattr(self, "_human_key", None) != key:
+            with path.open("rb") as handle:
+                loaded = pickle.load(handle)
+            self._human_key, self._human = key, loaded
+        pool: list[Prepared] = self._human["steps"]
+        count = min(len(pool), round(settings.human_share * own_big))
+        chosen = random.Random(f"entity-{self.name}-human-{r}").sample(pool, count)
+        self.human_report = {
+            "share": settings.human_share,
+            "file": str(path_name),
+            "file_id": self._human.get("id"),
+            "available": len(pool),
+            "used": count,
+        }
+        return [copy.copy(s) for s in chosen]
 
     def prune_history(self, r: int) -> None:
         """The critic's kept choices from rounds older than ``HISTORY_KEEP`` go."""
@@ -3103,6 +3360,26 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             values = (entry.get("tuning") or {}).get("values") or {}
             if not all(name in values for name in entity_tuning.V18_FIELDS):
                 problems.append(f"round {entry.get('round')}: the new pair counts are not live")
+    # main-v19: repeated boss tries were grouped, keep-for-the-boss and rest pairs were
+    # compared, a deck pair was scored at the next elite or boss, and the new settings
+    # were live in every round.
+    if plan.get("boss_attempts"):
+        groups = (last.get("credit") or {}).get("practice_groups") or {}
+        if not groups.get("starts"):
+            problems.append("no practice start had two tries to compare")
+        if (plan.get("potion_pairs") or {}).get("save") and not (
+            by_menu.get("potion_save") or {}
+        ).get("compared"):
+            problems.append("no keep-for-the-boss pair compared")
+        if plan.get("rest_pairs") and not (by_menu.get("rest_or_smith") or {}).get("compared"):
+            problems.append("no rest-or-Smith pair compared")
+        horizons = ((branches.get("games") or {}).get("horizons")) or {}
+        if plan.get("scored_pairs") and not horizons.get("elite_boss"):
+            problems.append("no deck pair stopped at its next elite or boss fight")
+        for entry in rounds:
+            values = (entry.get("tuning") or {}).get("values") or {}
+            if not all(name in values for name in entity_tuning.V19_FIELDS):
+                problems.append(f"round {entry.get('round')}: the v19 settings are not live")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

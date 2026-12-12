@@ -318,7 +318,18 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
 
             policy = Switch(recorded_source(player, job, ids), job["start"], brancher)
         elif kind == "run":
-            policy = Switch(None, None, entity)
+            explore = float(job.get("explore_removal") or 0.0)
+
+            def runner(guard: CycleGuard | None) -> EntityAnswer:
+                # main-v19: a training run may draw the shop's card removal more often
+                # (Chooser.explore_removal); its recorded probabilities say so.
+                answer = entity(guard)
+                chooser = answer.core.chooser
+                assert isinstance(chooser, Chooser)
+                chooser.explore_removal = explore
+                return answer
+
+            policy = Switch(None, None, runner if explore else entity)
         else:
             raise ValueError("Declare a full run or a practice fight")
         target.mkdir(parents=True)
