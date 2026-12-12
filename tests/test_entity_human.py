@@ -51,7 +51,7 @@ def human_run(win: bool = False) -> dict[str, Any]:
         "win": win,
         "killed_by_encounter": "NONE.NONE" if win else "ENCOUNTER.THE_KIN_BOSS",
         "killed_by_event": "NONE.NONE",
-        "acts": ["ACT.OVERGROWTH"],
+        "acts": ["ACT.OVERGROWTH", "ACT.HIVE", "ACT.GLORY"],
         "map_point_history": [act1],
         "players": [
             {
@@ -81,6 +81,7 @@ def test_only_finished_single_player_ironclad_a8_to_a10_runs_are_used() -> None:
         {"build_id": "v0.111.1"},
         {"modifiers": ["X"]},
         {"killed_by_encounter": "NONE.NONE"},
+        {"acts": ["ACT.A", "ACT.B", "ACT.C", "ACT.D"]},
     ):
         assert not human.eligible({**run, **change})
     silent = copy.deepcopy(run)

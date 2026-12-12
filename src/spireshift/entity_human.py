@@ -68,7 +68,8 @@ def strip(text: str) -> str:
 
 
 def eligible(run: dict[str, Any]) -> bool:
-    """A finished single-player standard Ironclad run at Ascension 8-10 on v0.111.0."""
+    """A finished single-player standard three-act Ironclad run at Ascension 8-10 on
+    v0.111.0."""
     players = run.get("players") or []
     if len(players) != 1 or players[0].get("character") != CHARACTER:
         return False
@@ -77,6 +78,9 @@ def eligible(run: dict[str, Any]) -> bool:
     if run.get("ascension") not in ASCENSIONS or run.get("modifiers"):
         return False
     if run.get("was_abandoned"):
+        return False
+    # Our runs end after three acts (a win at floor 48); a few exported runs list four.
+    if len(run.get("acts") or []) != 3 or len(run.get("map_point_history") or []) > 3:
         return False
     died = run.get("killed_by_encounter") not in (None, "NONE.NONE") or run.get(
         "killed_by_event"
