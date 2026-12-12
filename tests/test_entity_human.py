@@ -212,6 +212,7 @@ def test_a_human_state_is_written_into_a_menu_with_the_runs_own_facts() -> None:
         "max_hp": 80,
         "gold": 150,
         "floor": 3,
+        "act": 1,
         "act_id": "ACT.OVERGROWTH",
         "boss": "THE_KIN_BOSS",
         "slots": 2,
@@ -239,10 +240,14 @@ def test_a_human_state_is_written_into_a_menu_with_the_runs_own_facts() -> None:
     potion_slot = player["potions"][0]["entity_id"]["public_slot"]
     assert [r["public_slot"] for r in public["context"]["referents"]] == [20, potion_slot]
     assert public["candidates"][-1]["subject"]["public_slot"] == potion_slot
-    # A card the run's own menus never showed leaves the example out.
-    unseen = {**state, "deck": [("CARD.OFFERING", 0)]}
-    assert human.render({"public": template()}, catalog, unseen, missing) is None
-    assert missing["card"] == 1
+    # A card the run's own menus never showed is left out of the state; one seen only
+    # without its upgrade is used as seen.
+    unseen = {**state, "deck": [("CARD.OFFERING", 0), ("CARD.ANGER", 1)]}
+    shown = human.render({"public": template()}, catalog, unseen, missing)
+    assert shown is not None
+    cards = shown["context"]["reads"][0]["content"]["cards"]
+    assert [(c["definition_id"], c["is_upgraded"]) for c in cards] == [("ANGER", False)]
+    assert missing["card_dropped"] == 1 and missing["card_other_upgrade"] == 1
     # A boss the run never met keeps the template's boss.
     other = human.render({"public": template()}, catalog, {**state, "boss": None}, missing)
     assert other is not None
