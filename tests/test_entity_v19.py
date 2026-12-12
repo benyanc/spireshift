@@ -636,3 +636,19 @@ def test_rounds_play_every_v19_piece(tmp_path: Path, monkeypatch: Any) -> None:
     assert len(lines) == 5
     templates = sorted(p.name for p in (tmp_path / "area" / "templates").iterdir())
     assert templates == ["r0001.pkl", "r0002.pkl", "r0003.pkl"]
+
+
+def test_reports_count_potions_held_at_each_acts_boss() -> None:
+    from spireshift.entity_training import deck_summary
+
+    def boss(act: int, potions: int) -> dict[str, Any]:
+        return {"type": "boss", "act": act, "potions": potions, "hp_start": 50, "max_hp_start": 80}
+
+    runs = [
+        {"fights": [boss(1, 2), boss(2, 0)], "rest_sites": {}},
+        {"fights": [{"type": "elite", "act": 1, "potions": 3}, boss(1, 1)], "rest_sites": {}},
+    ]
+    assert deck_summary(runs)["boss_potions_by_act"] == {
+        "act1": {"fights": 2, "mean": 1.5, "none": 0.0},
+        "act2": {"fights": 1, "mean": 0.0, "none": 1.0},
+    }

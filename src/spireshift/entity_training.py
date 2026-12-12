@@ -891,7 +891,15 @@ def write_choice_log(path: Path, games: list[dict[str, Any]]) -> None:
             "bosses": [
                 {
                     k: f.get(k)
-                    for k in ("floor", "enemies", "won", "hp", "deck_cards", "relic_names")
+                    for k in (
+                        "floor",
+                        "enemies",
+                        "won",
+                        "hp",
+                        "potions",
+                        "deck_cards",
+                        "relic_names",
+                    )
                 }
                 for f in g.get("fights", [])
                 if f.get("type") == "boss"
@@ -1420,6 +1428,7 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "boss_deck_upgraded": mean_of([f["upgraded"] for f in arrivals]),
         "boss_deck_starter_cards": mean_of([f["basic"] for f in arrivals]),
         "boss_relics": mean_of([f["relics"] for f in arrivals]),
+        "boss_potions_by_act": boss_potions(runs),
         **choice_rates(runs),
         "campfire_by_hp": {
             band: {
@@ -1428,6 +1437,24 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
             }
             for _, band in HP_BUCKETS
         },
+    }
+
+
+def boss_potions(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Potions held when each act's boss fight begins: fights, mean held and the share
+    holding none, by act (reports only)."""
+    held: dict[str, list[int]] = {}
+    for r in runs:
+        for f in r["fights"]:
+            if f["type"] == "boss" and "potions" in f:
+                held.setdefault(f"act{f.get('act')}", []).append(int(f["potions"]))
+    return {
+        act: {
+            "fights": len(v),
+            "mean": mean_of([float(x) for x in v]),
+            "none": round(sum(x == 0 for x in v) / len(v), 3),
+        }
+        for act, v in sorted(held.items())
     }
 
 
