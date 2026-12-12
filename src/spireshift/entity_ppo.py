@@ -147,6 +147,18 @@ class Settings:
     critic_rounds: int = 1
     critic_holdout: float = 0.1
     critic_patience: int = 2
+    # main-v19 (docs/entity-learning-v19.md). Practice fights replayed several times from
+    # one saved start: each try's in-fight advantages mix the critic's advantage with
+    # the try's fight result minus the mean of the other tries from the same start (a
+    # leave-one-out baseline), with this share. 0: the critic's advantage alone.
+    practice_group_mix: float = 0.0
+    # main-v19: ordinary pairs whose two results are equal (to rounding) are left out of
+    # the learning (they carry no direction and only dilute the pair weights).
+    drop_tied_pairs: bool = False
+    # main-v19: the critic's own phase also learns from human games (Spire Codex export,
+    # entity_human), this many per choice outside fights of its own data (0: none). Its
+    # held-back check stays on this round's own games.
+    human_share: float = 0.0
 
 
 def reward_id(settings: Settings) -> str:
@@ -171,6 +183,7 @@ class Prepared:
     potion: bool = False  # a potion pair's decision (credited against the critic)
     removal: bool = False  # a removal pair's decision (main-v13; against the critic)
     purchase: bool = False  # a buy-or-not shop pair's decision (main-v18; against the critic)
+    rest: bool = False  # a rest-or-not campfire pair's decision (main-v19; against the critic)
     replays: int = 1  # pairs played from this decision's start (they share its weight)
     in_fight: bool = False  # a branch decision made inside a fight (fight entropy)
     episode: int = -1  # main-v17: its episode's index in the round (-1: a branch step)
@@ -667,8 +680,9 @@ def credit_v17(
             acts=acts,
             floor_targets={k: [int(n), round(x, 6)] for k, (n, x) in sorted(totals.items())},
         )
+    loo = practice_baselines(rows, settings, credit_report)
     out: list[Prepared] = []
-    for row in rows:
+    for n, row in enumerate(rows):
         steps, episode, values, floors = row["steps"], row["episode"], row["values"], row["floors"]
         fighting = row["fighting"]
         facts = [s["facts"] for s in episode["steps"]]
@@ -688,6 +702,11 @@ def credit_v17(
             # Fight chains do not depend on ``run_lam`` or the values outside fights, so
             # in fights this equals the critic's own advantage, as before.
             step.advantage = split[t]
+            if n in loo and fighting[t]:
+                # main-v19: a practice try's fight steps also learn from how this try's
+                # fight went compared with the other tries from the same start.
+                mix = settings.practice_group_mix
+                step.advantage = (1 - mix) * split[t] + mix * loo[n]
             step.auxiliary, step.auxiliary_mask = auxiliary[t]
             if accuracy is not None and step.big_picture and step.value_mask:
                 accuracy.append(
@@ -702,6 +721,47 @@ def credit_v17(
         if starts and credits is not None:
             record_credits(row, settings, starts, credits)
         out.extend(steps)
+    return out
+
+
+def practice_baselines(
+    rows: Sequence[dict[str, Any]],
+    settings: Settings,
+    credit_report: dict[str, Any] | None = None,
+) -> dict[int, float]:
+    """main-v19: per practice try (row index), its fight result minus the mean result of
+    the other tries from the same saved start (``practice_group_mix`` above 0).
+
+    A try's result is the sum of its declared rewards plus the critic's value after the
+    fight (0 after a death), the same return its fight chain uses (``fight_gamma`` is 1).
+    The baseline uses only the other tries' results, never this try's own, so it is an
+    unbiased baseline; starts with one finished try are left alone."""
+    if not settings.practice_group_mix:
+        return {}
+    groups: dict[str, list[tuple[int, float]]] = {}
+    for n, row in enumerate(rows):
+        episode = row["episode"]
+        if episode.get("kind") != "own_fight" or not episode.get("start"):
+            continue
+        result = math.fsum(row["rewards"]) + row["last"]
+        groups.setdefault(str(episode["start"]), []).append((n, result))
+    out: dict[int, float] = {}
+    spreads: list[float] = []
+    for tries in groups.values():
+        if len(tries) < 2:
+            continue
+        total = math.fsum(r for _, r in tries)
+        for n, r in tries:
+            out[n] = r - (total - r) / (len(tries) - 1)
+        spreads.append(max(r for _, r in tries) - min(r for _, r in tries))
+    if credit_report is not None:
+        credit_report["practice_groups"] = {
+            "mix": settings.practice_group_mix,
+            "starts": len(spreads),
+            "tries": len(out),
+            "mean_result_spread": round(statistics.fmean(spreads), 5) if spreads else None,
+            "starts_with_different_results": sum(x > 1e-9 for x in spreads),
+        }
     return out
 
 
@@ -889,6 +949,7 @@ def branch_credit(
     by_menu: dict[str, dict[str, Any]] = {}
     detail: list[dict[str, Any]] = []
     same = unpaired = mismatched = 0
+    ties: dict[str, int] = {}
     gaps: list[float] = []
     checks: list[tuple[float, float]] = []
     for key, pair in sides.items():
@@ -905,6 +966,10 @@ def branch_credit(
         ):
             same += xa == xb  # neither happens when both sides drew as a pair
             mismatched += xa != xb
+            continue
+        if not group and settings.drop_tied_pairs and abs(ra - rb) <= PAIR_TIE:
+            # main-v19: an ordinary pair with equal results says nothing about its answers.
+            ties[str(ea["branch"].get("menu"))] = ties.get(str(ea["branch"].get("menu")), 0) + 1
             continue
         a.replays = b.replays = int(ea["branch"].get("replays", 1))
         if sorted(whole.get(key, {})) == [0, 1]:
@@ -926,6 +991,8 @@ def branch_credit(
             a.removal = b.removal = group == "remove"
             # main-v18: buy-or-not shop pairs, with G the menu's purchases.
             a.purchase = b.purchase = group == "buy"
+            # main-v19: rest-or-not campfire pairs, with G the menu's Rest answers.
+            a.rest = b.rest = group == "rest"
             a.in_fight = b.in_fight = bool(ea["steps"][0]["facts"].get("in_fight"))
         else:
             # Unbiased credit for two answers drawn without replacement (``pair_weight``).
@@ -963,6 +1030,7 @@ def branch_credit(
             missing_side=unpaired,
             not_paired_draws=unweighted,
             weight_mismatch=mismatched,
+            **({"tied_dropped": dict(sorted(ties.items()))} if settings.drop_tied_pairs else {}),
             mean_result_gap=round(statistics.fmean(gaps), 5) if gaps else None,
             **({"score_check": score_check(checks)} if checks else {}),
             by_menu={
@@ -975,6 +1043,9 @@ def branch_credit(
             compared_pairs=detail,
         )
     return out
+
+
+PAIR_TIE = 1e-9  # equal outcomes summed along different reward lists differ by rounding
 
 
 def score_check(pairs: Sequence[tuple[float, float]]) -> dict[str, Any]:
@@ -1242,6 +1313,8 @@ def pair_scale(step: Prepared) -> str:
         return "potion"
     if step.removal:
         return "removal"
+    if step.rest:
+        return "rest"
     return "purchase" if step.purchase else "branch"
 
 
@@ -1395,7 +1468,7 @@ def fit(
         # Each pair's two advantages are opposite, so the group mean is zero by design.
         # Potion pairs (credited against the critic) are scaled on their own, unshifted:
         # a shift would change their unbiased estimate.
-        for key in ("branch", "potion", "removal", "purchase"):
+        for key in ("branch", "potion", "removal", "purchase", "rest"):
             members = [s for s in paired if pair_scale(s) == key]
             gaps = np.array([s.advantage for s in members] or [0.0])
             scale[key] = (0.0, float(np.sqrt((gaps**2).mean())) + 1e-8)
@@ -1411,7 +1484,9 @@ def fit(
             uncapped,
         )
         for s in paired:
-            s.weight = (grouped if s.potion or s.removal or s.purchase else multiplier) / s.replays
+            s.weight = (
+                grouped if s.potion or s.removal or s.purchase or s.rest else multiplier
+            ) / s.replays
         total = math.fsum(s.weight for s in paired)
         branch_stats = {
             "steps": len(paired),
@@ -1439,6 +1514,17 @@ def fit(
                     ),
                 }
                 if any(s.purchase for s in paired)
+                else {}
+            ),
+            **(
+                {
+                    "rest_steps": sum(s.rest for s in paired),
+                    "rest_advantage_rms": scale["rest"][1],
+                    "rest_share_of_big_picture_loss": round(
+                        math.fsum(s.weight for s in paired if s.rest) / (total + ordinary), 4
+                    ),
+                }
+                if any(s.rest for s in paired)
                 else {}
             ),
         }

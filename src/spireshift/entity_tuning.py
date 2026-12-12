@@ -67,7 +67,7 @@ PAIR_KINDS: dict[str, frozenset[str]] = {
         }
     ),
     "pick_pairs": frozenset({"remove", "upgrade"}),
-    "potion_pairs": frozenset({"drink", "discard"}),
+    "potion_pairs": frozenset({"drink", "discard", "save"}),
 }
 BOSS_PRACTICE = ("loss_rate", "uniform")
 BOSS_ACTS = frozenset({"1", "2", "3"})
@@ -96,7 +96,39 @@ V17_FIELDS = (*V17_NUMBERS, *V17_INTEGERS)
 # runs whose plan declares them (entity_sources.SHOP_PAIRS, ``ancient_pairs``).
 SHOP_KINDS = frozenset({"buy", "buy_or_not"})
 V18_FIELDS = ("shop_pairs", "ancient_pairs")
-ALL_FIELDS = (*FIELDS, *V17_FIELDS, *V18_FIELDS)
+# main-v19 (docs/entity-learning-v19.md), live in runs whose plan declares them: boss
+# practice tries per start by act and a fixed focus per boss; the practice-group mix and
+# the human-game share (entity_ppo.Settings); the pair menus scored at the next elite or
+# boss; rest-or-not campfire pairs; the removal exploration of training runs.
+V19_SETTINGS: dict[str, tuple[float, float]] = {
+    "practice_group_mix": (0.0, 1.0),
+    "human_share": (0.0, 2.0),
+}
+V19_PLAN = ("boss_attempts", "boss_focus", "scored_pairs", "rest_pairs", "explore_removal")
+V19_FIELDS = (*V19_SETTINGS, *V19_PLAN)
+ATTEMPT_BOUNDS = (1, 8)
+FOCUS_BOUNDS = (0.0, 10.0)
+EXPLORE_BOUNDS = (0.0, 0.3)
+SCORED_MENUS = frozenset(
+    {
+        "card_reward_selection",
+        "card_selection",
+        "pick_remove",
+        "pick_upgrade",
+        "removal",
+        "shop_buy",
+        "shop_buy_or_not",
+        "shop_inventory",
+        "relic_choice",
+        "rest_site",
+        "rest_or_smith",
+        "event_option",
+        "ancient_event",
+        "reward_claim",
+        "map_navigation",
+    }
+)
+ALL_FIELDS = (*FIELDS, *V17_FIELDS, *V18_FIELDS, *V19_FIELDS)
 
 
 def defaults(
@@ -134,6 +166,14 @@ def defaults(
         out["shop_pairs"] = dict(plan["shop_pairs"] or {})
     if "ancient_pairs" in plan:
         out["ancient_pairs"] = int(plan["ancient_pairs"] or 0)
+    if "boss_attempts" in plan:
+        for name in V19_SETTINGS:
+            out[name] = getattr(settings, name)
+        out["boss_attempts"] = dict(plan["boss_attempts"] or {})
+        out["boss_focus"] = dict(plan.get("boss_focus") or {})
+        out["scored_pairs"] = sorted(plan.get("scored_pairs") or [])
+        out["rest_pairs"] = int(plan.get("rest_pairs") or 0)
+        out["explore_removal"] = float(plan.get("explore_removal") or 0.0)
     problems = check(out, out)[1]
     if problems:
         raise ValueError(f"The declared live settings are out of bounds: {problems}")
@@ -188,7 +228,34 @@ def check_field(name: str, value: Any) -> str | None:
         return None if within(value, NUMBERS[name]) else f"must be a number in {NUMBERS[name]}"
     if name in PAIR_KINDS:
         return check_counts(name, value)
-    if name in ("removal_pairs", "ancient_pairs"):
+    if name in V19_SETTINGS:
+        ok = within(value, V19_SETTINGS[name])
+        return None if ok else f"must be a number in {V19_SETTINGS[name]}"
+    if name == "explore_removal":
+        return None if within(value, EXPLORE_BOUNDS) else f"must be a number in {EXPLORE_BOUNDS}"
+    if name == "boss_attempts":
+        if not isinstance(value, dict) or set(value) - BOSS_ACTS:
+            return f"must map acts {sorted(BOSS_ACTS)} to tries"
+        ok = all(isinstance(v, int) and within(v, ATTEMPT_BOUNDS) for v in value.values())
+        return None if ok else f"tries must be whole numbers in {ATTEMPT_BOUNDS}"
+    if name == "boss_focus":
+        if not isinstance(value, dict):
+            return "not an object"
+        bad = [
+            k
+            for k, v in value.items()
+            if not isinstance(k, str)
+            or k[:4] not in ("act1", "act2", "act3")
+            or k[4:5] != ":"
+            or not within(v, FOCUS_BOUNDS)
+        ]
+        return f"keys must be act<N>:<BOSS> with numbers in {FOCUS_BOUNDS}: {bad}" if bad else None
+    if name == "scored_pairs":
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return "must be a list of menu names"
+        unknown = set(value) - SCORED_MENUS
+        return f"unknown menus {sorted(unknown)}" if unknown else None
+    if name in ("removal_pairs", "ancient_pairs", "rest_pairs"):
         ok = isinstance(value, int) and within(value, COUNT_BOUNDS)
         return None if ok else f"must be a whole number in {COUNT_BOUNDS}"
     if name == "shop_pairs":
@@ -289,7 +356,8 @@ def apply(
 ) -> tuple[Settings, dict[str, Any]]:
     """The run's settings and plan with the live values in place."""
     tuned = dataclasses.replace(
-        settings, **{name: values[name] for name in (*NUMBERS, *V17_FIELDS) if name in values}
+        settings,
+        **{name: values[name] for name in (*NUMBERS, *V17_FIELDS, *V19_SETTINGS) if name in values},
     )
     out = dict(plan)
     for name in PAIR_KINDS:
@@ -300,6 +368,9 @@ def apply(
         out["shop_pairs"] = dict(values["shop_pairs"])
     if "ancient_pairs" in values:
         out["ancient_pairs"] = values["ancient_pairs"]
+    for name in V19_PLAN:
+        if name in values:
+            out[name] = copy.deepcopy(values[name])
     starts = dict(plan.get("own_fight_starts") or {})
     starts["boss"] = dict(values["boss_starts"])
     out["own_fight_starts"] = starts

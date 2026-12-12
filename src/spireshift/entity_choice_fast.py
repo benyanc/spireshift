@@ -142,6 +142,8 @@ CHOOSER_FIELDS = frozenset(
         "potions",
         "removals",
         "purchases",
+        "explore_removal",
+        "rests",
         "identify",
         "menu_digest",
     }
@@ -151,7 +153,19 @@ KNOWN_FIELDS: dict[type, frozenset[str]] = {
     PairChooser: CHOOSER_FIELDS | {"pair", "side", "weight", "group"},
     PickPairChooser: CHOOSER_FIELDS | {"pair", "side", "weight", "group"},
     HoldPairChooser: CHOOSER_FIELDS
-    | {"pair", "side", "weight", "group", "held", "kept", "withheld", "fought", "inside", "here"},
+    | {
+        "pair",
+        "side",
+        "weight",
+        "group",
+        "held",
+        "kept",
+        "withheld",
+        "fought",
+        "inside",
+        "here",
+        "until",
+    },
     ReplayChooser: CHOOSER_FIELDS | {"recorded", "position"},
 }
 
