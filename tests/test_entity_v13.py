@@ -139,7 +139,11 @@ def test_branch_credit_scores_removal_pairs_against_the_critic() -> None:
     assert a.advantage == pytest.approx(0.05 * (-0.1 - 0.3))
     assert b.advantage == pytest.approx(0.95 * (-0.1 - 0.3))
     assert a.removal and b.removal and not a.potion and not a.in_fight
-    assert report["by_menu"] == {"removal": {"compared": 1, "mean_result_gap": 0.0}}
+    assert report["by_menu"]["removal"]["compared"] == 1
+    assert report["by_menu"]["removal"]["mean_result_gap"] == 0.0
+    # main-v21: the tie is reported as a tie (both sides died), with its signed gap.
+    assert report["by_menu"]["removal"]["ties"] == {"both_died": 1}
+    assert report["by_menu"]["removal"]["group_answer"]["ties"] == 1
     scale = {"removal": (0.0, 2.0), "branch": (0.0, 1.0), "potion": (0.0, 1.0)}
     assert normalized(a, scale) == pytest.approx(a.advantage / 2.0)
 

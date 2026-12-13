@@ -210,7 +210,9 @@ def test_buy_or_not_pairs_are_credited_against_the_critic_and_scaled_apart() -> 
     assert b.advantage == pytest.approx(0.8 * (-0.1 - 0.3))
     assert a.purchase and b.purchase and not a.removal and not a.potion
     assert pair_scale(a) == "purchase"
-    assert report["by_menu"] == {"shop_buy_or_not": {"compared": 1, "mean_result_gap": 0.0}}
+    row = report["by_menu"]["shop_buy_or_not"]
+    assert (row["compared"], row["mean_result_gap"]) == (1, 0.0)
+    assert row["group_answer"]["ties"] == 1  # main-v21
     scale = {"purchase": (0.0, 2.0), "branch": (0.0, 1.0)}
     assert normalized(a, scale) == pytest.approx(a.advantage / 2.0)
 
@@ -222,7 +224,7 @@ def test_the_new_pair_counts_are_live_and_checked() -> None:
     plan = PLANS["main-v18"]
     values = entity_tuning.defaults(plan, V18, 8e-5, 2.9e-5)
     # main-v19's fields exist only in plans that declare them.
-    later = {*entity_tuning.V19_FIELDS, *entity_tuning.V20_FIELDS}
+    later = {*entity_tuning.V19_FIELDS, *entity_tuning.V20_FIELDS, *entity_tuning.V21_FIELDS}
     assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - later
     assert values["shop_pairs"] == {"buy": 6, "buy_or_not": 6} and values["ancient_pairs"] == 4
     assert values["branch_weight_cap"] == 25.0

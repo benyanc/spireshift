@@ -123,7 +123,10 @@ def test_branch_reports_name_the_menu_and_answers_of_each_pair() -> None:
     rows = report["compared_pairs"]
     assert [r["menu"] for r in rows] == ["rest_site", "rest_site", "shop_inventory"]
     for row in rows:
-        assert set(row) == {"menu", "better", "worse", "gap"} and row["gap"] >= 0
+        if "tie" in row:  # main-v21: a tied pair names no better answer
+            assert set(row) == {"menu", "tie", "answers", "gap"} and row["gap"] == 0.0
+            continue
+        assert set(row) == {"menu", "better", "worse", "gap"} and row["gap"] > 0
         assert row["better"] != row["worse"] or row["better"] is None
 
 

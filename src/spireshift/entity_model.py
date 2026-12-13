@@ -30,6 +30,12 @@ from spireshift.entity_encoder import ENCODER_ID, ENCODERS, SLOT_ROWS, TABLE_ROW
 
 MODEL_SCHEMA = "entity-transformer-policy-v1"
 VALUE_HEADS = ("value", "fight_win", "fight_hp", "run_floor", "run_win")
+# main-v21: side predictions a network may add after VALUE_HEADS (``extra_heads``); the
+# critic of main-v21 learns the share of the enemies' HP left when each fight ends.
+EXTRA_HEADS = ("fight_enemy_left",)
+# Width of every recorded side-prediction target (VALUE_HEADS after the value, then
+# EXTRA_HEADS); a network with fewer outputs learns only its own leading columns.
+SIDE_TARGETS = len(VALUE_HEADS) - 1 + len(EXTRA_HEADS)
 
 
 @dataclass(frozen=True)
@@ -42,13 +48,29 @@ class ModelConfig:
     # Which encoder reads the public input (same table and slots; see entity_encoder_v2).
     # Kept out of the field list of the identity so v1 models keep their recorded ids.
     encoder: str = ENCODER_ID
+    # main-v21: side predictions after VALUE_HEADS (EXTRA_HEADS, in order). Kept out of
+    # the identity when 0, so every earlier model keeps its recorded id.
+    extra_heads: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         fields = asdict(self)
         encoder = fields.pop("encoder")
+        extra = fields.pop("extra_heads")
         if encoder not in ENCODERS:
             raise ValueError(f"Unknown entity encoder: {encoder}")
-        return {**fields, "encoder_id": encoder, "table_rows": TABLE_ROWS}
+        if not 0 <= extra <= len(EXTRA_HEADS):
+            raise ValueError(f"At most {len(EXTRA_HEADS)} extra heads")
+        return {
+            **fields,
+            "encoder_id": encoder,
+            "table_rows": TABLE_ROWS,
+            **({"extra_heads": extra} if extra else {}),
+        }
+
+    @property
+    def outputs(self) -> int:
+        """Value-head outputs: the value, the side predictions and any extra heads."""
+        return len(VALUE_HEADS) + self.extra_heads
 
 
 @dataclass
@@ -203,7 +225,7 @@ class EntityPolicy(nn.Module):
         self.encoder = nn.TransformerEncoder(layer, config.layers, enable_nested_tensor=False)
         self.final_norm = nn.LayerNorm(d)
         self.policy = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
-        self.values = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, len(VALUE_HEADS)))
+        self.values = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, config.outputs))
 
     def forward(self, batch: Batch) -> tuple[Tensor, Tensor]:
         """Masked action logits [B, A] and value-head outputs [B, heads]."""

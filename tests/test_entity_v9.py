@@ -281,7 +281,7 @@ def test_branch_credit_compares_the_two_sides_and_nothing_else() -> None:
     for x, y in zip(steps[::2], steps[1::2], strict=True):
         assert x.branch and y.branch and x.big_picture
         assert x.advantage == -y.advantage
-        assert x.value_mask == y.value_mask == 0.0 and x.auxiliary_mask == [0.0] * 4
+        assert x.value_mask == y.value_mask == 0.0 and x.auxiliary_mask == [0.0] * 5
     # Each side's result: its declared rewards plus the judge's value after the boss.
     side = episodes[0]
     from spireshift.entity_ppo import episode_rewards

@@ -556,6 +556,11 @@ def select_sources(
         "shortfall": shortfall,
         **({"scored_pairs": sorted(plan["scored_pairs"])} if plan.get("scored_pairs") else {}),
         **({"act_end_pairs": sorted(plan["act_end_pairs"])} if plan.get("act_end_pairs") else {}),
+        **(
+            {"two_point_pairs": sorted(plan["two_point_pairs"])}
+            if plan.get("two_point_pairs")
+            else {}
+        ),
         **report,
     }
 
