@@ -439,6 +439,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                         fight["enemy_hp_left"] = enemy_hp(public)
                         # main-v20 (reports only): potions held at the fight's latest turn.
                         fight["potions_end"] = potion_count(public)
+                        # main-v21: the fight's latest combat round (a lost fight's turns
+                        # survived break ties between equal enemy HP left; entity_ppo).
+                        combat = public["context"]["interaction"]["content"].get("context")
+                        fight["rounds"] = int((combat or {}).get("round") or 0)
                     if not now and inside:
                         player_now = public["context"]["persistent"]["player"]
                         fight.update(
@@ -464,7 +468,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                             inside = now
                             break
                 if (
-                    scored_at == "elite_boss"
+                    scored_at in ("elite_boss", "two_point")  # main-v21: "two_point" too
                     and checkpoint is None
                     and not now
                     and inside

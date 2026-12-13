@@ -137,7 +137,16 @@ V20_SETTINGS: dict[str, tuple[float, float]] = {"practice_close": (0.0, 3.0)}
 V20_PLAN = ("boss_temperature", "skip_pairs", "act_end_pairs")
 V20_FIELDS = (*V20_SETTINGS, *V20_PLAN)
 TEMPERATURE_BOUNDS = (1.0, 3.0)
-ALL_FIELDS = (*FIELDS, *V17_FIELDS, *V18_FIELDS, *V19_FIELDS, *V20_FIELDS)
+# main-v21 (docs/entity-learning-v21.md), live in runs whose plan declares two-point pairs:
+# the death credit's weight (at most 1, so a death stays below a win), the share of a
+# two-point pair's result taken at its next elite or boss fight, and those pairs' menus.
+V21_SETTINGS: dict[str, tuple[float, float]] = {
+    "death_credit": (0.0, 1.0),
+    "two_point_split": (0.0, 1.0),
+}
+V21_PLAN = ("two_point_pairs",)
+V21_FIELDS = (*V21_SETTINGS, *V21_PLAN)
+ALL_FIELDS = (*FIELDS, *V17_FIELDS, *V18_FIELDS, *V19_FIELDS, *V20_FIELDS, *V21_FIELDS)
 
 
 def defaults(
@@ -189,6 +198,10 @@ def defaults(
         out["boss_temperature"] = float(plan["boss_temperature"])
         out["skip_pairs"] = int(plan.get("skip_pairs") or 0)
         out["act_end_pairs"] = sorted(plan.get("act_end_pairs") or [])
+    if "two_point_pairs" in plan:
+        for name in V21_SETTINGS:
+            out[name] = getattr(settings, name)
+        out["two_point_pairs"] = sorted(plan.get("two_point_pairs") or [])
     problems = check(out, out)[1]
     if problems:
         raise ValueError(f"The declared live settings are out of bounds: {problems}")
@@ -249,6 +262,9 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V20_SETTINGS:
         ok = within(value, V20_SETTINGS[name])
         return None if ok else f"must be a number in {V20_SETTINGS[name]}"
+    if name in V21_SETTINGS:
+        ok = within(value, V21_SETTINGS[name])
+        return None if ok else f"must be a number in {V21_SETTINGS[name]}"
     if name == "boss_temperature":
         ok = within(value, TEMPERATURE_BOUNDS)
         return None if ok else f"must be a number in {TEMPERATURE_BOUNDS}"
@@ -271,7 +287,7 @@ def check_field(name: str, value: Any) -> str | None:
             or not within(v, FOCUS_BOUNDS)
         ]
         return f"keys must be act<N>:<BOSS> with numbers in {FOCUS_BOUNDS}: {bad}" if bad else None
-    if name in ("scored_pairs", "act_end_pairs"):
+    if name in ("scored_pairs", "act_end_pairs", "two_point_pairs"):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return "must be a list of menu names"
         unknown = set(value) - SCORED_MENUS
@@ -380,7 +396,7 @@ def apply(
         settings,
         **{
             name: values[name]
-            for name in (*NUMBERS, *V17_FIELDS, *V19_SETTINGS, *V20_SETTINGS)
+            for name in (*NUMBERS, *V17_FIELDS, *V19_SETTINGS, *V20_SETTINGS, *V21_SETTINGS)
             if name in values
         },
     )
@@ -393,7 +409,7 @@ def apply(
         out["shop_pairs"] = dict(values["shop_pairs"])
     if "ancient_pairs" in values:
         out["ancient_pairs"] = values["ancient_pairs"]
-    for name in (*V19_PLAN, *V20_PLAN):
+    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN):
         if name in values:
             out[name] = copy.deepcopy(values[name])
     starts = dict(plan.get("own_fight_starts") or {})

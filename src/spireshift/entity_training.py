@@ -39,7 +39,7 @@ import statistics
 import time
 from collections import Counter
 from concurrent.futures import Future, ProcessPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -53,13 +53,21 @@ from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_game_build import identity as game_build_identity
 from spireshift.entity_host import handoff_verdict, played
 from spireshift.entity_host import identity as host_identity
-from spireshift.entity_model import EntityPolicy, ModelConfig, model_identity, new_model
+from spireshift.entity_model import (
+    EXTRA_HEADS,
+    VALUE_HEADS,
+    EntityPolicy,
+    ModelConfig,
+    model_identity,
+    new_model,
+)
 from spireshift.entity_ppo import (
     Prepared,
     Settings,
     credit_check,
     credit_summary,
     critic_accuracy,
+    enemy_left_share,
     fit,
     fit_critic,
     fit_quality,
@@ -907,6 +915,76 @@ PLANS["control-v20"] = {
     "skip_pairs": 2,
     "boss_temperature": PLANS["main-v20"]["boss_temperature"],
 }
+# main-v21 (docs/entity-learning-v21.md), after main-v20's round 30 test. About 22% of all
+# pairs tied, mostly because every death scored the same however close it came; deck
+# choices were judged at the act's end, where a death wiped out their differences; and
+# lost Act 2 boss fights had often removed most of the boss's HP. Changes:
+# 1. Every death in a fight (runs, practice fights, both sides of every pair) is credited
+#    with the fight's declared reward times how close it came: the share of the enemies'
+#    HP removed, then turns survived to break ties (``death_credit``, entity_ppo). It
+#    replaces main-v20's practice-only closeness credit (``practice_close`` 0).
+# 2. Wins keep scoring by the player's HP left; enemy HP only, no other fixed points.
+# 3. The critic also predicts the share of the enemies' HP left when each fight ends
+#    (one extra side output, ``critic_extra_heads``).
+# 4. Deck-choice pairs (card picks, skip or take, rest or Smith, campfire pairs) are
+#    played to the end of the game and scored half at the menu after their next elite or
+#    boss fight and half at the game's end (``two_point_pairs``, ``two_point_split``,
+#    both live). Skip-or-take pairs: 12 -> 48 a round.
+# 5. Reports count tied pairs apart (both died, or the same state) and give each grouped
+#    answer's signed result gap; tests report each boss's win rate and the boss HP left in
+#    lost boss fights, also paired game by game with the earlier test.
+# 6. More Act 2 boss practice: 18 starts a round (was 12), Crusher and Rocket weighted x3.
+# Randomness is unchanged. Continues from main-v20's latest saved state and both its
+# rates; new training worlds; the same 256 fixed tests.
+LIVE_TUNING_V21 = {
+    "learning_rate": {"start": "continue", "rounds": 40, "floor": 5e-5, "hold": False},
+    "critic_learning_rate": LIVE_TUNING_V17["critic_learning_rate"],
+}
+PPO_V21 = {
+    **PPO_V20,
+    "practice_close": 0.0,
+    "death_credit": 1.0,
+    "two_point_split": 0.5,
+}
+TWO_POINT_PAIRS_V21 = ["card_reward_selection", "rest_or_smith", "rest_site", "skip_or_take"]
+SCORED_PAIRS_V21 = [m for m in SCORED_PAIRS_V20 if m not in TWO_POINT_PAIRS_V21]
+PLANS["main-v21"] = {
+    **PLANS["main-v20"],
+    "area": "artifacts/entity-learning/main-v21",
+    "train_prefix": "SP1RESH1FTA8F6",
+    "continue_from": {"area": "artifacts/entity-learning/main-v20", "round": "latest"},
+    "ppo": PPO_V21,
+    "live_tuning": LIVE_TUNING_V21,
+    "scored_pairs": SCORED_PAIRS_V21,
+    "act_end_pairs": [],
+    "two_point_pairs": TWO_POINT_PAIRS_V21,
+    "skip_pairs": 48,
+    "own_fight_starts": {
+        **PLANS["main-v20"]["own_fight_starts"],
+        "boss": {"1": 3, "2": 18, "3": 3},
+    },
+    "boss_focus": {"act2:CRUSHER+ROCKET": 3.0},
+    "critic_extra_heads": 1,
+    "boss_report": True,
+}
+# Short live check of main-v21: main-v20's latest state, two tiny rounds of 8 runs with
+# death credit everywhere, the critic's enemy-HP output, two-point deck pairs played to
+# the game's end and the new pair and test reports. Nothing is promoted.
+PLANS["control-v21"] = {
+    **PLANS["control-v20"],
+    "area": "artifacts/entity-learning/control-v21",
+    "train_prefix": "SP1RESH1FTA8F5",
+    "continue_from": {"area": "artifacts/entity-learning/main-v20", "round": "latest"},
+    "ppo": {**PPO_V21, "critic_rounds": 2},
+    "live_tuning": LIVE_TUNING_V21,
+    "scored_pairs": SCORED_PAIRS_V21,
+    "act_end_pairs": [],
+    "two_point_pairs": TWO_POINT_PAIRS_V21,
+    "skip_pairs": 2,
+    "boss_focus": PLANS["main-v21"]["boss_focus"],
+    "critic_extra_heads": 1,
+    "boss_report": True,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1141,7 +1219,105 @@ def run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
         "decisions": sum(r.get("decisions", 0) for r in results),
         "deck": deck_summary(finished),
         "endings": ending_summary(finished),
+        "bosses": boss_summary(finished),
     }
+
+
+def boss_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """main-v21 (reports only): every boss fight the games finished, per act and per boss:
+    how many, how many won, and in the lost ones the mean share of the boss's HP (all its
+    enemies, as the fight began) still standing at its latest turn."""
+    rows: dict[str, dict[str, Any]] = {}
+    for r in runs:
+        for f in r.get("fights") or []:
+            if f.get("type") != "boss" or f.get("won") is None:
+                continue
+            name = "+".join(f.get("enemies") or [])
+            for key in (f"act{f.get('act')}", f"act{f.get('act')} {name}"):
+                row = rows.setdefault(key, {"fights": 0, "won": 0, "left": []})
+                row["fights"] += 1
+                row["won"] += bool(f["won"])
+                left = None if f["won"] else enemy_left_share(f)
+                if left is not None:
+                    row["left"].append(left)
+    return {
+        k: {
+            "fights": v["fights"],
+            "won": v["won"],
+            "win_rate": round(v["won"] / v["fights"], 3),
+            "boss_hp_left_in_losses": round(statistics.fmean(v["left"]), 3) if v["left"] else None,
+        }
+        for k, v in sorted(rows.items(), key=lambda kv: (kv[0].split(" ")[0], -kv[1]["fights"]))
+    }
+
+
+def game_bosses(result: dict[str, Any]) -> list[list[Any]]:
+    """main-v21: a test game's boss fights, as [act, won, share of boss HP left]."""
+    out: list[list[Any]] = []
+    for f in result.get("fights") or []:
+        if f.get("type") == "boss" and f.get("won") is not None:
+            left = 0.0 if f["won"] else enemy_left_share(f)
+            out.append([f.get("act"), bool(f["won"]), None if left is None else round(left, 4)])
+    return out
+
+
+def boss_outcomes(game: dict[str, Any]) -> dict[int, tuple[bool, float | None]]:
+    """A test game's result at each act's boss it reached: (won, boss HP left share).
+    Tests before main-v21 kept no boss list: a boss counts as won when its act was
+    completed and lost when the game ended in that act's boss fight (HP left unknown)."""
+    if "bosses" in game:
+        return {int(a): (bool(w), left) for a, w, left in game["bosses"]}
+    out: dict[int, tuple[bool, float | None]] = {}
+    acts = int(game.get("completed_acts") or 0)
+    for act in range(1, acts + 1):
+        out[act] = (True, 0.0)
+    ending = game.get("ending") or {}
+    if ending.get("in_fight") and ending.get("type") == "boss" and ending.get("act"):
+        out[int(ending["act"])] = (False, None)
+    return out
+
+
+def paired_bosses(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any] | None:
+    """main-v21: per act, the test games that reached that act's boss in both tests: boss
+    wins before and now, and, where both kept the boss's HP, the mean change in the
+    share of its HP removed (1 for a win) with its 95% range. The HP change needs both
+    tests' boss lists (main-v21 on): earlier tests know no lost fight's boss HP."""
+    earlier = {g["seed"]: boss_outcomes(g) for g in before.get("games_detail", [])}
+    listed = {g["seed"] for g in before.get("games_detail", []) if "bosses" in g}
+    out: dict[str, Any] = {}
+    for act in (1, 2, 3):
+        both = []
+        removed = []
+        for g in after.get("games_detail", []):
+            now = boss_outcomes(g).get(act)
+            then = earlier.get(g["seed"], {}).get(act)
+            if now is None or then is None:
+                continue
+            both.append((then, now))
+            if g["seed"] in listed and "bosses" in g and None not in (now[1], then[1]):
+                removed.append((1.0 - float(now[1])) - (1.0 - float(then[1])))  # type: ignore[arg-type]
+        if not both:
+            continue
+        half = (
+            1.96 * statistics.stdev(removed) / math.sqrt(len(removed)) if len(removed) > 1 else None
+        )
+        out[f"act{act}"] = {
+            "games": len(both),
+            "wins_before": sum(t[0] for t, _ in both),
+            "wins_now": sum(n[0] for _, n in both),
+            "won_only_before": sum(t[0] and not n[0] for t, n in both),
+            "won_only_now": sum(n[0] and not t[0] for t, n in both),
+            **(
+                {
+                    "hp_removed_games": len(removed),
+                    "mean_hp_removed_change": round(statistics.fmean(removed), 3),
+                    "range_95": None if half is None else round(half, 3),
+                }
+                if removed
+                else {}
+            ),
+        }
+    return out or None
 
 
 def ending_fight(result: dict[str, Any]) -> dict[str, Any] | None:
@@ -1471,7 +1647,40 @@ def short_test(development: dict[str, Any]) -> str:
     )
     endings = development.get("endings") or {}
     where = ", ".join(f"{k} {v}" for k, v in (endings.get("by_act_and_type") or {}).items())
-    return f"{first}\ndeaths: {where or 'none'}"
+    return f"{first}\ndeaths: {where or 'none'}{boss_lines(development)}"
+
+
+def boss_lines(development: dict[str, Any]) -> str:
+    """main-v21: each boss's wins and the boss HP left in losses, and the paired boss
+    comparison, as extra lines of the test report (empty for earlier tests)."""
+    bosses = development.get("bosses") or {}
+    if not bosses:
+        return ""
+    parts = []
+    for name, row in bosses.items():
+        if " " not in name:
+            continue
+        left = row["boss_hp_left_in_losses"]
+        parts.append(
+            f"{name} {row['won']}/{row['fights']}"
+            + ("" if left is None else f" (lost with {left:.0%} boss HP left)")
+        )
+    text = "\nbosses: " + ("; ".join(parts) or "none")
+    paired = development.get("paired_bosses")
+    if paired:
+        rows = []
+        for act, row in paired.items():
+            change = row.get("mean_hp_removed_change")
+            rows.append(
+                f"{act} {row['games']} games: wins {row['wins_before']} -> {row['wins_now']}"
+                + (
+                    ""
+                    if change is None
+                    else f", boss HP removed {change:+.1%} ± {row['range_95'] or 0:.1%}"
+                )
+            )
+        text += "\npaired bosses: " + "; ".join(rows)
+    return text
 
 
 def mean_of(values: list[float]) -> float | None:
@@ -1601,6 +1810,9 @@ def branch_summary(results: list[dict[str, Any]], kinds: list[str]) -> dict[str,
             )
         ),
         "seconds_by_menu": {k: round(v, 1) for k, v in sorted(seconds.items())},
+        # main-v21: two-point pairs (deck choices) played to the game's end, how they
+        # ended and how many reached the menu after their next elite or boss fight.
+        **two_point_summary(group),
         # main-v14 held drink pairs: side-1 games that kept a potion, and how many of
         # them were later offered it (so the hold removed answers) at least once.
         **(
@@ -1614,6 +1826,20 @@ def branch_summary(results: list[dict[str, Any]], kinds: list[str]) -> dict[str,
             if held
             else {}
         ),
+    }
+
+
+def two_point_summary(group: list[dict[str, Any]]) -> dict[str, Any]:
+    """main-v21 (reports only): the two-point branch games of a round."""
+    games = [r for r in group if (r.get("branch") or {}).get("score") == "two_point"]
+    if not games:
+        return {}
+    return {
+        "two_point": {
+            "games": len(games),
+            "ended": dict(Counter(r["status"] for r in games)),
+            "scored_at_next_elite_or_boss": sum(bool(r.get("checkpoint")) for r in games),
+        }
     }
 
 
@@ -1651,6 +1877,45 @@ def convert_value_head(
             if "exp_avg" in state:
                 state["exp_avg"][0].mul_(factor)
                 state["exp_avg_sq"][0].mul_(factor * factor)
+
+
+def widen_value_head(
+    network: EntityPolicy, state: dict[str, Any], optimizer: dict[str, Any] | None
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """main-v21: an earlier network's weights (and its optimizer state) for ``network``
+    when ``network`` has more value-head outputs (extra side predictions): the earlier
+    outputs are kept exactly, each new output starts at zero weight and bias (a 50%
+    prediction), with zero optimizer moments. Anything else is returned unchanged."""
+    names = [n for n, _ in network.named_parameters()]
+    last = len(network.values) - 1
+    keys = (f"values.{last}.weight", f"values.{last}.bias")
+    wanted = network.config.outputs
+    have = int(state[keys[1]].shape[0])
+    if have == wanted:
+        return state, optimizer
+    if have > wanted:
+        raise ValueError("The saved network predicts more than this one")
+    state = dict(state)
+    for key in keys:
+        old = state[key]
+        pad = torch.zeros((wanted - have, *old.shape[1:]), dtype=old.dtype, device=old.device)
+        state[key] = torch.cat([old, pad])
+    if optimizer is None:
+        return state, None
+    optimizer = copy.deepcopy(optimizer)
+    order = [p for g in optimizer["param_groups"] for p in g["params"]]
+    if len(order) != len(names):
+        raise ValueError("The saved optimizer does not match the network's parameters")
+    for key in keys:
+        moments = optimizer["state"].get(order[names.index(key)]) or {}
+        for name in ("exp_avg", "exp_avg_sq"):
+            if name in moments:
+                old = moments[name]
+                pad = torch.zeros(
+                    (wanted - have, *old.shape[1:]), dtype=old.dtype, device=old.device
+                )
+                moments[name] = torch.cat([old, pad])
+    return state, optimizer
 
 
 def value_conversion(earlier: dict[str, Any], settings: Settings) -> dict[str, Any] | None:
@@ -2252,6 +2517,12 @@ class Trainer:
                     entry["tuning"] = tuned
                 if report_accuracy is not None:
                     entry["critic_accuracy"] = report_accuracy
+                if critic is not None and critic.config.extra_heads:
+                    # main-v21: the critic's side predictions, extra heads included.
+                    entry["critic_side_outputs"] = [
+                        *VALUE_HEADS[1:],
+                        *EXTRA_HEADS[: critic.config.extra_heads],
+                    ]
                 if own_phase:
                     entry["critic_phase"] = critic_work
                     entry["credit"] = credit_report
@@ -2303,6 +2574,8 @@ class Trainer:
                             if earlier is None
                             else paired_difference(earlier, development, label)
                         )
+                        if self.plan.get("boss_report") and earlier is not None:
+                            development["paired_bosses"] = paired_bosses(earlier, development)
                     progress["development"].append(development)
                     self.prune_ema(progress)
                     atomic_json(progress_path, progress)
@@ -2458,6 +2731,10 @@ class Trainer:
         # main-v20: pairs at these menus are followed to the end of the act (the end of
         # their next boss fight), and scored there with the critic's value there.
         act_end_menus = set(sources.get("act_end_pairs") or ())
+        # main-v21: pairs at these menus (deck choices) are played to the end of the game
+        # and scored at two points: at the menu after their next elite or boss fight and
+        # at the game's end (entity_ppo.Settings.two_point_split).
+        two_point_menus = set(sources.get("two_point_pairs") or ())
         for j, s in enumerate(sources["branches"]):
             menu = (
                 f"potion_{s['potion']}"
@@ -2492,6 +2769,8 @@ class Trainer:
                     # main-v19: a keep-for-the-boss pair ends after the next boss fight
                     # and bootstraps from the critic's value there (status "horizon").
                     scored, horizon_here = None, "boss"
+                elif menu in two_point_menus:
+                    scored, horizon_here = "two_point", "run"
                 elif menu in act_end_menus:
                     scored, horizon_here = None, "boss"
                 elif menu in scored_menus:
@@ -2576,6 +2855,7 @@ class Trainer:
                         for k in ("seed", "status", "maximum_floor", "completed_acts", "error")
                     },
                     **({"ending": ending_fight(x)} if self.plan.get("console") == "short" else {}),
+                    **({"bosses": game_bosses(x)} if self.plan.get("boss_report") else {}),
                 }
                 for x in results
             ],
@@ -2845,8 +3125,14 @@ class Trainer:
         """
         if not self.settings.separate_critic:
             return None, None
-        critic = EntityPolicy(model.config)
+        # main-v21: the critic may predict more than the playing network (extra heads).
+        extra = int(self.plan.get("critic_extra_heads") or 0)
+        critic = EntityPolicy(replace(model.config, extra_heads=extra))
         start = model.state_dict() if saved is None else saved.get("critic", saved["model"])
+        optimizer_state = (
+            None if saved is None else saved.get("critic_optimizer", saved["optimizer"])
+        )
+        start, optimizer_state = widen_value_head(critic, start, optimizer_state)
         critic.load_state_dict(start)
         critic.to(device)
         critic_optimizer = torch.optim.AdamW(
@@ -2854,8 +3140,8 @@ class Trainer:
             lr=progress["schedule"]["learning_rate"],
             weight_decay=self.settings.weight_decay,
         )
-        if saved is not None:
-            critic_optimizer.load_state_dict(saved.get("critic_optimizer", saved["optimizer"]))
+        if optimizer_state is not None:
+            critic_optimizer.load_state_dict(optimizer_state)
         for group in critic_optimizer.param_groups:
             group["lr"] = progress["schedule"]["learning_rate"]
         progress.setdefault("critic", {"start_id": model_identity(critic)})
@@ -2878,7 +3164,7 @@ class Trainer:
         # The earlier run's weights under this run's configuration: a run may read the
         # same weights with a newer encoder (main-v8), which the identity check covers.
         config = {**saved["config"], "encoder": self.config.encoder}
-        if config != self.config.__dict__:
+        if ModelConfig(**config) != self.config:
             raise ValueError("The earlier run's model shape differs from this run's")
         model = EntityPolicy(ModelConfig(**config))
         model.load_state_dict(saved["model"])
@@ -3076,7 +3362,7 @@ class Trainer:
         saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
         if saved["config"].get("encoder", ENCODER_ID) != self.config.encoder:
             config = {**saved["config"], "encoder": self.config.encoder}
-            if config != self.config.__dict__:
+            if ModelConfig(**config) != self.config:
                 raise ValueError("The weights' model shape differs from this plan's")
             module = EntityPolicy(ModelConfig(**config))
             module.load_state_dict(saved["weights"])
@@ -3526,9 +3812,11 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
     # at their temperature, a skip-or-take pair was compared, every fight's potions were
     # reported, human examples (when present) taught side predictions only, and the new
     # settings were live in every round.
+    death_weight = (plan.get("ppo") or {}).get("death_credit")
     if plan.get("boss_temperature"):
         groups = (last.get("credit") or {}).get("practice_groups") or {}
-        if "close" not in groups:
+        if "close" not in groups and not death_weight:
+            # main-v21: death credit (below) replaces the practice-only closeness credit.
             problems.append("practice groups were not credited by closeness")
         if not sum(a.get("tempered", 0) for a in boss.values()):
             problems.append("no boss practice try drew at its temperature")
@@ -3543,6 +3831,37 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             values = (entry.get("tuning") or {}).get("values") or {}
             if not all(name in values for name in entity_tuning.V20_FIELDS):
                 problems.append(f"round {entry.get('round')}: the v20 settings are not live")
+    # main-v21: deaths were credited by closeness in ordinary games and pairs, the critic
+    # predicted the enemy HP left, a two-point deck pair played to the game's end was
+    # compared, ties and signed gaps were reported, the rounds reported each boss, and
+    # the new settings were live in every round.
+    if death_weight:
+        credited = ((last.get("credit") or {}).get("death_credit") or {}).get("credited") or {}
+        if not any(k.startswith("run:") for k in credited):
+            problems.append("no death in a game was credited by closeness")
+        if "death_credit" not in branches:
+            problems.append("no death credit report for pairs")
+        if "fight_enemy_left" not in (last.get("critic_side_outputs") or []):
+            problems.append("the critic does not predict the enemy HP left")
+        two = ((branches.get("games") or {}).get("two_point")) or {}
+        if plan.get("two_point_pairs") and not two.get("games"):
+            problems.append("no two-point deck pair played")
+        if plan.get("two_point_pairs") and not any(
+            (by_menu.get(k) or {}).get("compared") for k in plan["two_point_pairs"]
+        ):
+            problems.append("no two-point deck pair compared")
+        if "ties" not in branches:
+            problems.append("no tie report")
+        if (plan.get("skip_pairs") or plan.get("rest_pairs")) and not any(
+            "group_answer" in v for v in by_menu.values()
+        ):
+            problems.append("no signed gaps for grouped pairs")
+        if plan.get("boss_report") and "bosses" not in (last.get("runs") or {}):
+            problems.append("no boss report")
+        for entry in rounds:
+            values = (entry.get("tuning") or {}).get("values") or {}
+            if not all(name in values for name in entity_tuning.V21_FIELDS):
+                problems.append(f"round {entry.get('round')}: the v21 settings are not live")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

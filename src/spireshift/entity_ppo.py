@@ -45,6 +45,7 @@ import random
 import statistics
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -57,7 +58,7 @@ from spireshift.entity_encoder import Encoded, Packed, encode, pack_encoded
 from spireshift.entity_model import (
     LENGTH_STEP,
     PASS_BUDGET,
-    VALUE_HEADS,
+    SIDE_TARGETS,
     Batch,
     EntityPolicy,
     chunks,
@@ -169,10 +170,22 @@ class Settings:
     # False: they teach only its side predictions (how far the run gets, whether it is
     # won); the value is learned from this run's own games alone.
     human_value: bool = True
+    # main-v21 (docs/entity-learning-v21.md). A death inside a fight is credited with this
+    # many times the fight's declared reward (``fight_reward``) times how close the fight
+    # came (``closeness``: the share of the enemies' HP removed, then turns survived to
+    # break ties), on every game: runs, practice fights and both sides of every pair. The
+    # weight is at most 1, so every death stays below a win. 0: a death scores nothing.
+    death_credit: float = 0.0
+    # main-v21: pairs scored at two points (branch "score" "two_point": deck choices) get
+    # this share of their result at the menu after their next elite or boss fight and the
+    # rest at the end of their game.
+    two_point_split: float = 0.5
 
 
 def reward_id(settings: Settings) -> str:
-    return REWARD_ID if settings.hp_reward == "potential" else "entity-progress-reward-v2"
+    base = REWARD_ID if settings.hp_reward == "potential" else "entity-progress-reward-v2"
+    # main-v21: deaths in fights credited by closeness (the weight itself is live).
+    return f"{base}+death-closeness-v1" if settings.death_credit else base
 
 
 @dataclass
@@ -183,8 +196,8 @@ class Prepared:
     advantage: float = 0.0
     target: float = 0.0
     big_picture: bool = False  # not inside a fight (map, rest site, rewards, events, shop)
-    auxiliary: list[float] = field(default_factory=lambda: [0.0] * (len(VALUE_HEADS) - 1))
-    auxiliary_mask: list[float] = field(default_factory=lambda: [0.0] * (len(VALUE_HEADS) - 1))
+    auxiliary: list[float] = field(default_factory=lambda: [0.0] * SIDE_TARGETS)
+    auxiliary_mask: list[float] = field(default_factory=lambda: [0.0] * SIDE_TARGETS)
     proximal_log_probability: float | None = None  # decoupled: under the weights at fit start
     branch: bool = False  # a paired branch decision (credited by its pair, not the judge)
     weight: float = 1.0  # loss weight relative to an ordinary step of its level
@@ -315,14 +328,81 @@ def potential(facts: dict[str, Any] | None) -> float:
     return float(HP_POTENTIAL * facts["hp"] / max(1, facts["max_hp"]))
 
 
+# main-v21: a lost fight's turns survived (up to DEATH_TURN_CAP) count as at most this
+# many enemy HP removed, less than one: with equal enemy HP left the loss that lasted
+# longer counts as closer, and one more enemy HP removed always counts for more.
+DEATH_TURN_HP = 0.5
+DEATH_TURN_CAP = 20
+CLOSENESS_MAX = 0.999  # a death never counts as a whole win
+
+
+def fatal_fight(episode: dict[str, Any]) -> dict[str, Any] | None:
+    """The fight a lost game died in (its last recorded fight, not won), or None for a
+    death outside fights or a game without a fight record."""
+    if episode.get("status") != "died":
+        return None
+    steps = episode.get("steps") or []
+    if steps and not steps[-1]["facts"].get("in_fight"):
+        return None
+    fights = episode.get("fights") or []
+    if not fights or fights[-1].get("won") is not False:
+        return None
+    fight: dict[str, Any] = fights[-1]
+    return fight
+
+
+def enemy_left_share(fight: dict[str, Any]) -> float | None:
+    """The share of the enemies' total HP (as the fight began) still standing at the
+    fight's latest turn, between 0 and 1; HP an enemy regains or a revived enemy has
+    simply counts as standing. None without a record."""
+    if fight.get("enemy_hp_start") is None or fight.get("enemy_hp_left") is None:
+        return None
+    start = max(1, int(fight["enemy_hp_start"]))
+    return min(1.0, max(0.0, int(fight["enemy_hp_left"]) / start))
+
+
+def closeness(fight: dict[str, Any]) -> float | None:
+    """How close a lost fight came to a win, in [0, CLOSENESS_MAX]: the share of the
+    enemies' HP removed, with turns survived worth less than one more HP removed."""
+    left = enemy_left_share(fight)
+    if left is None:
+        return None
+    start = max(1, int(fight["enemy_hp_start"]))
+    turns = min(max(0, int(fight.get("rounds") or 0)), DEATH_TURN_CAP) / DEATH_TURN_CAP
+    return min(CLOSENESS_MAX, (1.0 - left) + DEATH_TURN_HP * turns / start)
+
+
+def fight_reward(fight_type: Any) -> float:
+    """What a fight of this type declares for its win: FIGHT_REWARD (elite, boss), else
+    one floor's reward (a normal fight)."""
+    return FIGHT_REWARD.get(str(fight_type), FLOOR_REWARD)
+
+
+def death_reward(episode: dict[str, Any], weight: float) -> float:
+    """main-v21: a lost game's credit for how close its fatal fight came (unscaled)."""
+    if not weight:
+        return 0.0
+    fight = fatal_fight(episode)
+    close = None if fight is None else closeness(fight)
+    if fight is None or close is None:
+        return 0.0
+    return weight * fight_reward(fight.get("type")) * close
+
+
 def episode_rewards(
-    episode: dict[str, Any], next_facts: dict[str, Any] | None, hp_reward: str = "potential"
+    episode: dict[str, Any],
+    next_facts: dict[str, Any] | None,
+    hp_reward: str = "potential",
+    death_credit: float = 0.0,
 ) -> list[float]:
     """Declared per-decision rewards; ``next_facts`` describes the state after the last step.
 
     With ``hp_reward="fight_end"`` HP counts only when a fight ends (HP kept from the
     fight's start, or all of it lost on a death in the fight), so healing outside a
     fight is never paid at once; its worth must come through the learned value.
+
+    main-v21 (``death_credit`` above 0): a death inside a fight also gets
+    ``death_reward`` on its last decision.
     """
     if hp_reward not in {"potential", "fight_end"}:
         raise ValueError("Declare a known HP reward")
@@ -353,11 +433,16 @@ def episode_rewards(
             if not here.get("in_fight") or ends_fight:
                 fight_start = None
         rewards.append(reward)
+    if rewards and death_credit:
+        rewards[-1] += death_reward(episode, death_credit)
     return rewards
 
 
 def auxiliary_targets(episode: dict[str, Any], next_facts: dict[str, Any] | None) -> list[Any]:
-    """Per step: ([fight_win, fight_hp, run_floor, run_win], mask) from public outcomes."""
+    """Per step: ([fight_win, fight_hp, run_floor, run_win, fight_enemy_left], mask) from
+    public outcomes. main-v21: ``fight_enemy_left`` is the share of the enemies' HP left
+    when the step's fight ended (0 for a win; for the fight a game died in, from its
+    record; unknown otherwise)."""
     steps = [s["facts"] for s in episode["steps"]]
     status = episode["status"]
     out = []
@@ -385,13 +470,19 @@ def auxiliary_targets(episode: dict[str, Any], next_facts: dict[str, Any] | None
         t = end + 1
     full = episode["kind"] == "run" and status in {"died", "victory"}
     floor = (episode.get("maximum_floor") or 0) / MAX_FLOOR
+    fatal = fatal_fight(episode)
+    fatal_left = None if fatal is None else enemy_left_share(fatal)
     for i in range(len(steps)):
         fight = segment_result.get(i)
-        targets = [0.0, 0.0, floor if full else 0.0, 1.0 if status == "victory" else 0.0]
-        mask = [0.0, 0.0, 1.0 if full else 0.0, 1.0 if full else 0.0]
+        targets = [0.0, 0.0, floor if full else 0.0, 1.0 if status == "victory" else 0.0, 0.0]
+        mask = [0.0, 0.0, 1.0 if full else 0.0, 1.0 if full else 0.0, 0.0]
         if fight is not None:
             targets[0], targets[1] = fight
             mask[0] = mask[1] = 1.0
+            if fight[0] == 1.0:
+                mask[4] = 1.0  # won: no enemy HP left
+            elif fatal_left is not None:
+                targets[4], mask[4] = fatal_left, 1.0
         out.append((targets, mask))
     return out
 
@@ -535,7 +626,7 @@ def prepare(
         )
         return prepared
     for steps, episode, next_facts, index in per_episode:
-        rewards = episode_rewards(episode, next_facts, settings.hp_reward)
+        rewards = episode_rewards(episode, next_facts, settings.hp_reward, settings.death_credit)
         if settings.value_scale != 1.0:
             rewards = [settings.value_scale * x for x in rewards]
         auxiliary = auxiliary_targets(episode, next_facts)
@@ -616,7 +707,7 @@ def credit_v17(
     totals: dict[str, list[float]] = {}  # "act:floor" -> [choices, sum of targets] (runs)
     for steps, episode, next_facts, index in per_episode:
         run = episode.get("kind") == "run"
-        rewards = episode_rewards(episode, next_facts, settings.hp_reward)
+        rewards = episode_rewards(episode, next_facts, settings.hp_reward, settings.death_credit)
         if settings.value_scale != 1.0:
             rewards = [settings.value_scale * x for x in rewards]
         values = [s.behavior_value for s in steps]
@@ -691,6 +782,8 @@ def credit_v17(
             acts=acts,
             floor_targets={k: [int(n), round(x, 6)] for k, (n, x) in sorted(totals.items())},
         )
+    if credit_report is not None and settings.death_credit:
+        credit_report["death_credit"] = death_report([row["episode"] for row in rows], settings)
     loo = practice_baselines(rows, settings, credit_report)
     out: list[Prepared] = []
     for n, row in enumerate(rows):
@@ -733,6 +826,36 @@ def credit_v17(
             record_credits(row, settings, starts, credits)
         out.extend(steps)
     return out
+
+
+def death_report(episodes: Sequence[dict[str, Any]], settings: Settings) -> dict[str, Any]:
+    """main-v21 (reports only): deaths in fights credited by closeness, per game kind and
+    fight type, with the mean closeness and the mean credit (in value units)."""
+    rows: dict[str, list[tuple[float, float]]] = {}
+    deaths: Counter[str] = Counter()
+    for episode in episodes:
+        if episode.get("status") != "died":
+            continue
+        kind = str(episode.get("kind"))
+        deaths[kind] += 1
+        fight = fatal_fight(episode)
+        close = None if fight is None else closeness(fight)
+        if fight is None or close is None:
+            continue
+        credit = settings.value_scale * death_reward(episode, settings.death_credit)
+        rows.setdefault(f"{kind}:{fight.get('type')}", []).append((close, credit))
+    return {
+        "weight": settings.death_credit,
+        "deaths": dict(sorted(deaths.items())),
+        "credited": {
+            k: {
+                "deaths": len(v),
+                "mean_closeness": round(statistics.fmean(c for c, _ in v), 4),
+                "mean_credit": round(statistics.fmean(x for _, x in v), 5),
+            }
+            for k, v in sorted(rows.items())
+        },
+    }
 
 
 def practice_baselines(
@@ -967,18 +1090,15 @@ def branch_credit(
         if not weight or len(episode["steps"][0]["factors"]) != 1:
             unweighted += 1  # only single-menu answers drawn as a pair are credited
             continue
-        rewards = episode_rewards(episode, next_facts, settings.hp_reward)
+        rewards = episode_rewards(episode, next_facts, settings.hp_reward, settings.death_credit)
         last = bootstrap.get(index, 0.0) if episode["status"] in BOOTSTRAPPED else 0.0
         result = settings.value_scale * math.fsum(rewards) + last
         mark = episode.get("checkpoint")
-        if episode["branch"].get("score") == "elite_boss" and episode["status"] != "horizon":
+        score = episode["branch"].get("score")
+        if score in SCORED_AT_MARK and episode["status"] != "horizon":
             # Played on to the game's end: keep the whole result for the check.
             whole.setdefault(episode["branch"]["pair"], {})[episode["branch"]["side"]] = result
-        if (
-            episode["branch"].get("score") == "elite_boss"
-            and mark
-            and episode["status"] != "horizon"
-        ):
+        if score in SCORED_AT_MARK and mark and episode["status"] != "horizon":
             # Played on past its scoring menu: score it there.
             k = int(mark["decisions"])
             if not 1 <= k <= len(episode["steps"]) or marked is None or index not in marked:
@@ -986,7 +1106,12 @@ def branch_credit(
             upto = {**episode, "steps": episode["steps"][:k], "status": "horizon"}
             facts = {**public_facts(unpack(mark["public"])), "in_fight": False}
             early = episode_rewards(upto, facts, settings.hp_reward)
-            result = settings.value_scale * math.fsum(early) + marked[index]
+            at_mark = settings.value_scale * math.fsum(early) + marked[index]
+            # main-v21: a two-point pair (deck choices) keeps ``1 - two_point_split`` of
+            # its result at the game's end; a game that ended before its scoring menu
+            # (no mark) is scored at its end alone, as before.
+            split = settings.two_point_split if score == "two_point" else 1.0
+            result = split * at_mark + (1.0 - split) * result
         answer = tuple(int(action) for _, action in episode["steps"][0]["factors"])
         sides.setdefault(episode["branch"]["pair"], {})[episode["branch"]["side"]] = (
             steps[0],
@@ -1000,6 +1125,10 @@ def branch_credit(
     detail: list[dict[str, Any]] = []
     same = unpaired = mismatched = 0
     ties: dict[str, int] = {}
+    # main-v21 (reports only): every tied pair by menu and kind, and the signed result
+    # gaps of grouped pairs (the group's answer minus the other side's).
+    tie_kinds: dict[str, Counter[str]] = {}
+    signed: dict[str, list[float]] = {}
     gaps: list[float] = []
     checks: list[tuple[float, float]] = []
     for key, pair in sides.items():
@@ -1017,7 +1146,11 @@ def branch_credit(
             same += xa == xb  # neither happens when both sides drew as a pair
             mismatched += xa != xb
             continue
-        if not group and settings.drop_tied_pairs and abs(ra - rb) <= PAIR_TIE:
+        tied = abs(ra - rb) <= PAIR_TIE
+        if tied:
+            kind = tie_kind(ea, eb)
+            tie_kinds.setdefault(str(ea["branch"].get("menu")), Counter())[kind] += 1
+        if not group and settings.drop_tied_pairs and tied:
             # main-v19: an ordinary pair with equal results says nothing about its answers.
             ties[str(ea["branch"].get("menu"))] = ties.get(str(ea["branch"].get("menu")), 0) + 1
             continue
@@ -1059,20 +1192,34 @@ def branch_credit(
         row = by_menu.setdefault(str(menu), {"compared": 0, "gaps": []})
         row["compared"] += 1
         row["gaps"].append(abs(ra - rb))
-        better, worse = (ea, eb) if ra >= rb else (eb, ea)
-        detail.append(
-            {
-                "menu": menu,
-                "better": answer_label(better),
-                "worse": answer_label(worse),
-                "gap": round(abs(ra - rb), 4),
-            }
-        )
+        if group:
+            signed.setdefault(str(menu), []).append(ra - rb)
+        if tied:
+            # main-v21: a tie names neither answer the better one.
+            detail.append(
+                {
+                    "menu": menu,
+                    "tie": tie_kind(ea, eb),
+                    "answers": [answer_label(ea), answer_label(eb)],
+                    "gap": 0.0,
+                }
+            )
+        else:
+            better, worse = (ea, eb) if ra > rb else (eb, ea)
+            detail.append(
+                {
+                    "menu": menu,
+                    "better": answer_label(better),
+                    "worse": answer_label(worse),
+                    "gap": round(abs(ra - rb), 4),
+                    **({"group_side": "better" if ra > rb else "worse"} if group else {}),
+                }
+            )
         for step in (a, b):
             step.branch = step.big_picture = True
             step.target = step.behavior_value
             step.value_mask = 0.0
-            step.auxiliary_mask = [0.0] * (len(VALUE_HEADS) - 1)
+            step.auxiliary_mask = [0.0] * SIDE_TARGETS
         out.extend((a, b))
     if report is not None:
         report.update(
@@ -1084,17 +1231,58 @@ def branch_credit(
             weight_mismatch=mismatched,
             **({"tied_dropped": dict(sorted(ties.items()))} if settings.drop_tied_pairs else {}),
             mean_result_gap=round(statistics.fmean(gaps), 5) if gaps else None,
+            **(
+                {"death_credit": death_report([e for _, e, _, _ in branches], settings)}
+                if settings.death_credit
+                else {}
+            ),
             **({"score_check": score_check(checks)} if checks else {}),
             by_menu={
                 k: {
                     "compared": v["compared"],
                     "mean_result_gap": round(statistics.fmean(v["gaps"]), 5),
+                    **({"ties": dict(sorted(tie_kinds[k].items()))} if k in tie_kinds else {}),
+                    **({"group_answer": signed_gaps(signed[k])} if k in signed else {}),
                 }
                 for k, v in sorted(by_menu.items())
             },
+            ties={k: dict(sorted(v.items())) for k, v in sorted(tie_kinds.items())},
             compared_pairs=detail,
         )
     return out
+
+
+# Branch scores that are worked out at the menu after the next elite or boss fight
+# (main-v13 potion pairs, main-v19 "elite_boss" pairs, main-v21 "two_point" pairs).
+SCORED_AT_MARK = frozenset({"elite_boss", "two_point"})
+
+
+def tie_kind(a: dict[str, Any], b: dict[str, Any]) -> str:
+    """main-v21 (reports only): how a tied pair tied. "both_died": both sides died (the
+    same score from the same fights and floors); "same_state": both still playing at
+    their scoring point with the same value; "other": anything else."""
+    statuses = {a.get("status"), b.get("status")}
+    if statuses == {"died"}:
+        return "both_died"
+    if statuses <= BOOTSTRAPPED:
+        return "same_state"
+    return "other"
+
+
+def signed_gaps(gaps: Sequence[float]) -> dict[str, Any]:
+    """main-v21 (reports only): a grouped pair's results, the group's answer (drink,
+    discard, remove, buy, rest, skip) minus the other side's: how often each side
+    scored higher, the ties apart, and the mean signed gap with its 95% range."""
+    mean = statistics.fmean(gaps)
+    half = 1.96 * statistics.stdev(gaps) / math.sqrt(len(gaps)) if len(gaps) > 1 else None
+    return {
+        "pairs": len(gaps),
+        "group_better": sum(g > PAIR_TIE for g in gaps),
+        "other_better": sum(g < -PAIR_TIE for g in gaps),
+        "ties": sum(abs(g) <= PAIR_TIE for g in gaps),
+        "mean_signed_gap": round(mean, 5),
+        "range_95": None if half is None else round(half, 5),
+    }
 
 
 PAIR_TIE = 1e-9  # equal outcomes summed along different reward lists differ by rounding
@@ -1395,8 +1583,8 @@ def minibatch(
         torch.tensor([s.proximal_log_probability for s in chunk]) if settings.decoupled else None,
         torch.tensor([normalized(s, scale) for s in chunk]),
         torch.tensor([s.target for s in chunk]),
-        torch.tensor([s.auxiliary for s in chunk]),
-        torch.tensor([s.auxiliary_mask for s in chunk]),
+        torch.tensor([side_row(s.auxiliary) for s in chunk]),
+        torch.tensor([side_row(s.auxiliary_mask) for s in chunk]),
         {
             flag: [i for i, s in enumerate(chunk) if s.big_picture == flag]
             for flag in ((True, False) if two_level else ())
@@ -1423,6 +1611,14 @@ def minibatch(
             ]
         ),
     )
+
+
+def side_row(values: Sequence[float]) -> list[float]:
+    """A step's side-prediction targets (or mask) at the full SIDE_TARGETS width: steps
+    recorded before main-v21 (and human examples) have no enemy-HP column, so it is
+    unknown (masked) for them."""
+    row = [float(x) for x in values]
+    return row + [0.0] * (SIDE_TARGETS - len(row))
 
 
 def prefetched(make: Callable[[list[int]], Minibatch], batches: list[list[int]]) -> Any:
@@ -1666,8 +1862,10 @@ def fit(
             adv_all = item.advantage.to(device)
             proximal_all = None if item.proximal is None else item.proximal.to(device)
             target_all = item.target.to(device)
-            aux_target_all = item.auxiliary.to(device)
-            aux_mask_all = item.auxiliary_mask.to(device)
+            # main-v21: the side columns of the network that learns them (its own width).
+            side = (critic if critic is not None else model).config.outputs - 1
+            aux_target_all = item.auxiliary[:, :side].to(device)
+            aux_mask_all = item.auxiliary_mask[:, :side].to(device)
             aux_total = aux_mask_all.sum().clamp(min=1)
             optimizer.zero_grad(set_to_none=True)
             if critic_optimizer is not None:
@@ -1891,8 +2089,9 @@ def fit_critic(
             w = None if item.weights is None else item.weights.to(device)
             n = len(item.chunk)
             target_all = item.target.to(device)
-            aux_target_all = item.auxiliary.to(device)
-            aux_mask_all = item.auxiliary_mask.to(device)
+            side = critic.config.outputs - 1  # main-v21: its own side columns
+            aux_target_all = item.auxiliary[:, :side].to(device)
+            aux_mask_all = item.auxiliary_mask[:, :side].to(device)
             aux_total = aux_mask_all.sum().clamp(min=1)
             mask_all = None if item.value_mask is None else item.value_mask.to(device)
             if w is not None and mask_all is not None and not settings.human_value:
