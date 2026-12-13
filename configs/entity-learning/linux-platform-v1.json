@@ -1,0 +1,69 @@
+{
+  "schema_version": "spireshift-linux-platform-v1",
+  "name": "linux-platform-v1",
+  "about": "Linux tools for entity training: same versions as the Mac's pinned osx-arm64 .NET runtime 9.0.7, frozen node 24.22.1, Python 3.11.14 and torch 2.15.0. Built by docker/linux/Dockerfile; see docs/linux-cloud-v1.md.",
+  "python": "3.11.14",
+  "torch": "2.15.0",
+  "machines": {
+    "arm64": {
+      "runtime": "/opt/spireshift/dotnet",
+      "node": "/opt/spireshift/node/bin/node",
+      "files": {
+        "dotnet": {
+          "path": "/opt/spireshift/dotnet/dotnet",
+          "sha256": "f303bfe352b6a8619c305d95e5447cbd54eb6d2f2b139ace3ef961bdc6f8f3a6"
+        },
+        "hostfxr": {
+          "path": "/opt/spireshift/dotnet/host/fxr/9.0.7/libhostfxr.so",
+          "sha256": "0dc4d93d857b126d5a44e4475f136144a97a25613272700eae807d81008e8f4f"
+        },
+        "coreclr": {
+          "path": "/opt/spireshift/dotnet/shared/Microsoft.NETCore.App/9.0.7/libcoreclr.so",
+          "sha256": "1e42dfe81fb74347a3294395a33caecbc729d7f57bda66ca36930632374588b2"
+        },
+        "corelib": {
+          "path": "/opt/spireshift/dotnet/shared/Microsoft.NETCore.App/9.0.7/System.Private.CoreLib.dll",
+          "sha256": "8435f026adf707f5f097f17a66209c54c67b95e8d7a904e155626f245a48e71c"
+        },
+        "node": {
+          "path": "/opt/spireshift/node/bin/node",
+          "sha256": "c8c5721679d8d1a09e9987e345d5f9a64899bb85f7a384783ba8a93e6e62348a"
+        },
+        "sandbox_shim": {
+          "path": "/usr/bin/sandbox-exec",
+          "sha256": "30c1ef959aa4c81ccf5970ef7c2ae14db426c83f67f3982bbf54c315fcc8bf91"
+        }
+      }
+    },
+    "amd64": {
+      "runtime": "/opt/spireshift/dotnet",
+      "node": "/opt/spireshift/node/bin/node",
+      "files": {
+        "dotnet": {
+          "path": "/opt/spireshift/dotnet/dotnet",
+          "sha256": "fdd00ce96e1fc5be1b7e39734fae7e65ca4104b3a1d35356d9be5f69a3ef7a83"
+        },
+        "hostfxr": {
+          "path": "/opt/spireshift/dotnet/host/fxr/9.0.7/libhostfxr.so",
+          "sha256": "bc132fca30c3d000eebcba4343bca35e04ccd7747565eacedc0a06f7d8f55342"
+        },
+        "coreclr": {
+          "path": "/opt/spireshift/dotnet/shared/Microsoft.NETCore.App/9.0.7/libcoreclr.so",
+          "sha256": "cdb3af6218b0b0612fcbbb73b38801889898ef5cc906a5476be75882c8de11e8"
+        },
+        "corelib": {
+          "path": "/opt/spireshift/dotnet/shared/Microsoft.NETCore.App/9.0.7/System.Private.CoreLib.dll",
+          "sha256": "82fccbb69bfc726466e9428583fd31c408726873f27528f496ac4c3dc12404d8"
+        },
+        "node": {
+          "path": "/opt/spireshift/node/bin/node",
+          "sha256": "e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb"
+        },
+        "sandbox_shim": {
+          "path": "/usr/bin/sandbox-exec",
+          "sha256": "30c1ef959aa4c81ccf5970ef7c2ae14db426c83f67f3982bbf54c315fcc8bf91"
+        }
+      }
+    }
+  }
+}
