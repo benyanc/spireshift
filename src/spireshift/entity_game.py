@@ -96,7 +96,7 @@ def init_worker(
     Any host other than host60 then loads the helper add-on re-pinned to it, from the
     declared re-pin ``adapter`` (entity_adapter's v1 declaration when None).
     """
-    from spireshift import entity_adapter, entity_host
+    from spireshift import entity_adapter, entity_host, entity_platform
     from spireshift.entity_game_build import apply as apply_build
     from spireshift.entity_projection import apply
     from spireshift.native_combat_intent_model import using_intent_encoder
@@ -108,22 +108,30 @@ def init_worker(
     # it) run at lower CPU priority, so an overlapped learner is never starved by them.
     os.nice(GAME_NICENESS)
     path = Path(root)
-    cfg = load(path)
-    base = apply(path, context(path, cfg), projection)
-    if test_host_report is not None:
-        if host is not None:
-            raise ValueError("Name a declared host or a test host report, not both")
-        report = entity_host.built(path, test_host_report, allow_test=True)
-        base = entity_host.swap(path, base, report)
+    if entity_platform.name() is not None:
+        # Linux: the context the Mac verified and saved, with the Linux runtime and node
+        # (entity_platform); the frozen chain itself only verifies on the Mac.
+        if test_host_report is not None:
+            raise ValueError("The host hand-off check runs on the Mac only")
+        ctx = entity_platform.worker_context(path, [projection, host, game_build, adapter])
     else:
-        base = entity_host.apply(path, base, host)
-    base = apply_build(path, base, game_build)
-    # A newer host needs the helper add-on re-pinned to it (see entity_adapter).
-    base = entity_adapter.apply(path, base, adapter or entity_adapter.DECLARATION)
+        cfg = load(path)
+        base = apply(path, context(path, cfg), projection)
+        if test_host_report is not None:
+            if host is not None:
+                raise ValueError("Name a declared host or a test host report, not both")
+            report = entity_host.built(path, test_host_report, allow_test=True)
+            base = entity_host.swap(path, base, report)
+        else:
+            base = entity_host.apply(path, base, host)
+        base = apply_build(path, base, game_build)
+        # A newer host needs the helper add-on re-pinned to it (see entity_adapter).
+        base = entity_adapter.apply(path, base, adapter or entity_adapter.DECLARATION)
+        ctx = {**base, "config": {"plan": cfg["game_limits"]}}
     stack = ExitStack()
     for manager in (using_correction_scoring(), using_cycle_guard(), using_intent_encoder()):
         stack.enter_context(manager)
-    WORKER.update(stack=stack, root=path, ctx={**base, "config": {"plan": cfg["game_limits"]}})
+    WORKER.update(stack=stack, root=path, ctx=ctx)
     # Practice-fight prefixes then replay on the input as the frozen setup showed it.
     WORKER["newer_inputs"] = projection is not None or game_build is not None
     WORKER.setdefault("players", {})
@@ -826,12 +834,19 @@ def count_upgrade(tally: dict[str, int], public: dict[str, Any], index: int) -> 
     return verb == "select"
 
 
+def startup_slots() -> int:
+    """``STARTUP_SLOTS`` on the Mac; on a declared Linux machine its own number."""
+    from spireshift.entity_platform import startup_slots as declared
+
+    return declared() or STARTUP_SLOTS
+
+
 @contextmanager
 def startup_slot(folder: Path) -> Iterator[None]:
     """Hold one of ``STARTUP_SLOTS`` cross-process file locks while a game starts."""
     folder.mkdir(parents=True, exist_ok=True)
     while True:
-        for i in range(STARTUP_SLOTS):
+        for i in range(startup_slots()):
             handle = (folder / f"slot-{i}.lock").open("a")
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)

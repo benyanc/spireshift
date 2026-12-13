@@ -985,6 +985,23 @@ PLANS["control-v21"] = {
     "critic_extra_heads": 1,
     "boss_report": True,
 }
+# Machine checks (docs/linux-cloud-v1.md): a control plan rerun in its own area on another
+# machine (the Linux container or a cloud machine), on the same worlds and settings, to
+# check the whole training loop there. Kept apart from PLANS, whose training worlds are
+# all distinct. Nothing is promoted.
+MACHINE_CHECKS: dict[str, dict[str, Any]] = {
+    "linux-control-v21": {
+        **PLANS["control-v21"],
+        "area": "artifacts/entity-learning/linux-control-v21",
+        "same_worlds_as": "control-v21",
+    },
+}
+
+
+def find_plan(name: str) -> dict[str, Any]:
+    return PLANS[name] if name in PLANS else MACHINE_CHECKS[name]
+
+
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1184,6 +1201,9 @@ def pick_device() -> torch.device:
             return device
         except Exception:  # noqa: BLE001 - fall back to the CPU learner
             pass
+    # Linux cloud machines (docs/linux-cloud-v1.md); never available on the Mac.
+    if torch.cuda.is_available():
+        return torch.device("cuda")
     return torch.device("cpu")
 
 
@@ -1201,6 +1221,9 @@ def memory(device: torch.device) -> dict[str, float]:
     if device.type == "mps":
         out["mps_allocated"] = round(torch.mps.current_allocated_memory() / gib, 2)
         out["mps_driver"] = round(torch.mps.driver_allocated_memory() / gib, 2)
+    elif device.type == "cuda":
+        out["cuda_allocated"] = round(torch.cuda.memory_allocated() / gib, 2)
+        out["cuda_reserved"] = round(torch.cuda.memory_reserved() / gib, 2)
     return out
 
 
@@ -2026,7 +2049,7 @@ class Launched:
 class Trainer:
     def __init__(self, root: Path, name: str) -> None:
         self.root, self.name = root, name
-        self.plan = PLANS[name]
+        self.plan = find_plan(name)
         self.out = root / self.plan["area"]
         self.settings = Settings(**self.plan["ppo"])
         self.config = ModelConfig(**self.plan["model"])
@@ -2055,6 +2078,18 @@ class Trainer:
 
         if not others_running and _running_games():
             raise ValueError("Close STS2 and other native workers first")
+        from spireshift import entity_platform
+        from spireshift.entity_platform import guard, plan_args
+
+        if entity_platform.name() is not None:
+            # Linux: re-hash every frozen input the Mac snapshot recorded (entity_platform).
+            workspace, digest, recheck = guard(self.root, plan_args(self.plan))
+            self.source_path = self.root / workspace / "chunks" / "fit-p3-raw-r064/shared.json"
+            return (
+                digest,
+                _shared_snapshot(Path.home() / SHARED_PROFILE),
+                (None, recheck, _shared_snapshot, SHARED_PROFILE),
+            )
         cfg = load(self.root)
         base = context(self.root, cfg)
         self.source_path = self.root / cfg["workspace"] / "chunks" / "fit-p3-raw-r064/shared.json"
@@ -3892,7 +3927,7 @@ def main() -> None:
             "control-check",
         ),
     )
-    parser.add_argument("plan", choices=sorted(PLANS))
+    parser.add_argument("plan", choices=sorted(PLANS) + sorted(MACHINE_CHECKS))
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument(
         "--processes", type=int, help="game processes (speed only; results do not depend on it)"
@@ -3919,8 +3954,11 @@ def main() -> None:
     args = parser.parse_args()
     trainer = Trainer(Path.cwd(), args.plan)
     if args.processes is not None:
-        if not 1 <= args.processes <= 16:
-            raise SystemExit("Use between 1 and 16 game processes")
+        from spireshift.entity_platform import most_processes
+
+        most = most_processes()
+        if not 1 <= args.processes <= most:
+            raise SystemExit(f"Use between 1 and {most} game processes")
         trainer.plan = {**trainer.plan, "processes": args.processes}
     if args.command == "train":
         result = trainer.train()

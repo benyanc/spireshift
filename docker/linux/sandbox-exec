@@ -1,0 +1,14 @@
+#!/bin/sh
+# Linux stand-in for macOS /usr/bin/sandbox-exec, used only inside the SpireShift
+# container. The node game worker launches the game as
+#   sandbox-exec -f <profile.sb> <dotnet> <host.dll>
+# On the Mac the profile keeps the game away from the personal Steam profile and other
+# workers' folders. In the container there is no personal profile, and the container
+# itself is the isolation, so the profile is checked to exist and then skipped.
+set -eu
+if [ "$#" -lt 3 ] || [ "$1" != "-f" ] || [ ! -f "$2" ]; then
+  echo "sandbox-exec shim: expected -f <existing profile> <command...>" >&2
+  exit 64
+fi
+shift 2
+exec "$@"
