@@ -35,6 +35,7 @@ import multiprocessing
 import os
 import pickle
 import random
+import shutil
 import statistics
 import time
 from collections import Counter
@@ -76,6 +77,14 @@ from spireshift.entity_ppo import (
     value_function,
 )
 from spireshift.entity_projection import identity as projection_identity
+from spireshift.entity_round_games import FOLDER as ROUND_GAMES_FOLDER
+from spireshift.entity_round_games import SCHEMA as ROUND_GAMES_SCHEMA
+from spireshift.entity_round_games import (
+    GameWriter,
+    RoundGames,
+    move_cut_off_probe,
+    set_aside,
+)
 from spireshift.entity_sources import (
     BRANCH_KINDS,
     load_sources,
@@ -984,6 +993,21 @@ PLANS["control-v21"] = {
     "boss_focus": PLANS["main-v21"]["boss_focus"],
     "critic_extra_heads": 1,
     "boss_report": True,
+}
+# Each round's finished games are saved as they return, so a stopped main-v21 continues
+# its stopped round instead of playing a new one (entity_round_games). Learning, games
+# and records are otherwise unchanged; added between rounds 24 and 25.
+PLANS["main-v21"]["game_journal"] = True
+# Kill-and-resume check of saved games: main-v21's latest state (read only), four tiny
+# rounds on new worlds. The check stops it on purpose after a round's games are saved
+# and before its update is, then reruns the same command. Nothing is promoted.
+PLANS["control-journal-v1"] = {
+    **PLANS["control-v21"],
+    "area": "artifacts/entity-learning/control-journal-v1",
+    "train_prefix": "SP1RESH1FTA8F7",
+    "rounds": 4,
+    "continue_from": {"area": "artifacts/entity-learning/main-v21", "round": "latest"},
+    "game_journal": True,
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -2018,9 +2042,20 @@ class Launched:
     futures: list[Future[dict[str, Any]]]
     began: float
     sources: dict[str, Any] | None = field(default_factory=dict)
+    # game_journal plans: the round's saved games (entity_round_games) and their writer.
+    games: RoundGames | None = None
+    writer: GameWriter | None = None
+    resumed: dict[str, Any] | None = None
 
     def results(self) -> list[dict[str, Any]]:
-        return [f.result() for f in self.futures]
+        results = [f.result() for f in self.futures]
+        self.finish_writing()
+        return results
+
+    def finish_writing(self) -> None:
+        """Wait until every returned game is on disk (or recorded as not saved)."""
+        if self.writer is not None:
+            self.writer.join()
 
 
 class Trainer:
@@ -2279,10 +2314,14 @@ class Trainer:
             ):
                 raise ValueError("The converted value output differs from this run's record")
             conversion.update(model_id=model_identity(model), ema_id=model_identity(ema))
+        # game_journal plans: a stopped round whose games were saved one by one picks up
+        # where it stopped (entity_round_games); any other is retired as before.
+        self.resuming = self.resumable(progress, model)
         for key in ("round_in_progress", "round_ahead"):
-            if progress.get(key):
+            if progress.get(key) and progress[key]["round"] not in self.resuming:
                 # An interrupted round's worlds stay used; its episodes never become experience.
                 progress["interrupted_rounds"].append(progress.pop(key))
+        self.tidy_round_games(progress)
         atomic_json(progress_path, progress)
         overlap = bool(self.plan.get("overlap"))
         if overlap and not self.settings.decoupled:
@@ -2290,8 +2329,9 @@ class Trainer:
         pool = self.pool()
         watch = MemoryWatch().start()
         last_end: float | None = None
+        ahead: Launched | None = None
+        stopped_after: int | None = None
         try:
-            ahead: Launched | None = None
             while len(progress["rounds"]) < self.plan["rounds"]:
                 r = len(progress["rounds"]) + 1
                 launched = ahead or self.launch(pool, progress, progress_path, model, pools, r)
@@ -2337,7 +2377,10 @@ class Trainer:
                         "shortfall": sources["shortfall"],
                     }
                     del own_runs, sources
-                if overlap and r < self.plan["rounds"]:
+                # A requested stop after this round (tuning.json "stop_after_round") starts
+                # no next round, so nothing is left half played.
+                stop_here = self.stop_requested(r) is not None
+                if overlap and r < self.plan["rounds"] and not stop_here:
                     # The next round starts now with the weights from before this update:
                     # always exactly one update behind, however long either side takes.
                     ahead = self.launch(pool, progress, progress_path, model, pools, r + 1, True)
@@ -2488,6 +2531,7 @@ class Trainer:
                     "round": r,
                     **({"speedups": self.plan["speedups"]} if self.plan.get("speedups") else {}),
                     "play_model_id": play_id,
+                    "label": launched.label,
                     "worlds": [first, first + count - 1],
                     "runs": summaries["runs"],
                     "fights": summaries["fights"],
@@ -2515,6 +2559,12 @@ class Trainer:
                 if tuned is not None:
                     entry["critic_learning_rate"] = schedule.get("critic_learning_rate")
                     entry["tuning"] = tuned
+                if launched.games is not None:
+                    entry["saved_games"] = {
+                        "saved": launched.writer.saved if launched.writer else 0,
+                        "not_saved": launched.writer.problems if launched.writer else [],
+                        **({"resumed": launched.resumed} if launched.resumed else {}),
+                    }
                 if report_accuracy is not None:
                     entry["critic_accuracy"] = report_accuracy
                 if critic is not None and critic.config.extra_heads:
@@ -2546,6 +2596,8 @@ class Trainer:
                 self.save_state(state_path, model, ema, optimizer, r, critic, critic_optimizer)
                 self.prune(r)
                 atomic_json(progress_path, progress)
+                if launched.games is not None:
+                    launched.games.remove()  # the update that used them is saved
                 if self.plan.get("console") == "short":
                     print(short_round(entry), flush=True)
                     if tuned is not None and (tuned["changed"] or tuned["problems"]):
@@ -2584,9 +2636,32 @@ class Trainer:
                         print(f"{short_test(development)}\n", flush=True)
                     else:
                         print(f"{json.dumps(test_line(development))}\n", flush=True)
+                request = self.stop_requested(r)
+                if request is not None and len(progress["rounds"]) < self.plan["rounds"]:
+                    stopped_after = r
+                    progress.setdefault("stops", []).append(
+                        {"after_round": r, "at": now(), "request": request}
+                    )
+                    atomic_json(progress_path, progress)
+                    break
         finally:
             watch.stop()
+            # Games already running finish (and are saved); games not yet started are not.
             pool.shutdown(wait=True, cancel_futures=True)
+            if ahead is not None:
+                ahead.finish_writing()
+        if stopped_after is not None:
+            self.clear_stop_request(stopped_after)
+            left = (
+                ""
+                if ahead is None or ahead.writer is None
+                else (f"; {ahead.writer.saved} games of round {ahead.round} saved for the restart")
+            )
+            print(
+                f"Stopped after round {stopped_after} as asked (tuning.json stop_after_round)"
+                f"{left}. Rerun the same command to continue.",
+                flush=True,
+            )
         self.check_guards(before, profile, tools)
         finished: dict[str, Any] = progress
         return finished
@@ -2606,6 +2681,8 @@ class Trainer:
 
         began = time.monotonic()
         key = "round_ahead" if ahead else "round_in_progress"
+        if r in getattr(self, "resuming", {}):
+            return self.relaunch(pool, progress, progress_path, key, self.resuming.pop(r))
         play_path = self.out / "weights" / f"play-r{r:04d}.pt"
         play_id = save_weights(play_path, model)
         schedule = progress["schedule"]
@@ -2665,8 +2742,172 @@ class Trainer:
         taken = [j["tag"] for j in jobs if (self.out / "probes" / j["tag"]).exists()]
         if taken:
             raise ValueError(f"Probe folders already exist, refusing to reuse: {taken[:3]}")
+        games = None
+        if self.plan.get("game_journal"):
+            # Declared before any game starts; the record names it only once it exists.
+            games = RoundGames.create(self.out, label, r, play_id, jobs, kinds, played)
+            progress[key].update(play_id=play_id, saved_games=ROUND_GAMES_SCHEMA)
+            atomic_json(progress_path, progress)
         futures = [pool.submit(episode, job) for job in jobs]
-        return Launched(r, label, play_id, first, count, kinds, futures, began, played)
+        writer = None
+        if games is not None:
+            writer = GameWriter(games, {f: i for i, f in enumerate(futures)})
+            writer.start()
+        return Launched(
+            r, label, play_id, first, count, kinds, futures, began, played, games, writer
+        )
+
+    def relaunch(
+        self,
+        pool: ProcessPoolExecutor,
+        progress: dict[str, Any],
+        progress_path: Path,
+        key: str,
+        found: tuple[dict[str, Any], RoundGames, dict[str, Any]],
+    ) -> Launched:
+        """A stopped round again: its saved games as they are, every other job from its
+        declaration (same world and streams, from the beginning). See entity_round_games."""
+        from spireshift.entity_game import episode
+
+        began = time.monotonic()
+        record, games, declaration = found
+        saved, aside = games.load(declaration)
+        jobs, kinds = declaration["jobs"], declaration["kinds"]
+        futures: list[Future[dict[str, Any]]] = []
+        fresh: dict[Future[dict[str, Any]], int] = {}
+        moved = 0
+        for index, job in enumerate(jobs):
+            if index in saved:
+                done: Future[dict[str, Any]] = Future()
+                done.set_result(saved[index])
+                futures.append(done)
+                continue
+            moved += move_cut_off_probe(self.out, record["label"], job["tag"])
+            future = pool.submit(episode, job)
+            fresh[future] = index
+            futures.append(future)
+        del saved
+        resumed = {
+            "at": now(),
+            "saved_games_used": len(jobs) - len(fresh),
+            "played_again": len(fresh),
+            "cut_off_probe_folders_moved": moved,
+            "set_aside": aside,
+        }
+        record.setdefault("resumes", []).append(resumed)
+        progress[key] = record
+        atomic_json(progress_path, progress)
+        writer = GameWriter(games, fresh)
+        writer.start()
+        first, last = record["worlds"]
+        print(
+            f"Round {record['round']} ({record['label']}) continues: "
+            f"{resumed['saved_games_used']} saved games used, {len(fresh)} played again"
+            + (f", {len(aside)} damaged files set aside" if aside else ""),
+            flush=True,
+        )
+        return Launched(
+            int(record["round"]),
+            record["label"],
+            declaration["play_id"],
+            first,
+            last - first + 1,
+            kinds,
+            futures,
+            began,
+            declaration["sources"],
+            games,
+            writer,
+            resumed,
+        )
+
+    def resumable(
+        self, progress: dict[str, Any], model: EntityPolicy
+    ) -> dict[int, tuple[dict[str, Any], RoundGames, dict[str, Any]]]:
+        """The stopped rounds that can continue from their saved games, by round."""
+        found: dict[int, tuple[dict[str, Any], RoundGames, dict[str, Any]]] = {}
+        if not self.plan.get("game_journal"):
+            return found
+        done = len(progress["rounds"])
+        for key, expected in (("round_in_progress", done + 1), ("round_ahead", done + 2)):
+            record = progress.get(key)
+            if not record or record.get("saved_games") != ROUND_GAMES_SCHEMA:
+                continue  # a round launched without saved games
+            if record["round"] != expected or "failure_errors" in record:
+                continue  # stopped by too many failures: retired, as always
+            if key == "round_ahead" and expected - 1 not in found:
+                continue  # its round before is played again: it would be two updates behind
+            games = RoundGames(self.out, record["label"])
+            try:
+                declaration = games.declaration()
+            except (OSError, ValueError, KeyError):
+                continue
+            if (
+                declaration["round"] != record["round"]
+                or declaration["play_id"] != record["play_id"]
+            ):
+                continue
+            play_path = self.out / "weights" / f"play-r{record['round']:04d}.pt"
+            if not play_path.exists():
+                continue
+            weights = torch.load(play_path, map_location="cpu", weights_only=False)
+            if weights.get("model_id") != record["play_id"]:
+                continue
+            if key == "round_ahead" and record["play_id"] != model_identity(model):
+                continue  # the next round always plays the weights before this update
+            if not self.plan.get("overlap") and record["play_id"] != model_identity(model):
+                continue
+            found[int(record["round"])] = (record, games, declaration)
+        return found
+
+    def tidy_round_games(self, progress: dict[str, Any]) -> None:
+        """Delete saved games of rounds whose update is saved; set any other unused
+        folder aside, unread (entity_round_games)."""
+        folder = self.out / ROUND_GAMES_FOLDER
+        if not folder.exists():
+            return
+        keep = {record["label"] for record, _, _ in self.resuming.values()}
+        for path in sorted(folder.iterdir()):
+            if not path.is_dir() or path.name in keep:
+                continue
+            try:
+                declared = json.loads((path / "round.json").read_text())
+                n = int(declared["round"])
+                entry = progress["rounds"][n - 1] if 1 <= n <= len(progress["rounds"]) else {}
+                # Used: the saved round with this label, played by these weights.
+                used = (
+                    declared.get("label") == path.name
+                    and entry.get("label") == path.name
+                    and entry.get("play_model_id") == declared.get("play_id")
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                used = False
+            if used:
+                shutil.rmtree(path)
+            else:
+                set_aside(self.out, path, "not used by the restart")
+
+    def stop_requested(self, r: int) -> bool | int | None:
+        """The tuning.json stop request that applies after round r, if any."""
+        if not self.plan.get("live_tuning"):
+            return None
+        request, problem = entity_tuning.stop_request(self.out / TUNING_FILE)
+        if problem is not None:
+            print(f"tuning.json: {problem}; no stop", flush=True)
+        if request is True or request == r:
+            return request
+        return None
+
+    def clear_stop_request(self, r: int) -> None:
+        """A ``true`` request is used once: set back to false, so the restart goes on."""
+        path = self.out / TUNING_FILE
+        try:
+            raw = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return
+        if isinstance(raw, dict) and raw.get(entity_tuning.STOP_FIELD) is True:
+            raw[entity_tuning.STOP_FIELD] = False
+            atomic_json(path, raw)
 
     def exploration(self, progress: dict[str, Any]) -> dict[str, Any]:
         """main-v19: a training run's removal exploration (Chooser.explore_removal), the

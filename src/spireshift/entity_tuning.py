@@ -8,8 +8,18 @@ and update all use one set of values. A change never applies in the middle of a 
 Only the settings listed in ``FIELDS`` can change, each within its bounds. The file is
 checked field by field. A field that is missing, of the wrong kind or out of bounds
 keeps its previous value, and the problem is recorded; an unreadable file keeps every
-previous value. Nothing in the file can stop the run. Every round records the exact
-values it used, the file's digest and any problems, so a run's history stays exact.
+previous value. No setting or mistake in the file can stop the run. Every round records
+the exact values it used, the file's digest and any problems, so a run's history stays
+exact.
+
+One field is not a setting: ``stop_after_round`` asks the run to stop cleanly once a
+round's update (and that round's test, if it has one) is saved. ``true`` stops after
+the round now playing and is then set back to ``false`` by the run, so a restart goes
+on; a round number stops after exactly that round. The round whose games come back
+with a stop request starts no next round, so nothing is left half played; a request
+made later stops at the same point and keeps the next round's finished games (with
+``game_journal``) for the restart. Anything else (``false``, missing, a wrong value)
+asks for no stop.
 
 Learning rates follow schedules: a cosine from a starting rate down to a floor over a
 number of rounds, worked out by the run each round. Editing ``rounds`` or ``floor``
@@ -72,6 +82,7 @@ PAIR_KINDS: dict[str, frozenset[str]] = {
 BOSS_PRACTICE = ("loss_rate", "uniform")
 BOSS_ACTS = frozenset({"1", "2", "3"})
 BOSS_BOUNDS = (0, 32)
+STOP_FIELD = "stop_after_round"  # a request, not a setting (see the module notes)
 FIELDS = (
     *SCHEDULES,
     *NUMBERS,
@@ -336,7 +347,7 @@ def check(raw: Any, previous: dict[str, Any]) -> tuple[dict[str, Any], list[str]
             values[name] = copy.deepcopy(previous[name])
         else:
             values[name] = copy.deepcopy(raw[name])
-    for name in sorted(set(raw) - set(names) - {"schema"}):
+    for name in sorted(set(raw) - set(names) - {"schema", STOP_FIELD}):
         problems.append(f"{name}: not a live setting, ignored")
     return {"schema": TUNING_SCHEMA, **values}, problems
 
@@ -354,6 +365,22 @@ def read(path: Path, previous: dict[str, Any]) -> tuple[dict[str, Any], list[str
         return copy.deepcopy(previous), [f"not valid JSON ({error}): every value kept"], digest
     values, problems = check(raw, previous)
     return values, problems, digest
+
+
+def stop_request(path: Path) -> tuple[bool | int | None, str | None]:
+    """The file's stop request (``True``, a round number or None) and any problem."""
+    try:
+        raw = json.loads(path.read_bytes())
+    except (OSError, ValueError) as error:
+        return None, f"unreadable ({error})"
+    value = raw.get(STOP_FIELD) if isinstance(raw, dict) else None
+    if value is None or value is False:
+        return None, None
+    if value is True:
+        return True, None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value, None
+    return None, f"{STOP_FIELD}: {value!r} is not true, false or a round number"
 
 
 def cosine(anchor: float, floor: float, rounds: int, done: int) -> float:

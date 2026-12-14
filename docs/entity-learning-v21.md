@@ -107,3 +107,30 @@ Its fixed tests against main-v20's tests on the same 256 games, paired game by g
 the per-boss wins and boss HP removed; the share of tied pairs by menu and kind; the
 signed gaps of skip, rest and the other grouped answers; and the two-point score check.
 No candidate is promoted automatically.
+
+## Saved games and the stop switch (added after round 24)
+
+Each finished game of a round is saved as it returns (`src/spireshift/entity_round_games.py`,
+plan field `game_journal`). A run stopped between a round's games and its saved update
+continues that round on the next start: every saved game is used as it is (failed games
+stay failed) and only the jobs without a saved game play again, each exactly as declared
+(same world, same random streams, from its beginning). Nothing a cut-off game did is ever
+read; its leftover probe folder is moved to `probes-cut-off/` unread. The next round,
+played one update behind, continues the same way. A round stopped by too many failed games
+is retired as before. Each round's folder (`round-games/<label>/`, about the size of the
+round's games compressed) is deleted once its update is saved; a folder the restart cannot
+use is moved to `round-games-set-aside/`, never deleted. Rounds 25 and 26, stopped before
+this existed, were retired as before.
+
+`tuning.json` also accepts `"stop_after_round"`: `true` stops once the round now playing
+is saved (and set back to `false` by the run), a round number stops after exactly that
+round. The round whose games come back with the request starts no next round, so nothing
+is left half played. It is a request, not a setting: nothing else in the file can stop
+the run.
+
+`scripts/check-round-games-v1.py` checks both on `control-journal-v1` (four tiny rounds
+from main-v21's latest state): it stops the run with SIGTERM after round 2's games are
+saved and before its update is, restarts with a stop after round 3, then finishes round 4,
+and checks that round 2 used exactly the saved games and played none again, that round 3
+played only its unfinished games, that no round was retired and that every saved round's
+folder was deleted.

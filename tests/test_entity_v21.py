@@ -77,6 +77,7 @@ def test_main_v21_is_main_v20_with_the_approved_changes() -> None:
         "boss_focus",
         "critic_extra_heads",
         "boss_report",
+        "game_journal",  # saved games for restarts (entity_round_games), added later
     }
     assert v21["continue_from"] == {"area": "artifacts/entity-learning/main-v20", "round": "latest"}
     ppo = {k for k in {*v20["ppo"], *v21["ppo"]} if v20["ppo"].get(k) != v21["ppo"].get(k)}
