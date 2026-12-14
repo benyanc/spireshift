@@ -117,8 +117,9 @@ stay failed) and only the jobs without a saved game play again, each exactly as 
 (same world, same random streams, from its beginning). Nothing a cut-off game did is ever
 read; its leftover probe folder is moved to `probes-cut-off/` unread. The next round,
 played one update behind, continues the same way. A round stopped by too many failed games
-is retired as before. Each round's folder (`round-games/<label>/`, about the size of the
-round's games compressed) is deleted once its update is saved; a folder the restart cannot
+is retired as before. Each round's folder (`round-games/<label>/`: about 2.5 MB per normal run,
+0.3 MB per practice fight and 15 KB per pair game, so roughly 1 GB per main-v21 round and
+at most two rounds at a time) is deleted once its update is saved; a folder the restart cannot
 use is moved to `round-games-set-aside/`, never deleted. Rounds 25 and 26, stopped before
 this existed, were retired as before.
 
@@ -134,3 +135,9 @@ saved and before its update is, restarts with a stop after round 3, then finishe
 and checks that round 2 used exactly the saved games and played none again, that round 3
 played only its unfinished games, that no round was retired and that every saved round's
 folder was deleted.
+
+The check passed on 2026-12-14: stopped with round 2's 68 games saved and round 3 at 1 of
+68; the restart used all 68 (none played again), played round 3's other 67 from their
+declarations (10 cut-off probe folders moved aside), stopped after round 3 as asked, and
+the third start finished round 4. No round was retired, round 2's recorded runs matched
+the saved copy exactly, and no saved-games folder was left.
