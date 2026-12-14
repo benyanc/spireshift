@@ -29,6 +29,7 @@ file) is moved to ``round-games-set-aside/`` unread, never deleted, for inspecti
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -206,7 +207,10 @@ class GameWriter(threading.Thread):
         self.problems: list[str] = []
         self.returned: queue.Queue[tuple[int, Future[dict[str, Any]]]] = queue.Queue()
         for future, index in futures.items():
-            future.add_done_callback(lambda f, i=index: self.returned.put((i, f)))
+            future.add_done_callback(functools.partial(self.report, index))
+
+    def report(self, index: int, future: Future[dict[str, Any]]) -> None:
+        self.returned.put((index, future))
 
     def run(self) -> None:
         for _ in range(self.expected):
