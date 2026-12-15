@@ -94,6 +94,26 @@ def test_writer_saves_returned_games_only(tmp_path: Path) -> None:
     assert list(saved) == [0]
 
 
+def test_packed_games_are_saved_as_they_are_and_unpack_to_the_game(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spireshift import entity_game
+
+    declared = jobs(1)
+    whole = {**game(declared[0]), "nested": {"floats": [0.1, 1e-300], "none": None}}
+    monkeypatch.setattr(entity_game, "episode", lambda job: whole)
+    packed = entity_game.packed_episode(declared[0])
+    assert isinstance(packed, bytes) and rg.unpack(packed) == whole
+    games = rg.RoundGames.create(tmp_path, "r0002", 2, PLAY, declared, ["run"], None)
+    future: Future[Any] = Future()
+    writer = rg.GameWriter(games, {future: 0})
+    writer.start()
+    future.set_result(packed)
+    writer.join(10)
+    assert (games.folder / rg.game_name(0)).read_bytes() == packed
+    assert games.load(games.declaration())[0] == {0: whole}
+
+
 def test_cut_off_probe_is_moved_unread(tmp_path: Path) -> None:
     probe = tmp_path / "probes" / "r0002-run-001"
     probe.mkdir(parents=True)
@@ -109,10 +129,12 @@ class FakePool:
     def __init__(self) -> None:
         self.submitted: list[str] = []
 
-    def submit(self, _fn: Any, job: dict[str, Any]) -> Future[dict[str, Any]]:
+    def submit(self, fn: Any, job: dict[str, Any]) -> Future[Any]:
+        # Training rounds submit packed games (entity_game.packed_episode).
+        assert fn.__name__ == "packed_episode"
         self.submitted.append(job["tag"])
-        future: Future[dict[str, Any]] = Future()
-        future.set_result(game(job, model=job["model"]))
+        future: Future[Any] = Future()
+        future.set_result(rg.pack(game(job, model=job["model"])))
         return future
 
 

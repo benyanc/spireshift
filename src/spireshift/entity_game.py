@@ -257,6 +257,18 @@ def branch_answer(
     return BranchAnswer(core, job["common_stream"])
 
 
+def packed_episode(job: dict[str, Any]) -> bytes:
+    """``episode(job)``, compressed as a saved game is (``entity_round_games.pack``).
+
+    Training rounds play through this: while one round's games return, the learner is
+    still learning from the round before, and holding the returned games compressed
+    (unpacked only when their round is learned from) keeps the two rounds' data from
+    filling the Mac's memory together. Unpacking gives back exactly ``episode(job)``."""
+    from spireshift.entity_round_games import pack
+
+    return pack(episode(job))
+
+
 def episode(job: dict[str, Any]) -> dict[str, Any]:
     """Play one declared episode in this worker; failures are returned, never retried."""
     from spireshift.entity_frozen_view import frozen_frame
