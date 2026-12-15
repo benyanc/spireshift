@@ -150,16 +150,17 @@ CHOOSER_FIELDS = frozenset(
         "menu_digest",
     }
 )
+# A pair's own fields (main-v23 adds the committed-Smith flags: booleans).
+PAIR_FIELDS = frozenset(
+    {"pair", "side", "weight", "group", "commit_upgrade", "upgrading", "first_answered"}
+)
 KNOWN_FIELDS: dict[type, frozenset[str]] = {
     Chooser: CHOOSER_FIELDS,
-    PairChooser: CHOOSER_FIELDS | {"pair", "side", "weight", "group"},
-    PickPairChooser: CHOOSER_FIELDS | {"pair", "side", "weight", "group"},
+    PairChooser: CHOOSER_FIELDS | PAIR_FIELDS,
+    PickPairChooser: CHOOSER_FIELDS | PAIR_FIELDS,
     HoldPairChooser: CHOOSER_FIELDS
+    | PAIR_FIELDS
     | {
-        "pair",
-        "side",
-        "weight",
-        "group",
         "held",
         "kept",
         "withheld",

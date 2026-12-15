@@ -1060,6 +1060,30 @@ PLANS["control-v22"] = {
     },
     "game_journal": True,
 }
+# main-v23 (docs/entity-learning-v23.md): main-v22 with campfire pairs whose Smith side
+# finishes its upgrade (``smith_commit``): after answering Smith at the pair's campfire,
+# its card menus draw from the policy over the answers that do not cancel, so every
+# Smith-or-Rest pair compares a real upgrade (the policy's card) with resting. In
+# main-v22, 14 of 71 Smith sides cancelled and rested, comparing two rests under the
+# label Smith. Nothing else changes. Continues from main-v22's round 20 state at its
+# held rate; new training worlds; the same 256 fixed tests.
+PLANS["main-v23"] = {
+    **PLANS["main-v22"],
+    "area": "artifacts/entity-learning/main-v23",
+    "train_prefix": "SP1RESH1FTA8FA",
+    "continue_from": {"area": "artifacts/entity-learning/main-v22", "round": "latest"},
+    "smith_commit": True,
+}
+# Short live check of main-v23: main-v22's latest state, two tiny rounds with more
+# campfire pairs. Nothing is promoted.
+PLANS["control-v23"] = {
+    **PLANS["control-v22"],
+    "area": "artifacts/entity-learning/control-v23",
+    "train_prefix": "SP1RESH1FTA8FB",
+    "continue_from": {"area": "artifacts/entity-learning/main-v22", "round": "latest"},
+    "rest_pairs": 4,
+    "smith_commit": True,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -3088,6 +3112,14 @@ class Trainer:
                                 "floor": s["floor"],
                                 **({"potion": s["potion"]} if s.get("potion") else {}),
                                 **({"group": s["group"]} if s.get("group") else {}),
+                                # main-v23: a campfire pair's Smith side finishes its
+                                # upgrade (entity_policy.PairChooser.commit_upgrade).
+                                **(
+                                    {"commit_upgrade": True}
+                                    if self.plan.get("smith_commit")
+                                    and menu in ("rest_or_smith", "rest_site")
+                                    else {}
+                                ),
                                 **({"pick": s["pick"]} if s.get("pick") else {}),
                                 **({"distinct": True} if s.get("distinct") else {}),
                                 **({"hold": True} if hold else {}),
@@ -4154,6 +4186,18 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             values = (entry.get("tuning") or {}).get("values") or {}
             if not all(name in values for name in entity_tuning.V21_FIELDS):
                 problems.append(f"round {entry.get('round')}: the v21 settings are not live")
+    if plan.get("smith_commit"):
+        # main-v23: campfire pairs' Smith sides finished their upgrades (never cancelled).
+        smiths: Counter[str] = Counter()
+        for entry in rounds:
+            menus = (entry.get("branches") or {}).get("by_menu") or {}
+            for name in ("rest_or_smith", "rest_site"):
+                for card, tally in ((menus.get(name) or {}).get("smith_cards") or {}).items():
+                    smiths[card] += sum(tally.values())
+        if not smiths:
+            problems.append("no campfire pair's Smith side recorded its upgrade")
+        if smiths.get("cancel"):
+            problems.append(f"{smiths['cancel']} campfire Smith sides cancelled their upgrade")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

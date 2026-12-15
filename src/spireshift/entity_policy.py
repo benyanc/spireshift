@@ -203,8 +203,15 @@ class Chooser:
         elif self.temperature != 1.0 and not self.model.greedy:
             behavior = tempered(logs, self.temperature)
             selected = sample(behavior, uniform(key))
+        elif (allowed := self.restricted(effective)) is not None and not self.model.greedy:
+            # main-v23: a branch side committed to finish an answer (``PairChooser``)
+            # draws from the policy over the allowed answers; the recorded probability
+            # is that of the restricted draw.
+            behavior = restricted_logs(logs, allowed)
+            selected = sample_within(logs, allowed, uniform(key))
         else:
             selected = self.select_menu(effective, logs, key)
+        self.answered(effective, selected)
         self.last = Scored(
             pack(effective), encoded, selected, behavior[selected], values[0], self.potions[1]
         )
@@ -232,6 +239,13 @@ class Chooser:
         (``HoldPairChooser``) override this, the others only ``select``."""
         return self.select(logs, key)
 
+    def restricted(self, effective: dict[str, Any]) -> tuple[int, ...] | None:
+        """The answers this menu's draw is limited to, or None for the whole policy."""
+        return None
+
+    def answered(self, effective: dict[str, Any], selected: int) -> None:
+        """Called with each menu's answer (``PairChooser`` follows a committed Smith)."""
+
     def select(self, logs: list[float], key: str) -> int:
         if self.model.greedy:
             return max(range(len(logs)), key=lambda i: (logs[i], -i))
@@ -254,6 +268,32 @@ def removal_mixture(logs: list[float], group: Sequence[int], floor: float) -> li
         q = (1 - floor) * p + floor * share
         out.append(math.log(q) if q > 0.0 else -math.inf)
     return out
+
+
+def restricted_logs(logs: list[float], allowed: Sequence[int]) -> list[float]:
+    """Log-probabilities of the policy restricted to ``allowed`` (renormalized; the
+    others -inf). When every allowed answer has probability 0, the one ``sample_within``
+    takes gets probability 1."""
+    scale = math.fsum(math.exp(logs[i]) for i in allowed)
+    if not scale > 0.0:
+        only = most_likely(logs, allowed)
+        return [0.0 if i == only else -math.inf for i in range(len(logs))]
+    members = set(allowed)
+    total = math.log(scale)
+    return [logs[i] - total if i in members else -math.inf for i in range(len(logs))]
+
+
+def upgrade_answers(public: dict[str, Any]) -> tuple[int, ...] | None:
+    """main-v23: at a card selection offering a cancel, the answers that do not cancel
+    it (the cards to upgrade, or the confirm of a selected one); None anywhere else, or
+    when only the cancel is offered."""
+    if public["context"]["interaction"].get("kind") != "card_selection":
+        return None
+    verbs = [str(c.get("verb")) for c in public["candidates"]]
+    if "cancel" not in verbs:
+        return None
+    keep = tuple(i for i, verb in enumerate(verbs) if verb != "cancel")
+    return keep or None
 
 
 def uniform(key: str) -> float:
@@ -344,6 +384,33 @@ class PairChooser(Chooser):
     # draws from the policy restricted to its group; ``weight`` is then the policy's
     # probability of side 0's group (see entity_ppo.branch_credit). None: an ordinary pair.
     group: str | None = None
+    # main-v23: at a campfire pair, a side whose first answer is Smith finishes its
+    # upgrade: until it confirms one, its card menus draw from the policy over the
+    # answers that do not cancel (the card is still the policy's). Without this, a side
+    # made to Smith where the policy would rest cancelled and rested, and the pair
+    # compared two rests under the label Smith.
+    commit_upgrade: bool = False
+    upgrading: bool = False
+    first_answered: bool = False
+
+    def restricted(self, effective: dict[str, Any]) -> tuple[int, ...] | None:
+        if not self.upgrading:
+            return None
+        allowed = upgrade_answers(effective)
+        if allowed is None:
+            self.upgrading = False  # the upgrade menu is over (or was never offered)
+        return allowed
+
+    def answered(self, effective: dict[str, Any], selected: int) -> None:
+        candidate = effective["candidates"][selected]
+        if not self.first_answered:
+            # Only the branch menu's own Smith commits; later campfires are ordinary.
+            self.first_answered = True
+            kind = effective["context"]["interaction"].get("kind")
+            smith = kind == "rest_site" and candidate.get("label") == "Smith"
+            self.upgrading = self.commit_upgrade and smith
+        elif self.upgrading and str(candidate.get("verb")) == "confirm":
+            self.upgrading = False
 
     def select(self, logs: list[float], key: str) -> int:
         if self.pair is None or self.model.greedy or len(logs) < 2:
@@ -554,6 +621,8 @@ def pair_chooser(
     if branch.get("hold_until"):
         extra = {**extra, "until": branch["hold_until"]}
     group = branch.get("group") or branch.get("potion")
+    if branch.get("commit_upgrade"):
+        extra = {**extra, "commit_upgrade": True}
     return kind(
         model,
         job["stream"],
