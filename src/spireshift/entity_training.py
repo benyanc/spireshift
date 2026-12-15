@@ -84,6 +84,7 @@ from spireshift.entity_round_games import (
     RoundGames,
     move_cut_off_probe,
     set_aside,
+    unpack,
 )
 from spireshift.entity_sources import (
     BRANCH_KINDS,
@@ -2114,7 +2115,7 @@ class Launched:
     first: int
     count: int
     kinds: list[str]
-    futures: list[Future[dict[str, Any]]]
+    futures: list[Future[Any]]
     began: float
     sources: dict[str, Any] | None = field(default_factory=dict)
     # game_journal plans: the round's saved games (entity_round_games) and their writer.
@@ -2123,7 +2124,11 @@ class Launched:
     resumed: dict[str, Any] | None = None
 
     def results(self) -> list[dict[str, Any]]:
-        results = [f.result() for f in self.futures]
+        # Games return compressed (entity_game.packed_episode); saved games read back on
+        # a restart are already whole.
+        results = [
+            unpack(r) if isinstance(r, bytes) else r for r in (f.result() for f in self.futures)
+        ]
         self.finish_writing()
         return results
 
@@ -2752,7 +2757,7 @@ class Trainer:
         ahead: bool = False,
     ) -> Launched:
         """Save this round's play weights, declare its worlds and submit its episodes."""
-        from spireshift.entity_game import episode
+        from spireshift.entity_game import packed_episode
 
         began = time.monotonic()
         key = "round_ahead" if ahead else "round_in_progress"
@@ -2823,7 +2828,7 @@ class Trainer:
             games = RoundGames.create(self.out, label, r, play_id, jobs, kinds, played)
             progress[key].update(play_id=play_id, saved_games=ROUND_GAMES_SCHEMA)
             atomic_json(progress_path, progress)
-        futures = [pool.submit(episode, job) for job in jobs]
+        futures = [pool.submit(packed_episode, job) for job in jobs]
         writer = None
         if games is not None:
             writer = GameWriter(games, {f: i for i, f in enumerate(futures)})
@@ -2842,14 +2847,14 @@ class Trainer:
     ) -> Launched:
         """A stopped round again: its saved games as they are, every other job from its
         declaration (same world and streams, from the beginning). See entity_round_games."""
-        from spireshift.entity_game import episode
+        from spireshift.entity_game import packed_episode
 
         began = time.monotonic()
         record, games, declaration = found
         saved, aside = games.load(declaration)
         jobs, kinds = declaration["jobs"], declaration["kinds"]
-        futures: list[Future[dict[str, Any]]] = []
-        fresh: dict[Future[dict[str, Any]], int] = {}
+        futures: list[Future[Any]] = []
+        fresh: dict[Future[Any], int] = {}
         moved = 0
         for index, job in enumerate(jobs):
             if index in saved:
@@ -2858,7 +2863,7 @@ class Trainer:
                 futures.append(done)
                 continue
             moved += move_cut_off_probe(self.out, record["label"], job["tag"])
-            future = pool.submit(episode, job)
+            future = pool.submit(packed_episode, job)
             fresh[future] = index
             futures.append(future)
         del saved

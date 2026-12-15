@@ -130,8 +130,10 @@ class RoundGames:
             raise ValueError("the declared jobs do not match their digest")
         return data
 
-    def save(self, index: int, result: dict[str, Any]) -> None:
-        write_atomic(self.folder / game_name(index), pack(result))
+    def save(self, index: int, result: dict[str, Any] | bytes) -> None:
+        """A game's result, or the same already packed (``entity_game.packed_episode``)."""
+        data = result if isinstance(result, bytes) else pack(result)
+        write_atomic(self.folder / game_name(index), data)
 
     def load(self, declaration: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], list[str]]:
         """Every whole, matching saved game by job index, and what was set aside unread."""
@@ -199,17 +201,17 @@ class GameWriter(threading.Thread):
     Every future reports itself when it is done, cancelled or failed (a done callback),
     so the writer also ends when a stop cancels games that never started."""
 
-    def __init__(self, games: RoundGames, futures: dict[Future[dict[str, Any]], int]) -> None:
+    def __init__(self, games: RoundGames, futures: dict[Future[Any], int]) -> None:
         super().__init__(name=f"round-games-{games.label}", daemon=True)
         self.games = games
         self.expected = len(futures)
         self.saved = 0
         self.problems: list[str] = []
-        self.returned: queue.Queue[tuple[int, Future[dict[str, Any]]]] = queue.Queue()
+        self.returned: queue.Queue[tuple[int, Future[Any]]] = queue.Queue()
         for future, index in futures.items():
             future.add_done_callback(functools.partial(self.report, index))
 
-    def report(self, index: int, future: Future[dict[str, Any]]) -> None:
+    def report(self, index: int, future: Future[Any]) -> None:
         self.returned.put((index, future))
 
     def run(self) -> None:
