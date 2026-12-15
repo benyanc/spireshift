@@ -373,6 +373,11 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         # main-v12: what a full run was offered and chose outside fights (reports only).
         choice_log: list[dict[str, Any]] | None = [] if job.get("choice_log") else None
         after_smith = after_removal = False
+        # main-v22 (reports only): the card a branch game upgraded after answering Smith
+        # at its branch menu ("cancel" when it cancelled), for Smith-or-Rest pair reports.
+        smith_at_branch = False
+        smith_card: str | None = None
+        smith_selected: str | None = None
         inside, here, fight = False, None, None
         final_public: dict[str, Any] | None = None
         # main-v13 potion pairs: where the next elite or boss fight after the branch menu
@@ -507,7 +512,12 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                         count_rest(rest_sites, public, choice["action_index"])
                         chosen = public["candidates"][choice["action_index"]].get("label")
                         after_smith = chosen == "Smith"
+                        smith_at_branch = after_smith and kind == "branch" and decisions == 0
                     elif after_smith:
+                        if smith_at_branch and smith_card is None:
+                            smith_card, smith_selected = upgraded_card(
+                                public, choice["action_index"], smith_selected
+                            )
                         after_smith = count_upgrade(rest_sites, public, choice["action_index"])
                     if not now:
                         after_removal = count_choice(
@@ -595,6 +605,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             **({} if not speedups else {"speedups": speedups}),
             **({} if kept is None else {"record": kept}),
             **({} if checkpoint is None else {"checkpoint": checkpoint}),
+            **({} if smith_card is None else {"smith_card": smith_card}),
             **({} if tracer is None else {"trace": tracer.rows}),
         }
     except Exception as error:  # noqa: BLE001 - one stuck episode must not end the run
@@ -824,6 +835,27 @@ def count_upgrade(tally: dict[str, int], public: dict[str, Any], index: int) -> 
     elif verb == "cancel":
         tally["smith_cancelled"] = tally.get("smith_cancelled", 0) + 1
     return verb == "select"
+
+
+def upgraded_card(
+    public: dict[str, Any], index: int, selected: str | None
+) -> tuple[str | None, str | None]:
+    """The card an answer after Smith upgraded, once known, and the card selected so far.
+
+    A confirm names its card ("Confirm Inflame" -> "Inflame"; a bare "Confirm" takes the
+    card selected before it); a cancel gives "cancel"; a selection is remembered until
+    its confirm. For reports only."""
+    candidate = public["candidates"][index]
+    verb = str(candidate.get("verb"))
+    label = str(candidate.get("label") or "")
+    name = label.split(" ", 1)[1].strip() if " " in label else ""
+    if verb == "cancel":
+        return "cancel", selected
+    if verb == "select":
+        return None, name or selected
+    if verb == "confirm":
+        return (name or selected or "?"), selected
+    return None, selected
 
 
 @contextmanager

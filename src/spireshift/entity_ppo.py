@@ -1194,6 +1194,9 @@ def branch_credit(
         row["gaps"].append(abs(ra - rb))
         if group:
             signed.setdefault(str(menu), []).append(ra - rb)
+        # main-v22: the card the Smith side upgraded at a campfire pair (reports only).
+        smith = next((e["smith_card"] for e in (ea, eb) if e.get("smith_card")), None)
+        upgraded = {} if smith is None else {"smith_card": smith}
         if tied:
             # main-v21: a tie names neither answer the better one.
             detail.append(
@@ -1202,6 +1205,7 @@ def branch_credit(
                     "tie": tie_kind(ea, eb),
                     "answers": [answer_label(ea), answer_label(eb)],
                     "gap": 0.0,
+                    **upgraded,
                 }
             )
         else:
@@ -1213,8 +1217,20 @@ def branch_credit(
                     "worse": answer_label(worse),
                     "gap": round(abs(ra - rb), 4),
                     **({"group_side": "better" if ra > rb else "worse"} if group else {}),
+                    **upgraded,
                 }
             )
+        if smith is not None:
+            outcome = (
+                "ties"
+                if tied
+                else "smith_better"
+                if detail[-1]["better"] == "Smith"
+                else "other_better"
+            )
+            cards = row.setdefault("smith_cards", {})
+            tally = cards.setdefault(smith, {"smith_better": 0, "other_better": 0, "ties": 0})
+            tally[outcome] += 1
         for step in (a, b):
             step.branch = step.big_picture = True
             step.target = step.behavior_value
@@ -1243,6 +1259,11 @@ def branch_credit(
                     "mean_result_gap": round(statistics.fmean(v["gaps"]), 5),
                     **({"ties": dict(sorted(tie_kinds[k].items()))} if k in tie_kinds else {}),
                     **({"group_answer": signed_gaps(signed[k])} if k in signed else {}),
+                    **(
+                        {"smith_cards": dict(sorted(v["smith_cards"].items()))}
+                        if "smith_cards" in v
+                        else {}
+                    ),
                 }
                 for k, v in sorted(by_menu.items())
             },
