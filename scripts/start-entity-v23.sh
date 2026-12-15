@@ -16,7 +16,10 @@ PROCESSES="${PROCESSES:-10}"
 V22="spireshift.entity_training train main-v22"
 if [ -n "${AFTER_V22_ROUND:-}" ]; then
   echo "$(date '+%H:%M') waiting for main-v22 to stop after round $AFTER_V22_ROUND"
-  while pgrep -f "$V22" >/dev/null; do sleep 60; done
+  # pgrep exits 1 only when it looked and found nothing; any other failure (e.g. it
+  # could not read the process list during a logout) counts as still running.
+  v22_running() { pgrep -f "$V22" >/dev/null; [ $? -ne 1 ]; }
+  while v22_running; do sleep 60; done
   if ! python3 - "$AFTER_V22_ROUND" <<'PY'
 import json, sys
 p = json.load(open("artifacts/entity-learning/main-v22/progress.json"))
