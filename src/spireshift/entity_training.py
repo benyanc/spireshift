@@ -1009,6 +1009,57 @@ PLANS["control-journal-v1"] = {
     "continue_from": {"area": "artifacts/entity-learning/main-v21", "round": "latest"},
     "game_journal": True,
 }
+# main-v22 (docs/entity-learning-v22.md): main-v21 with every pair outside fights scored
+# at two points (``two_point_pairs``): half at the menu after its next elite or boss fight,
+# half at the game's end.
+# 1. Choices that last the whole run (upgrades, removals, Ancient offers, shop buys and
+#    buy-or-not, event card picks) were scored at the next elite or boss alone; they now
+#    play to the game's end and also take its result.
+# 2. Choices scored at the game's end alone (the map, events, reward claims, opening the
+#    shop) also take the early score; they already played to the end.
+# 3. Ancient offer pairs: 4 -> 12 a round. The boss-relic menu ("relic_choice") is not
+#    in this game (Ancients take its place): its 4 unfilled branch points are removed.
+# 4. Smith-or-Rest pairs record the card the Smith side upgraded (reports only).
+# Potion pairs keep their own scoring. Randomness is unchanged. Continues from main-v21's
+# latest saved state at its held learning rate 7.5e-5 (held); new training worlds; the
+# same 256 fixed tests.
+LIVE_TUNING_V22 = {
+    "learning_rate": {"start": "continue", "rounds": 40, "floor": 5e-5, "hold": True},
+    "critic_learning_rate": LIVE_TUNING_V21["critic_learning_rate"],
+}
+RUN_END_PAIRS_V22 = ["event_option", "map_navigation", "reward_claim", "shop_inventory"]
+TWO_POINT_PAIRS_V22 = sorted(
+    {*TWO_POINT_PAIRS_V21, *SCORED_PAIRS_V21, *RUN_END_PAIRS_V22} - {"relic_choice"}
+)
+BRANCH_POINTS_V22 = {
+    k: v for k, v in PLANS["main-v21"]["branch_points"].items() if k != "relic_choice"
+}
+PLANS["main-v22"] = {
+    **PLANS["main-v21"],
+    "area": "artifacts/entity-learning/main-v22",
+    "train_prefix": "SP1RESH1FTA8F8",
+    "continue_from": {"area": "artifacts/entity-learning/main-v21", "round": "latest"},
+    "live_tuning": LIVE_TUNING_V22,
+    "scored_pairs": [],
+    "two_point_pairs": TWO_POINT_PAIRS_V22,
+    "branch_points": BRANCH_POINTS_V22,
+    "ancient_pairs": 12,
+}
+# Short live check of main-v22: main-v21's latest state, two tiny rounds with every
+# pair outside fights scored at two points. Nothing is promoted.
+PLANS["control-v22"] = {
+    **PLANS["control-v21"],
+    "area": "artifacts/entity-learning/control-v22",
+    "train_prefix": "SP1RESH1FTA8F9",
+    "continue_from": {"area": "artifacts/entity-learning/main-v21", "round": "latest"},
+    "live_tuning": LIVE_TUNING_V22,
+    "scored_pairs": [],
+    "two_point_pairs": TWO_POINT_PAIRS_V22,
+    "branch_points": {
+        k: v for k, v in PLANS["control-v21"]["branch_points"].items() if k != "relic_choice"
+    },
+    "game_journal": True,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
