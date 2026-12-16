@@ -4261,6 +4261,10 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             problems.append("no side game started from a save")
         if starts.get("prefix_failed"):
             problems.append(f"{starts['prefix_failed']} prefix jobs failed")
+        # A few loads may fall back (the crystal grid, The Trial); most must not.
+        fell_back = starts.get("failed_from_save_then_in_full") or 0
+        if fell_back * 4 > (starts.get("from_saves") or 0):
+            problems.append(f"{fell_back} of {starts.get('from_saves')} save starts fell back")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

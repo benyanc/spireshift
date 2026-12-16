@@ -142,6 +142,27 @@ def unpack_state(blob: bytes, player: Any, ids: Any) -> dict[str, Any]:
     return state
 
 
+def adopt_prefix(source: Any, recorded: list[Any]) -> None:
+    """Give a carried replay the side game's own recorded prefix.
+
+    A prefix job replays the longest prefix of its source game's side games, so the
+    replay it carries lists answers past a shorter side game's start. Everything it has
+    replayed must agree with the side game's own record; from here on it replays that
+    record, so the start check (every recorded answer replayed) holds as in a full replay."""
+    from spireshift.entity_policy import ReplayChooser
+
+    chooser = source.core.chooser
+    own = tuple((str(d), int(a)) for d, a in recorded)
+    if not isinstance(chooser, ReplayChooser):
+        raise ValueError("A save start carries no recorded replay")
+    if (
+        chooser.position > len(own)
+        or chooser.recorded[: chooser.position] != own[: chooser.position]
+    ):
+        raise ValueError("A save start's replay differs from its side game's prefix")
+    chooser.recorded = own
+
+
 def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     """Replay a source game's recorded prefix once; save at each declared map row.
 

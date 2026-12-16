@@ -240,3 +240,36 @@ def test_the_save_start_control_is_control_v23_with_save_starts() -> None:
     assert "no side game started from a save" in problems({"from_saves": 0})
     assert "1 prefix jobs failed" in problems({"from_saves": 3, "prefix_failed": 1})
     assert not any("save" in p or "prefix" in p for p in problems({"from_saves": 3}))
+    many = {"from_saves": 64, "failed_from_save_then_in_full": 48}
+    assert "48 of 64 save starts fell back" in problems(many)
+    few = {"from_saves": 64, "failed_from_save_then_in_full": 3}
+    assert not any("fell back" in p for p in problems(few))
+
+
+def carried_replay(recorded: list[tuple[str, int]], position: int) -> Any:
+    from types import SimpleNamespace
+
+    from spireshift.entity_policy import ReplayChooser
+
+    chooser = ReplayChooser.__new__(ReplayChooser)
+    chooser.recorded, chooser.position = tuple(recorded), position
+    return SimpleNamespace(core=SimpleNamespace(chooser=chooser))
+
+
+def test_a_carried_replay_takes_the_side_games_own_prefix() -> None:
+    from spireshift.entity_save_start import adopt_prefix
+
+    longest = [("a", 0), ("b", 1), ("c", 2), ("d", 0), ("e", 1)]
+    # A prefix job replayed the longest prefix to row 2; this side game starts at row 3.
+    source = carried_replay(longest, 2)
+    adopt_prefix(source, [["a", 0], ["b", 1], ["c", 2]])
+    chooser = source.core.chooser
+    assert chooser.recorded == (("a", 0), ("b", 1), ("c", 2)) and chooser.position == 2
+    with pytest.raises(ValueError, match="differs from its side game's prefix"):
+        adopt_prefix(carried_replay(longest, 2), [["a", 0], ["x", 1], ["c", 2]])
+    with pytest.raises(ValueError, match="differs from its side game's prefix"):
+        adopt_prefix(carried_replay(longest, 4), [["a", 0], ["b", 1], ["c", 2]])
+    with pytest.raises(ValueError, match="no recorded replay"):
+        from types import SimpleNamespace
+
+        adopt_prefix(SimpleNamespace(core=SimpleNamespace(chooser=object())), [])
