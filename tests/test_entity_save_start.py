@@ -220,3 +220,23 @@ def test_a_side_game_failing_after_a_load_plays_again_in_full(
     monkeypatch.setattr(entity_game, "episode", lambda j: {"tag": j["tag"], "status": "won"})
     assert unpack(ss.episode_from_save({**other, "resume": {}}))["status"] == "won"
     assert not ss.failure_folder(other).exists()
+
+
+def test_the_save_start_control_is_control_v23_with_save_starts() -> None:
+    from spireshift.entity_training import PLANS, control_verdict
+
+    control, base = PLANS["control-v23s"], PLANS["control-v23"]
+    changed = {k for k in {*control, *base} if control.get(k) != base.get(k)}
+    assert changed == {"area", "train_prefix", "save_starts"}
+    prefixes = [p["train_prefix"] for p in PLANS.values()]
+    assert prefixes.count(control["train_prefix"]) == 1
+    plan = {"rounds": 1, "save_starts": True}
+
+    def problems(starts: dict[str, int] | None) -> list[str]:
+        round_ = {"round": 1, **({} if starts is None else {"save_starts": starts})}
+        return list(control_verdict(plan, {"rounds": [round_]})["problems"])
+
+    assert "no side game started from a save" in problems(None)
+    assert "no side game started from a save" in problems({"from_saves": 0})
+    assert "1 prefix jobs failed" in problems({"from_saves": 3, "prefix_failed": 1})
+    assert not any("save" in p or "prefix" in p for p in problems({"from_saves": 3}))

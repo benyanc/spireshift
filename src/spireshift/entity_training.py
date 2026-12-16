@@ -1089,6 +1089,15 @@ PLANS["control-v23"] = {
     "rest_pairs": 4,
     "smith_commit": True,
 }
+# Short live check of save starts before main-v23 takes them up: control-v23 with
+# save_starts. Its second round's side games come from its first round's games, so they
+# start from saves. Nothing is promoted.
+PLANS["control-v23s"] = {
+    **PLANS["control-v23"],
+    "area": "artifacts/entity-learning/control-v23s",
+    "train_prefix": "SP1RESH1FTA8FC",
+    "save_starts": True,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -4244,6 +4253,14 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             problems.append("no campfire pair's Smith side recorded its upgrade")
         if smiths.get("cancel"):
             problems.append(f"{smiths['cancel']} campfire Smith sides cancelled their upgrade")
+    if plan.get("save_starts"):
+        # Save starts: the last round's side games started from saves, and every
+        # prefix job replayed its source game.
+        starts = last.get("save_starts") or {}
+        if not starts.get("from_saves"):
+            problems.append("no side game started from a save")
+        if starts.get("prefix_failed"):
+            problems.append(f"{starts['prefix_failed']} prefix jobs failed")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {
