@@ -69,9 +69,10 @@ no randomness the full replays lack.
 
 * Whole-game reloads (27 round-3 runs, 108 reload points): 86 matched the continuous replay
   screen for screen to the same ending. 11 met the crystal grid after loading (the full-replay
-  fallback covers them). 6 differed on the entry screen of an Act 3 event, as The Trial does in
-  continuous replays too (one game's continuous replays already differed from each other there).
-  5 were probe-script failures to parse a map label, which production does not do.
+  fallback covers them). 8 differed on the entry screen of an Act 3 event, as The Trial does in
+  continuous replays too: in one of the two games, two continuous replays already differed from
+  each other there. 3 were probe-script failures to parse a map label, which production does
+  not do.
 * Side games of each kind: identical records from a save and in full, apart from timings and
   The Trial (above).
 * ``control-v23s`` (control-v23 with save starts, two rounds) must pass before main-v23 takes
