@@ -35,6 +35,18 @@ class LearningWorker(LifecycleWorker):
         return super().request(command, timeout=timeout, **values)
 
 
+SAVE_SCRIPT = "engine-qualified-learning-save-worker-v1.mjs"
+
+
+class SavingLearningWorker(LearningWorker):
+    """The learning worker that can also save the running game and load a save into a
+    fresh process (entity_save_start). Same contract and normal start otherwise."""
+
+    def __init__(self, ctx: dict[str, Any], target: Path) -> None:
+        with patch.object(native_lifecycle_worker, "SCRIPT", SAVE_SCRIPT):
+            LifecycleWorker.__init__(self, ctx, target, fixture=False)
+
+
 def play(
     ctx: dict[str, Any],
     task: dict[str, Any],

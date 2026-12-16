@@ -86,6 +86,7 @@ from spireshift.entity_round_games import (
     set_aside,
     unpack,
 )
+from spireshift.entity_save_start import SAVE_STARTS
 from spireshift.entity_sources import (
     BRANCH_KINDS,
     load_sources,
@@ -1074,6 +1075,9 @@ PLANS["main-v23"] = {
     "train_prefix": "SP1RESH1FTA8FA",
     "continue_from": {"area": "artifacts/entity-learning/main-v22", "round": "latest"},
     "smith_commit": True,
+    # Side games start from their source game's room-entry saves (entity_save_start): the
+    # same games and records, fewer replayed screens. Taken up at a round boundary.
+    "save_starts": True,
 }
 # Short live check of main-v23: main-v22's latest state, two tiny rounds with more
 # campfire pairs. Nothing is promoted.
@@ -1084,6 +1088,15 @@ PLANS["control-v23"] = {
     "continue_from": {"area": "artifacts/entity-learning/main-v22", "round": "latest"},
     "rest_pairs": 4,
     "smith_commit": True,
+}
+# Short live check of save starts before main-v23 takes them up: control-v23 with
+# save_starts. Its second round's side games come from its first round's games, so they
+# start from saves. Nothing is promoted.
+PLANS["control-v23s"] = {
+    **PLANS["control-v23"],
+    "area": "artifacts/entity-learning/control-v23s",
+    "train_prefix": "SP1RESH1FTA8FC",
+    "save_starts": True,
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -2610,6 +2623,7 @@ class Trainer:
                 entry = {
                     "round": r,
                     **({"speedups": self.plan["speedups"]} if self.plan.get("speedups") else {}),
+                    **self.save_start_record(launched.label),
                     "play_model_id": play_id,
                     "label": launched.label,
                     "worlds": [first, first + count - 1],
@@ -2757,8 +2771,6 @@ class Trainer:
         ahead: bool = False,
     ) -> Launched:
         """Save this round's play weights, declare its worlds and submit its episodes."""
-        from spireshift.entity_game import packed_episode
-
         began = time.monotonic()
         key = "round_ahead" if ahead else "round_in_progress"
         if r in getattr(self, "resuming", {}):
@@ -2828,7 +2840,8 @@ class Trainer:
             games = RoundGames.create(self.out, label, r, play_id, jobs, kinds, played)
             progress[key].update(play_id=play_id, saved_games=ROUND_GAMES_SCHEMA)
             atomic_json(progress_path, progress)
-        futures = [pool.submit(packed_episode, job) for job in jobs]
+        submitted = self.submit(pool, dict(enumerate(jobs)), label)
+        futures = [submitted[i] for i in range(len(jobs))]
         writer = None
         if games is not None:
             writer = GameWriter(games, {f: i for i, f in enumerate(futures)})
@@ -2836,6 +2849,40 @@ class Trainer:
         return Launched(
             r, label, play_id, first, count, kinds, futures, began, played, games, writer
         )
+
+    def submit(
+        self, pool: ProcessPoolExecutor, jobs: dict[int, dict[str, Any]], label: str
+    ) -> dict[int, Future[Any]]:
+        """Submit declared jobs ({index: job}); a future for each index.
+
+        With save starts (entity_save_start) side games start from their source game's
+        room-entry saves; every job plays and records exactly as declared otherwise."""
+        from spireshift.entity_game import packed_episode
+        from spireshift.entity_save_start import (
+            SaveStartDispatch,
+            episode_from_save,
+            prefix_saves,
+        )
+
+        if not self.plan.get("save_starts"):
+            return {i: pool.submit(packed_episode, job) for i, job in jobs.items()}
+        dispatch = SaveStartDispatch(pool, packed_episode, prefix_saves, episode_from_save)
+        self.dispatches = [*getattr(self, "dispatches", [])[-3:], (label, dispatch)]
+        return dispatch.submit(jobs, label)
+
+    def save_start_record(self, label: str) -> dict[str, Any]:
+        """What the round's record names about save starts (none without them)."""
+        if not self.plan.get("save_starts"):
+            return {}
+        stats = {"prefix_jobs": 0, "from_saves": 0, "in_full": 0, "prefix_failed": 0}
+        fell_back = 0
+        for name, dispatch in getattr(self, "dispatches", []):
+            if name == label:
+                for key in stats:
+                    stats[key] += dispatch.stats[key]
+                fell_back += dispatch.fell_back()
+        stats["failed_from_save_then_in_full"] = fell_back
+        return {"save_starts": {"version": SAVE_STARTS, **stats}}
 
     def relaunch(
         self,
@@ -2847,8 +2894,6 @@ class Trainer:
     ) -> Launched:
         """A stopped round again: its saved games as they are, every other job from its
         declaration (same world and streams, from the beginning). See entity_round_games."""
-        from spireshift.entity_game import packed_episode
-
         began = time.monotonic()
         record, games, declaration = found
         saved, aside = games.load(declaration)
@@ -2856,14 +2901,19 @@ class Trainer:
         futures: list[Future[Any]] = []
         fresh: dict[Future[Any], int] = {}
         moved = 0
+        again: dict[int, dict[str, Any]] = {}
         for index, job in enumerate(jobs):
+            if index not in saved:
+                moved += move_cut_off_probe(self.out, record["label"], job["tag"])
+                again[index] = job
+        submitted = self.submit(pool, again, record["label"])
+        for index in range(len(jobs)):
             if index in saved:
                 done: Future[dict[str, Any]] = Future()
                 done.set_result(saved[index])
                 futures.append(done)
                 continue
-            moved += move_cut_off_probe(self.out, record["label"], job["tag"])
-            future = pool.submit(packed_episode, job)
+            future = submitted[index]
             fresh[future] = index
             futures.append(future)
         del saved
@@ -4203,6 +4253,14 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             problems.append("no campfire pair's Smith side recorded its upgrade")
         if smiths.get("cancel"):
             problems.append(f"{smiths['cancel']} campfire Smith sides cancelled their upgrade")
+    if plan.get("save_starts"):
+        # Save starts: the last round's side games started from saves, and every
+        # prefix job replayed its source game.
+        starts = last.get("save_starts") or {}
+        if not starts.get("from_saves"):
+            problems.append("no side game started from a save")
+        if starts.get("prefix_failed"):
+            problems.append(f"{starts['prefix_failed']} prefix jobs failed")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {
