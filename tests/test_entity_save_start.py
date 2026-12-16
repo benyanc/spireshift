@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from functools import partial
 from typing import Any
 
 import pytest
@@ -184,6 +185,19 @@ def test_dispatch_passes_on_a_side_game_failure() -> None:
         future: Future[Any] = futures[0]
         with pytest.raises(RuntimeError):
             future.result(timeout=10)
+
+
+def test_a_side_game_cancelled_by_a_stop_still_finishes_its_future() -> None:
+    # main-v23 hung at its requested stop after round 33: side games cancelled by
+    # pool.shutdown(cancel_futures=True) left their proxy futures unfinished, and the
+    # round's game writer waited for them forever.
+    inner: Future[Any] = Future()
+    proxy: Future[Any] = Future()
+    proxy.set_running_or_notify_cancel()
+    inner.add_done_callback(partial(ss._chain, proxy=proxy))  # noqa: SLF001
+    assert inner.cancel()
+    assert proxy.done()
+    assert isinstance(proxy.exception(timeout=0), CancelledError)
 
 
 def test_a_side_game_failing_after_a_load_plays_again_in_full(

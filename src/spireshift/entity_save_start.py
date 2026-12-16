@@ -37,7 +37,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import CancelledError, Future, ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -425,6 +425,11 @@ class SaveStartDispatch:
 
 
 def _chain(inner: Future[Any], proxy: Future[Any]) -> None:
+    # A stop cancels side games that never started (pool.shutdown(cancel_futures=True)).
+    # The proxy must still finish, or the round's game writer waits for it forever.
+    if inner.cancelled():
+        proxy.set_exception(CancelledError("cancelled before it started"))
+        return
     error = inner.exception()
     if error is not None:
         proxy.set_exception(error)
