@@ -274,7 +274,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
     from spireshift.entity_frozen_view import frozen_frame
     from spireshift.native_fight_curriculum_v1 import enemy_hp
     from spireshift.native_lookahead_diagnostic_v1 import HEAD_POLICY, STARTUP, fight_step
-    from spireshift.native_qualified_learning_worker_v1 import LearningWorker
+    from spireshift.native_qualified_learning_worker_v1 import (
+        LearningWorker,
+        SavingLearningWorker,
+    )
     from spireshift.native_systematic_selectors_v2 import SelectorBridge
 
     ctx, root = WORKER["ctx"], WORKER["root"]
@@ -359,12 +362,31 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             policy = Switch(None, None, runner if explore else entity)
         else:
             raise ValueError("Declare a full run or a practice fight")
+        # Save starts (entity_save_start): a side game loads its source game's room-entry
+        # save and carries over the replay bookkeeping as it stood there.
+        resume = job.get("resume")
+        carried: dict[str, Any] | None = None
+        if resume is not None:
+            from spireshift.entity_save_start import unpack_state
+
+            if kind not in ("branch", "own_fight") or ids is None:
+                raise ValueError("Only side games on the game speedups start from saves")
+            carried = unpack_state(resume["state"], player, ids)
+            if not 0 < resume["row"] <= job["start"]["index"]:
+                raise ValueError("A save start lies after its side game's start")
+            policy.source = carried["source"]
+            policy.rows = resume["row"]
+            memory = carried["memory"]
         target.mkdir(parents=True)
         created = True
         limits = ctx["config"]["plan"]
         gate.enter_context(startup_slot(Path(job["out"]) / "startup-slots"))
         with STARTUP:
-            native = LearningWorker(ctx, target / "worker")
+            native = (
+                LearningWorker(ctx, target / "worker")
+                if resume is None
+                else SavingLearningWorker(ctx, target / "worker")
+            )
             converter = (
                 EntityConverterBridge(root, ctx["node"], target / "converter.log")
                 if speedups
@@ -396,10 +418,16 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         # ended (that fight's type comes from its first menu, owned or replayed).
         scored_at = (job.get("branch") or {}).get("score")
         encounter: Any = None
+        if carried is not None:
+            inside, here, encounter = carried["inside"], carried["here"], carried["encounter"]
         checkpoint: dict[str, Any] | None = None
         try:
             t = time.monotonic()
-            current = native.request("mount", seed=seed, timeout=25)
+            current = (
+                native.request("mount", seed=seed, timeout=25)
+                if resume is None
+                else native.request("load", seed=seed, save_json=resume["save"], timeout=30)
+            )
             timing["native"] += time.monotonic() - t
             gate.close()
             while True:

@@ -347,6 +347,8 @@ def choices_at(episode: dict[str, Any], t: int) -> int:
 
 def make_start(episode: dict[str, Any], t: int, **extra: Any) -> dict[str, Any]:
     """A start at step t of a recorded game: its seed, frame index and recorded prefix."""
+    from spireshift.entity_save_start import map_row
+
     offsets = frame_offsets(episode)
     recorded = [
         [effective_digest(blob), int(action)]
@@ -367,6 +369,8 @@ def make_start(episode: dict[str, Any], t: int, **extra: Any) -> dict[str, Any]:
         "hp": facts.get("hp"),
         "max_hp": facts.get("max_hp"),
         "kind": facts.get("kind"),
+        # Save starts (entity_save_start): the map screen before the room step t lies in.
+        "map_row": map_row(episode, t),
         **extra,
     }
 

@@ -60,7 +60,8 @@ class ByMenu:
 def test_main_v23_is_main_v22_with_committed_smith_sides() -> None:
     v22, v23 = PLANS["main-v22"], PLANS["main-v23"]
     changed = {k for k in {*v22, *v23} if v22.get(k) != v23.get(k)}
-    assert changed == {"area", "train_prefix", "continue_from", "smith_commit"}
+    # save_starts (entity_save_start) changes how side games start, not what they play.
+    assert changed == {"area", "train_prefix", "continue_from", "smith_commit", "save_starts"}
     assert v23["continue_from"] == {"area": "artifacts/entity-learning/main-v22", "round": "latest"}
     assert v23["smith_commit"] is True and v23["ppo"] == v22["ppo"]
     prefixes = [p["train_prefix"] for p in PLANS.values()]
