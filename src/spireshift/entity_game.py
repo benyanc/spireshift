@@ -365,13 +365,14 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         resume = job.get("resume")
         carried: dict[str, Any] | None = None
         if resume is not None:
-            from spireshift.entity_save_start import unpack_state
+            from spireshift.entity_save_start import adopt_prefix, unpack_state
 
             if kind not in ("branch", "own_fight") or ids is None:
                 raise ValueError("Only side games on the game speedups start from saves")
             carried = unpack_state(resume["state"], player, ids)
             if not 0 < resume["row"] <= job["start"]["index"]:
                 raise ValueError("A save start lies after its side game's start")
+            adopt_prefix(carried["source"], job["start"]["recorded"])
             policy.source = carried["source"]
             policy.rows = resume["row"]
             memory = carried["memory"]
