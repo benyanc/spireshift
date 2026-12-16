@@ -41,6 +41,26 @@ from concurrent.futures import Future, ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
+
+SAVE_SCRIPT = "engine-qualified-learning-save-worker-v1.mjs"
+
+
+def saving_worker(ctx: dict[str, Any], target: Path) -> Any:
+    """The qualified learning worker that can also save the running game and load a save
+    into a fresh process. Same contract and normal start otherwise. Kept here so the pinned
+    learning-worker module stays byte-for-byte unchanged."""
+    from spireshift import native_lifecycle_worker
+    from spireshift.native_lifecycle_worker import LifecycleWorker
+    from spireshift.native_qualified_learning_worker_v1 import LearningWorker
+
+    class SavingLearningWorker(LearningWorker):
+        def __init__(self, ctx: dict[str, Any], target: Path) -> None:
+            with patch.object(native_lifecycle_worker, "SCRIPT", SAVE_SCRIPT):
+                LifecycleWorker.__init__(self, ctx, target, fixture=False)
+
+    return SavingLearningWorker(ctx, target)
+
 
 SAVE_STARTS = "entity_save_starts_v1"
 FAILURES = "save-start-failures"
@@ -132,7 +152,6 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     from spireshift.entity_game import WORKER, load_player, recorded_source, startup_slot
     from spireshift.entity_map import MapMemory
     from spireshift.native_lookahead_diagnostic_v1 import STARTUP, fight_step
-    from spireshift.native_qualified_learning_worker_v1 import SavingLearningWorker
 
     ctx, root = WORKER["ctx"], WORKER["root"]
     rows = sorted(int(m) for m in job["map_rows"])
@@ -147,7 +166,7 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     target.mkdir(parents=True)
     saves: dict[int, dict[str, Any]] = {}
     with startup_slot(Path(job["out"]) / "startup-slots"), STARTUP:
-        native = SavingLearningWorker(ctx, target / "worker")
+        native = saving_worker(ctx, target / "worker")
         converter = EntityConverterBridge(root, ctx["node"], target / "converter.log")
     boundary = time.monotonic() + job.get("wall_seconds", 900)
     try:

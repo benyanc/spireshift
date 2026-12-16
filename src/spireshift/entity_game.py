@@ -272,12 +272,10 @@ def packed_episode(job: dict[str, Any]) -> bytes:
 def episode(job: dict[str, Any]) -> dict[str, Any]:
     """Play one declared episode in this worker; failures are returned, never retried."""
     from spireshift.entity_frozen_view import frozen_frame
+    from spireshift.entity_save_start import saving_worker
     from spireshift.native_fight_curriculum_v1 import enemy_hp
     from spireshift.native_lookahead_diagnostic_v1 import HEAD_POLICY, STARTUP, fight_step
-    from spireshift.native_qualified_learning_worker_v1 import (
-        LearningWorker,
-        SavingLearningWorker,
-    )
+    from spireshift.native_qualified_learning_worker_v1 import LearningWorker
     from spireshift.native_systematic_selectors_v2 import SelectorBridge
 
     ctx, root = WORKER["ctx"], WORKER["root"]
@@ -385,7 +383,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             native = (
                 LearningWorker(ctx, target / "worker")
                 if resume is None
-                else SavingLearningWorker(ctx, target / "worker")
+                else saving_worker(ctx, target / "worker")
             )
             converter = (
                 EntityConverterBridge(root, ctx["node"], target / "converter.log")
