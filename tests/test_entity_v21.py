@@ -426,7 +426,8 @@ def test_paired_boss_results_compare_the_same_test_games() -> None:
 def test_the_v21_settings_are_live_and_checked() -> None:
     plan = PLANS["main-v21"]
     values = entity_tuning.defaults(plan, V21, 5.3e-5, 1.5e-5)
-    assert set(values) == {"schema", *entity_tuning.ALL_FIELDS}
+    # main-v24's live pair share exists only in plans that declare it.
+    assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - set(entity_tuning.V24_FIELDS)
     assert (values["death_credit"], values["two_point_split"]) == (1.0, 0.5)
     assert values["two_point_pairs"] == sorted(plan["two_point_pairs"])
     assert values["skip_pairs"] == 48 and values["boss_starts"]["2"] == 18

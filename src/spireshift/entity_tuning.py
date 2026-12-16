@@ -157,7 +157,21 @@ V21_SETTINGS: dict[str, tuple[float, float]] = {
 }
 V21_PLAN = ("two_point_pairs",)
 V21_FIELDS = (*V21_SETTINGS, *V21_PLAN)
-ALL_FIELDS = (*FIELDS, *V17_FIELDS, *V18_FIELDS, *V19_FIELDS, *V20_FIELDS, *V21_FIELDS)
+# main-v24 (docs/entity-learning-v24.md), live in runs whose plan declares
+# ``live_branch_share``: the share of a round's policy loss outside fights that goes to
+# pair decisions (entity_ppo.Settings.branch_share). Below 1, so ordinary choices keep
+# some weight; the weight caps stay separate live fields.
+V24_SETTINGS: dict[str, tuple[float, float]] = {"branch_share": (0.0, 0.6)}
+V24_FIELDS = (*V24_SETTINGS,)
+ALL_FIELDS = (
+    *FIELDS,
+    *V17_FIELDS,
+    *V18_FIELDS,
+    *V19_FIELDS,
+    *V20_FIELDS,
+    *V21_FIELDS,
+    *V24_FIELDS,
+)
 
 
 def defaults(
@@ -213,6 +227,9 @@ def defaults(
         for name in V21_SETTINGS:
             out[name] = getattr(settings, name)
         out["two_point_pairs"] = sorted(plan.get("two_point_pairs") or [])
+    if plan.get("live_branch_share"):
+        for name in V24_SETTINGS:
+            out[name] = getattr(settings, name)
     problems = check(out, out)[1]
     if problems:
         raise ValueError(f"The declared live settings are out of bounds: {problems}")
@@ -276,6 +293,9 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V21_SETTINGS:
         ok = within(value, V21_SETTINGS[name])
         return None if ok else f"must be a number in {V21_SETTINGS[name]}"
+    if name in V24_SETTINGS:
+        ok = within(value, V24_SETTINGS[name])
+        return None if ok else f"must be a number in {V24_SETTINGS[name]}"
     if name == "boss_temperature":
         ok = within(value, TEMPERATURE_BOUNDS)
         return None if ok else f"must be a number in {TEMPERATURE_BOUNDS}"
@@ -423,7 +443,14 @@ def apply(
         settings,
         **{
             name: values[name]
-            for name in (*NUMBERS, *V17_FIELDS, *V19_SETTINGS, *V20_SETTINGS, *V21_SETTINGS)
+            for name in (
+                *NUMBERS,
+                *V17_FIELDS,
+                *V19_SETTINGS,
+                *V20_SETTINGS,
+                *V21_SETTINGS,
+                *V24_SETTINGS,
+            )
             if name in values
         },
     )

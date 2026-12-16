@@ -1098,6 +1098,35 @@ PLANS["control-v23s"] = {
     "train_prefix": "SP1RESH1FTA8FC",
     "save_starts": True,
 }
+# main-v24 (docs/entity-learning-v24.md): main-v23 with a larger share of the policy
+# loss outside fights for pair decisions (``branch_share`` 0.1 -> 0.3; both weight caps
+# 25/32 -> 64 so the share is not cut short), live in ``tuning.json``. Over main-v23's
+# first 26 rounds, the credit an ordinary game gave a choice outside fights agreed in
+# sign with that choice's own pair result 51% of the time (correlation 0.05, 4,478
+# starts), while pairs, which compare two answers from one menu on shared draws, took
+# 8.6% of that loss. Pair counts, scoring, randomness and every other setting are
+# unchanged. Continues from main-v23's latest saved state at its held rate 7.5e-5; new
+# training worlds; the same 256 fixed tests.
+PAIR_SHARE_V24 = {"branch_share": 0.3, "branch_weight_cap": 64.0, "group_weight_cap": 64.0}
+PPO_V24 = {**PLANS["main-v23"]["ppo"], **PAIR_SHARE_V24}
+PLANS["main-v24"] = {
+    **PLANS["main-v23"],
+    "area": "artifacts/entity-learning/main-v24",
+    "train_prefix": "SP1RESH1FTA8FD",
+    "continue_from": {"area": "artifacts/entity-learning/main-v23", "round": "latest"},
+    "ppo": PPO_V24,
+    "live_branch_share": True,
+}
+# Short live check of main-v24: main-v23's latest state, two tiny rounds from saves with
+# the larger pair share. Nothing is promoted.
+PLANS["control-v24"] = {
+    **PLANS["control-v23s"],
+    "area": "artifacts/entity-learning/control-v24",
+    "train_prefix": "SP1RESH1FTA8FE",
+    "continue_from": {"area": "artifacts/entity-learning/main-v23", "round": "latest"},
+    "ppo": {**PLANS["control-v23s"]["ppo"], **PAIR_SHARE_V24},
+    "live_branch_share": True,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -4265,6 +4294,18 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         fell_back = starts.get("failed_from_save_then_in_full") or 0
         if fell_back * 4 > (starts.get("from_saves") or 0):
             problems.append(f"{fell_back} of {starts.get('from_saves')} save starts fell back")
+    if plan.get("live_branch_share"):
+        # main-v24: the pair share is live, and pairs took a matching share of the last
+        # round's loss outside fights (at least half the declared share; replays and the
+        # caps keep it a little under).
+        for entry in rounds:
+            values = (entry.get("tuning") or {}).get("values") or {}
+            if not all(name in values for name in entity_tuning.V24_FIELDS):
+                problems.append(f"round {entry.get('round')}: the v24 settings are not live")
+        share = float((plan.get("ppo") or {}).get("branch_share") or 0.0)
+        taken = ((last.get("fit") or {}).get("branch") or {}).get("share_of_big_picture_loss")
+        if taken is None or taken < 0.5 * share:
+            problems.append(f"pairs took {taken} of the loss outside fights (declared {share})")
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {
