@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from spireshift.entity_policy import (
+    card_identity,
     distinct_cards,
     effective_digest,
     potion_answers,
@@ -38,6 +39,7 @@ from spireshift.entity_policy import (
     rest_answers,
     skip_answers,
     unpack,
+    upgrade_answers,
 )
 
 SOURCES_SCHEMA = "entity-own-sources-v1"
@@ -231,6 +233,21 @@ def distinct_pick_menu(episode: dict[str, Any], t: int, pick: str) -> bool:
     if not pick_menu(episode, t, pick):
         return False
     return distinct_cards(unpack(episode["steps"][t]["factors"][0][0])) >= 2
+
+
+def real_card_menu(episode: dict[str, Any], t: int, pick: str | None = None) -> bool:
+    """main-v25: a card menu (a ``pick_menu`` when ``pick`` is given) that offers at least
+    two different cards among the answers that do not cancel it, so both sides of its
+    pair can take a real card."""
+    if len(episode["steps"][t]["factors"]) != 1:
+        return False
+    if pick is not None and not pick_menu(episode, t, pick):
+        return False
+    public = unpack(episode["steps"][t]["factors"][0][0])
+    candidates = public["candidates"]
+    keep = upgrade_answers(public)
+    pool = range(len(candidates)) if keep is None else keep
+    return len({card_identity(candidates[i]) for i in pool}) >= 2
 
 
 def hp_fraction(episode: dict[str, Any], t: int) -> float | None:
@@ -453,11 +470,19 @@ def select_sources(
                 lambda g, t: choices_at(g, t) >= 2,
                 rng,
             )
+        elif kind == "card_selection" and plan.get("real_card_pairs"):
+            # main-v25: two different real cards (no cancel side; PickPairChooser).
+            picked = draw(eligible, count, real_card_menu, rng)
         else:
             picked = draw(eligible, count, lambda g, t: choices_at(g, t) >= 2, rng)
         if len(picked) < count:
             shortfall[f"branch:{kind}"] = count - len(picked)
-        branches.extend(make_start(g, t, type="branch") for g, t in picked)
+        cards: dict[str, Any] = (
+            {"card_pick": True, "distinct": True}
+            if kind == "card_selection" and plan.get("real_card_pairs")
+            else {}
+        )
+        branches.extend(make_start(g, t, type="branch", **cards) for g, t in picked)
     for pick, count in sorted((plan.get("pick_pairs") or {}).items()):
         # main-v14: two different card picks, both drawn from the policy, at removal or
         # upgrade menus (an ordinary pair; card_selection pairs draw from every kind).
@@ -467,7 +492,12 @@ def select_sources(
             raise ValueError(f"Unknown card-pick pair: {pick}")
         distinct = bool(plan.get("pick_distinct"))
         eligible = [(g, t) for g in games for t in branch_points(g, ("card_selection",))]
-        picked = draw(eligible, count, pick_test(pick, distinct), rng)
+        test = (
+            (lambda g, t, p=pick: real_card_menu(g, t, p))
+            if plan.get("real_card_pairs")
+            else pick_test(pick, distinct)
+        )
+        picked = draw(eligible, count, test, rng)
         if len(picked) < count:
             shortfall[f"pick:{pick}"] = count - len(picked)
         extra = {"distinct": True} if distinct else {}
@@ -519,6 +549,8 @@ def select_sources(
         # main-v19: rest or something else (Smith) at rest sites offering both, at a
         # declared HP fraction or more, below full HP (a grouped pair, group "rest").
         floor = float((plan.get("rest_site_hp") or {}).get("at_least", 0.7))
+        # main-v25: rest pairs at their own HP floor (main-v24's came from 40% up).
+        floor = float(plan.get("rest_pair_hp", floor))
         eligible = [
             (g, t)
             for g in games
@@ -528,7 +560,9 @@ def select_sources(
         picked = draw(eligible, rests, rest_menu, rng)
         if len(picked) < rests:
             shortfall["rest"] = rests - len(picked)
-        branches.extend(make_start(g, t, type="branch", group="rest") for g, t in picked)
+        # main-v25 ("three_way"): rest, Smith with one card, Smith with another.
+        three = {"triple": True} if "rest" in (plan.get("three_way") or ()) else {}
+        branches.extend(make_start(g, t, type="branch", group="rest", **three) for g, t in picked)
     skips = int(plan.get("skip_pairs") or 0)
     if skips:
         # main-v20: skip or take at card rewards offering Skip and cards only (a grouped
@@ -550,7 +584,9 @@ def select_sources(
                 picked.append((g, t))
         if len(picked) < removals:
             shortfall["removal"] = removals - len(picked)
-        branches.extend(make_start(g, t, type="branch", group="remove") for g, t in picked)
+        # main-v25 ("three_way"): no removal, removing one card, removing another.
+        three = {"triple": True} if "remove" in (plan.get("three_way") or ()) else {}
+        branches.extend(make_start(g, t, type="branch", group="remove", **three) for g, t in picked)
     return {
         "schema_version": SOURCES_SCHEMA,
         "from_round": from_round,

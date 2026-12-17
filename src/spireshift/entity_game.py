@@ -347,17 +347,20 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             policy = Switch(recorded_source(player, job, ids), job["start"], brancher)
         elif kind == "run":
             explore = float(job.get("explore_removal") or 0.0)
+            finish = bool(job.get("finish_removal"))
 
             def runner(guard: CycleGuard | None) -> EntityAnswer:
                 # main-v19: a training run may draw the shop's card removal more often
-                # (Chooser.explore_removal); its recorded probabilities say so.
+                # (Chooser.explore_removal); its recorded probabilities say so. main-v25:
+                # a removal it takes is finished (Chooser.finish_removal).
                 answer = entity(guard)
                 chooser = answer.core.chooser
                 assert isinstance(chooser, Chooser)
                 chooser.explore_removal = explore
+                chooser.finish_removal = finish
                 return answer
 
-            policy = Switch(None, None, runner if explore else entity)
+            policy = Switch(None, None, runner if explore or finish else entity)
         else:
             raise ValueError("Declare a full run or a practice fight")
         # Save starts (entity_save_start): a side game loads its source game's room-entry
@@ -612,6 +615,9 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         else:
             shutil.rmtree(target)  # determined by its declaration; failures stay on disk
         steps = answer.steps
+        # main-v25: a pair side's follow-through and a three-way pair's card pick.
+        paired = pair_report(answer, steps) if kind == "branch" else {}
+        keep = (paired.get("pick") or {}).get("step")
         return {
             "schema_version": SCHEMA,
             "tag": job["tag"],
@@ -633,7 +639,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             ),
             **(hold_report(answer) if (job.get("branch") or {}).get("hold") else {}),
             "decisions": len(steps),
-            "steps": recorded_steps(steps, job.get("record", True)),
+            "steps": recorded_steps(steps, job.get("record", True), keep),
+            **paired,
             "final_public": None if final_public is None else pack(final_public),
             "maximum_floor": max([s.facts["floor"] for s in steps], default=None),
             "completed_acts": completed_acts(fights),
@@ -970,12 +977,44 @@ def serialize(step: Step) -> dict[str, Any]:
     }
 
 
-def recorded_steps(steps: list[Step], record: bool | str) -> list[dict[str, Any]]:
+def recorded_steps(
+    steps: list[Step], record: bool | str, keep: int | None = None
+) -> list[dict[str, Any]]:
     """Every step whole; none (a test panel); or, for a branch, its first decision
-    whole and only the public facts of the rest (the learner needs nothing more)."""
+    whole and only the public facts of the rest (the learner needs nothing more), except
+    a three-way pair's card pick (step ``keep``, main-v25), also kept whole."""
     if record == "branch":
-        return [serialize(s) for s in steps[:1]] + [{"facts": s.facts} for s in steps[1:]]
+        return [serialize(s) for s in steps[:1]] + [
+            serialize(s) if k == keep else {"facts": s.facts} for k, s in enumerate(steps[1:], 1)
+        ]
     return [serialize(s) for s in steps] if record else []
+
+
+def pair_report(answer: EntityAnswer, steps: list[Step]) -> dict[str, Any]:
+    """main-v25: whether a pair side that committed to a removal, an upgrade or a card
+    finished it ("follow_through"), and a three-way pair's card pick: its step (when
+    it is the single native answer the chooser drew; else None), card label, the card
+    pair's weight and the partner's card probability."""
+    chooser = answer.core.chooser
+    if not isinstance(chooser, PairChooser):
+        return {}
+    out: dict[str, Any] = {}
+    if chooser.finished is not None:
+        out["follow_through"] = "finished" if chooser.finished else "unfinished"
+    if chooser.partner is not None and chooser.pick_draw is not None:
+        k = 1 + chooser.pick_draw
+        aligned = (
+            0 < k < len(steps)
+            and len(steps[k].factors) == 1
+            and steps[k].factors[0][1] == chooser.pick_answer
+        )
+        out["pick"] = {
+            "step": k if aligned else None,
+            "card": chooser.pick_card,
+            "weight": chooser.pick_weight,
+            "prob": chooser.pick_prob,
+        }
+    return out
 
 
 def hold_report(answer: EntityAnswer) -> dict[str, Any]:

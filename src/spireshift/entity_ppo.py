@@ -180,6 +180,11 @@ class Settings:
     # this share of their result at the menu after their next elite or boss fight and the
     # rest at the end of their game.
     two_point_split: float = 0.5
+    # main-v25: each pair type (its menu, and a three-way pair's card pick) gets its own
+    # weight in the pair loss: an equal share of the pairs' budget split over its steps
+    # (at most the weight caps), with advantages scaled within the type. False: the
+    # grouped/ordinary multipliers of main-v13.
+    type_weights: bool = False
 
 
 def reward_id(settings: Settings) -> str:
@@ -211,6 +216,7 @@ class Prepared:
     replays: int = 1  # pairs played from this decision's start (they share its weight)
     in_fight: bool = False  # a branch decision made inside a fight (fight entropy)
     episode: int = -1  # main-v17: its episode's index in the round (-1: a branch step)
+    pair_type: str = ""  # main-v25 (``type_weights``): the pair's menu, "<menu>:card" for picks
 
 
 # Every this-many shipped encodings, the learner re-encodes the recorded menu and
@@ -579,6 +585,10 @@ def prepare(
     for i, episode in enumerate(episodes):
         branch = episode.get("kind") == "branch"
         recorded = episode["steps"][:1] if branch else episode["steps"]
+        pick = episode.get("pick") or {}
+        if branch and pick.get("step") is not None:
+            # main-v25: a three-way pair's card pick, its second learned step.
+            recorded = [episode["steps"][0], episode["steps"][int(pick["step"])]]
         steps = [
             Prepared(
                 check.factors(s),
@@ -1083,6 +1093,8 @@ def branch_credit(
     also reports its whole result, to check that score (reports only).
     """
     sides: dict[str, dict[int, tuple[Prepared, float, tuple[int, ...], float, dict[str, Any]]]] = {}
+    # main-v25: a three-way pair's card-pick steps, by pair and side.
+    card_steps: dict[str, dict[int, Prepared]] = {}
     whole: dict[str, dict[int, float]] = {}
     unweighted = 0
     for steps, episode, next_facts, index in branches:
@@ -1113,6 +1125,10 @@ def branch_credit(
             split = settings.two_point_split if score == "two_point" else 1.0
             result = split * at_mark + (1.0 - split) * result
         answer = tuple(int(action) for _, action in episode["steps"][0]["factors"])
+        if len(steps) > 1:
+            card_steps.setdefault(episode["branch"]["pair"], {})[episode["branch"]["side"]] = steps[
+                1
+            ]
         sides.setdefault(episode["branch"]["pair"], {})[episode["branch"]["side"]] = (
             steps[0],
             result,
@@ -1131,8 +1147,12 @@ def branch_credit(
     signed: dict[str, list[float]] = {}
     gaps: list[float] = []
     checks: list[tuple[float, float]] = []
+    triples = 0
+    card_pairs: list[tuple[Prepared, Prepared, str]] = []
+    follow: dict[str, Counter[str]] = {}
     for key, pair in sides.items():
-        if sorted(pair) != [0, 1]:
+        twin = pair.get(2)
+        if sorted(pair) not in ([0, 1], [0, 1, 2]):
             unpaired += 1
             continue
         (a, ra, xa, wa, ea), (b, rb, xb, wb, eb) = pair[0], pair[1]
@@ -1146,6 +1166,69 @@ def branch_credit(
             same += xa == xb  # neither happens when both sides drew as a pair
             mismatched += xa != xb
             continue
+        menu = ea["branch"].get("menu")
+        for e in (ea, eb, *([] if twin is None else [twin[4]])):
+            if e.get("follow_through"):
+                follow.setdefault(str(menu), Counter())[e["follow_through"]] += 1
+        # main-v25: a three-way pair. Side 2 repeated side ``partner``'s first answer and
+        # then took a different card than the partner (``PairChooser.pick``). For two
+        # cards drawn without replacement, p_A R_A + (1 - p_A) R_B (p_A: the partner's
+        # card probability) is an unbiased estimate of that answer's result: the
+        # partner's step takes the p_A part of its credit and side 2's the rest, on the
+        # same answer. The two card picks then form an ordinary pair of their own.
+        share, twin_credit = 1.0, None
+        partner = int(ea["branch"].get("partner", -1))
+        if twin is not None:
+            t, rt, xt, wt, et = twin
+            px, pe = (xa, ea) if partner == 0 else (xb, eb)
+            ok = (
+                group is not None
+                and partner in (0, 1)
+                and xt == px
+                and math.isclose(wt, wa, rel_tol=1e-9)
+            )
+            picks = [(pe.get("pick") or {}), (et.get("pick") or {})]
+            cards = card_steps.get(key) or {}
+            if not ok:
+                mismatched += 1
+            elif (
+                all(p.get("step") is not None and p.get("weight") for p in picks)
+                and partner in cards
+                and 2 in cards
+                and math.isclose(picks[0]["weight"], picks[1]["weight"], rel_tol=1e-9)
+                and pe["steps"][picks[0]["step"]]["factors"]
+                != et["steps"][picks[1]["step"]]["factors"]
+            ):
+                triples += 1
+                share = float(picks[0]["prob"])
+                rp = ra if partner == 0 else rb
+                twin_credit = (t, rt, share)
+                estimate = share * rp + (1.0 - share) * rt
+                ra, rb = (estimate, rb) if partner == 0 else (ra, estimate)
+                cp, ct = cards[partner], cards[2]
+                w = float(picks[0]["weight"])
+                cp.advantage, ct.advantage = w * (rp - rt), w * (rt - rp)
+                card_tied = abs(rp - rt) <= PAIR_TIE
+                card_menu = f"{menu}:card"
+                if not (settings.drop_tied_pairs and card_tied):
+                    card_pairs.append((cp, ct, card_menu))
+                    row = by_menu.setdefault(card_menu, {"compared": 0, "gaps": []})
+                    row["compared"] += 1
+                    row["gaps"].append(abs(rp - rt))
+                    better, worse = (picks[0], picks[1]) if rp > rt else (picks[1], picks[0])
+                    detail.append(
+                        {
+                            "menu": card_menu,
+                            **(
+                                {"tie": "card", "answers": [picks[0]["card"], picks[1]["card"]]}
+                                if card_tied
+                                else {"better": better["card"], "worse": worse["card"]}
+                            ),
+                            "gap": round(abs(rp - rt), 4),
+                        }
+                    )
+                else:
+                    ties[card_menu] = ties.get(card_menu, 0) + 1
         tied = abs(ra - rb) <= PAIR_TIE
         if tied:
             kind = tie_kind(ea, eb)
@@ -1170,6 +1253,12 @@ def branch_credit(
             # answers.
             baseline = 0.5 * (a.behavior_value + b.behavior_value)
             a.advantage, b.advantage = wa * (ra - baseline), (1 - wa) * (rb - baseline)
+            if twin_credit is not None:
+                t, rt, share = twin_credit
+                g = wa if partner == 0 else 1 - wa
+                p_step, p_result = (a, pair[0][1]) if partner == 0 else (b, pair[1][1])
+                p_step.advantage = g * share * (p_result - baseline)
+                t.advantage = g * (1 - share) * (rt - baseline)
             a.potion = b.potion = bool(potion)
             a.removal = b.removal = group == "remove"
             # main-v18: buy-or-not shop pairs, with G the menu's purchases.
@@ -1179,16 +1268,21 @@ def branch_credit(
             # main-v20: skip-or-take card-reward pairs, with G the menu's Skip answer.
             a.skip = b.skip = group == "skip"
             a.in_fight = b.in_fight = bool(ea["steps"][0]["facts"].get("in_fight"))
+            if twin_credit is not None:
+                t = twin_credit[0]
+                t.potion, t.removal, t.purchase = a.potion, a.removal, a.purchase
+                t.rest, t.skip, t.in_fight = a.rest, a.skip, a.in_fight
         else:
             # Unbiased credit for two answers drawn without replacement (``pair_weight``).
             a.advantage, b.advantage = wa * (ra - rb), wa * (rb - ra)
         gaps.append(abs(ra - rb))
+        if settings.type_weights:
+            a.pair_type = b.pair_type = str(ea["branch"].get("menu"))
         if pair_results is not None:
             # main-v17: for the credit check (``credit_check``).
             pair_results.append(
                 {"start": ea["branch"].get("start"), "answers": [xa, xb], "results": [ra, rb]}
             )
-        menu = ea["branch"].get("menu")
         row = by_menu.setdefault(str(menu), {"compared": 0, "gaps": []})
         row["compared"] += 1
         row["gaps"].append(abs(ra - rb))
@@ -1231,12 +1325,25 @@ def branch_credit(
             cards = row.setdefault("smith_cards", {})
             tally = cards.setdefault(smith, {"smith_better": 0, "other_better": 0, "ties": 0})
             tally[outcome] += 1
-        for step in (a, b):
+        extra = [] if twin_credit is None else [twin_credit[0]]
+        for step in (a, b, *extra):
             step.branch = step.big_picture = True
             step.target = step.behavior_value
             step.value_mask = 0.0
             step.auxiliary_mask = [0.0] * SIDE_TARGETS
-        out.extend((a, b))
+            if settings.type_weights:
+                step.pair_type = str(menu)
+        out.extend((a, b, *extra))
+    for cp, ct, card_menu in card_pairs:
+        for step in (cp, ct):
+            step.branch = step.big_picture = True
+            step.target = step.behavior_value
+            step.value_mask = 0.0
+            step.auxiliary_mask = [0.0] * SIDE_TARGETS
+            step.replays = 1
+            if settings.type_weights:
+                step.pair_type = card_menu
+        out.extend((cp, ct))
     if report is not None:
         report.update(
             pairs=len(sides),
@@ -1269,6 +1376,12 @@ def branch_credit(
             },
             ties={k: dict(sorted(v.items())) for k, v in sorted(tie_kinds.items())},
             compared_pairs=detail,
+            **({"three_way": {"pairs": triples, "card_pairs": len(card_pairs)}} if triples else {}),
+            **(
+                {"follow_through": {k: dict(sorted(v.items())) for k, v in sorted(follow.items())}}
+                if follow
+                else {}
+            ),
         )
     return out
 
@@ -1569,7 +1682,9 @@ class Minibatch:
 
 def pair_scale(step: Prepared) -> str:
     """The scale group of a paired branch step: potion, removal, purchase (main-v18) or
-    an ordinary pair."""
+    an ordinary pair; main-v25 (``type_weights``): its own pair type."""
+    if step.pair_type:
+        return f"type:{step.pair_type}"
     if step.potion:
         return "potion"
     if step.removal:
@@ -1739,7 +1854,8 @@ def fit(
         # Each pair's two advantages are opposite, so the group mean is zero by design.
         # Potion pairs (credited against the critic) are scaled on their own, unshifted:
         # a shift would change their unbiased estimate.
-        for key in ("branch", "potion", "removal", "purchase", "rest", "skip"):
+        typed = sorted({pair_scale(s) for s in paired if s.pair_type})
+        for key in ("branch", "potion", "removal", "purchase", "rest", "skip", *typed):
             members = [s for s in paired if pair_scale(s) == key]
             gaps = np.array([s.advantage for s in members] or [0.0])
             scale[key] = (0.0, float(np.sqrt((gaps**2).mean())) + 1e-8)
@@ -1758,6 +1874,34 @@ def fit(
             s.weight = (
                 grouped if s.potion or s.removal or s.purchase or s.rest or s.skip else multiplier
             ) / s.replays
+        type_report: dict[str, Any] = {}
+        if settings.type_weights:
+            # main-v25: every pair type an equal share of the pairs' budget (the same total
+            # as above), split over its steps; at most the cap of its kind per step.
+            budget = uncapped * len(paired)
+            counts = Counter(s.pair_type for s in paired)
+            per_type: dict[str, float] = {}
+            for name, n in counts.items():
+                kind = [s for s in paired if s.pair_type == name]
+                is_grouped = any(
+                    s.potion or s.removal or s.purchase or s.rest or s.skip for s in kind
+                )
+                cap = (
+                    settings.group_weight_cap
+                    if is_grouped and settings.group_weight_cap is not None
+                    else settings.branch_weight_cap
+                )
+                per_type[name] = min(cap, budget / (len(counts) * n))
+            for s in paired:
+                s.weight = per_type[s.pair_type]
+            type_report = {
+                name or "untyped": {
+                    "steps": counts[name],
+                    "weight": round(per_type[name], 3),
+                    "advantage_rms": round(scale[f"type:{name}"][1], 5) if name else None,
+                }
+                for name in sorted(counts)
+            }
         total = math.fsum(s.weight for s in paired)
         branch_stats = {
             "steps": len(paired),
@@ -1768,6 +1912,25 @@ def fit(
             "removal_advantage_rms": scale["removal"][1],
             "weight_multiplier": round(multiplier, 3),
             "group_weight_multiplier": round(grouped, 3),
+            **(
+                {
+                    "types": {
+                        name: {
+                            **row,
+                            "share_of_big_picture_loss": round(
+                                math.fsum(
+                                    s.weight for s in paired if (s.pair_type or "untyped") == name
+                                )
+                                / (total + ordinary),
+                                4,
+                            ),
+                        }
+                        for name, row in type_report.items()
+                    }
+                }
+                if type_report
+                else {}
+            ),
             "share_of_big_picture_loss": round(total / (total + ordinary), 4),
             "potion_share_of_big_picture_loss": round(
                 math.fsum(s.weight for s in paired if s.potion) / (total + ordinary), 4

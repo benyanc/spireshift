@@ -167,6 +167,12 @@ class Chooser:
     # plain policy). The recorded probability is that of the mixture actually drawn
     # from, so the update weighs the step by policy / mixture like any other.
     explore_removal: float = 0.0
+    # main-v25: a training run that takes the shop's card removal finishes it: until it
+    # confirms a card, its card menus draw from the policy over the answers that do not
+    # cancel (the card is still the policy's; the recorded probability is that of the
+    # restricted draw, so the update weighs those steps by policy / restricted).
+    finish_removal: bool = False
+    removing: bool = False
     # The current menu's Rest answers at a rest site offering Smith (main-v19).
     rests: tuple[int, ...] = ()
     # The current menu's Skip answer at a card reward offering only cards (main-v20).
@@ -241,10 +247,21 @@ class Chooser:
 
     def restricted(self, effective: dict[str, Any]) -> tuple[int, ...] | None:
         """The answers this menu's draw is limited to, or None for the whole policy."""
-        return None
+        if not self.removing:
+            return None
+        allowed = upgrade_answers(effective)
+        if allowed is None:
+            self.removing = False  # the removal's card menus are over
+        return allowed
 
     def answered(self, effective: dict[str, Any], selected: int) -> None:
-        """Called with each menu's answer (``PairChooser`` follows a committed Smith)."""
+        """Called with each menu's answer (``PairChooser`` follows a committed Smith;
+        main-v25: a training run follows a removal it took to its confirm)."""
+        if self.removing:
+            if str(effective["candidates"][selected].get("verb")) == "confirm":
+                self.removing = False
+        elif self.finish_removal and selected in self.removals:
+            self.removing = True
 
     def select(self, logs: list[float], key: str) -> int:
         if self.model.greedy:
@@ -352,6 +369,21 @@ def most_likely(logs: list[float], allowed: Sequence[int]) -> int:
     return max(allowed, key=lambda i: (logs[i], -i))
 
 
+def restricted_probs(logs: list[float], allowed: Sequence[int]) -> dict[int, float]:
+    """main-v25: the policy's probabilities renormalized over ``allowed``. When every
+    allowed answer has probability 0, the one ``sample_within`` takes gets 1."""
+    scale = math.fsum(math.exp(logs[i]) for i in allowed)
+    if not scale > 0.0:
+        only = most_likely(logs, allowed)
+        return {i: 1.0 if i == only else 0.0 for i in allowed}
+    return {i: math.exp(logs[i]) / scale for i in allowed}
+
+
+def closed_weight(pa: float, pb: float) -> float:
+    """``pair_weight``'s closed form on two answers' probabilities."""
+    return 1.0 / (1.0 / max(1e-12, 1.0 - pa) + 1.0 / max(1e-12, 1.0 - pb))
+
+
 def pair_weight(logs: list[float], a: int, b: int) -> float:
     """Credit weight of two answers drawn from the policy without replacement.
 
@@ -390,34 +422,153 @@ class PairChooser(Chooser):
     # made to Smith where the policy would rest cancelled and rested, and the pair
     # compared two rests under the label Smith.
     commit_upgrade: bool = False
+    # ``upgrading``: the side is committed to finish what its first answer opened (a
+    # Smith's upgrade; main-v25 also a removal, or a picked card's confirm).
     upgrading: bool = False
     first_answered: bool = False
+    # main-v25 (docs/entity-learning-v25.md). ``commit_removal``: a removal pair's side
+    # that opens the shop's card removal finishes it, as a Smith side finishes its
+    # upgrade. ``no_cancel``: at a card menu offering a cancel (which card to remove,
+    # upgrade or pick), both first draws come from the policy over the answers that do
+    # not cancel, and each side then confirms its card. ``among`` "buy": a shop pair's
+    # two first draws are two of the menu's purchases. In each case ``weight`` is
+    # ``pair_weight``'s closed form on the two answers' probabilities renormalized over
+    # the allowed answers: with opposite advantages, the normalizer's gradient cancels, so
+    # the pair is an unbiased estimate of the gradient of the restricted policy (which of
+    # the allowed answers to prefer). The recorded probability stays the policy's own.
+    commit_removal: bool = False
+    no_cancel: bool = False
+    among: str | None = None
+    # main-v25 three-way pairs: side 2 repeats side ``partner``'s first answer (the removal
+    # or the Smith). Both then reach the same card menu; the partner draws its card from
+    # the policy over the cards (the shared stream), side 2 a different card. The pick's
+    # common-stream draw, answer, card label, weight and the partner's card probability
+    # are kept for the credit (entity_ppo.branch_credit).
+    partner: int | None = None
+    pick_pending: bool = False
+    pick_draw: int | None = None
+    pick_answer: int | None = None
+    pick_card: str | None = None
+    pick_weight: float | None = None
+    pick_prob: float | None = None
+    # main-v25 (reports): None when the side never committed, else whether it finished:
+    # confirmed, or answered a card menu that then closed (it could not cancel).
+    finished: bool | None = None
+    carded: bool = False
 
     def restricted(self, effective: dict[str, Any]) -> tuple[int, ...] | None:
-        if not self.upgrading:
-            return None
+        if not self.upgrading or self.pick_pending:
+            return None  # a three-way pair's card pick draws in ``select_menu``
         allowed = upgrade_answers(effective)
         if allowed is None:
             self.upgrading = False  # the upgrade menu is over (or was never offered)
+            if self.carded:
+                self.finished = True
         return allowed
 
     def answered(self, effective: dict[str, Any], selected: int) -> None:
         candidate = effective["candidates"][selected]
+        verb = str(candidate.get("verb"))
         if not self.first_answered:
             # Only the branch menu's own Smith commits; later campfires are ordinary.
             self.first_answered = True
             kind = effective["context"]["interaction"].get("kind")
             smith = kind == "rest_site" and candidate.get("label") == "Smith"
-            self.upgrading = self.commit_upgrade and smith
-        elif self.upgrading and str(candidate.get("verb")) == "confirm":
+            removal = selected in self.removals
+            card = (
+                self.no_cancel
+                and upgrade_answers(effective) is not None
+                and verb not in ("cancel", "confirm")
+            )
+            opened = (self.commit_upgrade and smith) or (self.commit_removal and removal)
+            self.upgrading = opened or card
+            if self.upgrading:
+                self.finished = False
+            self.carded = card
+            self.pick_pending = opened and self.partner is not None
+        elif self.upgrading and verb == "confirm":
             self.upgrading = False
+            self.finished = True
+        elif self.upgrading:
+            self.carded = True
+
+    def select_menu(self, effective: dict[str, Any], logs: list[float], key: str) -> int:
+        if self.pick_pending and not self.model.greedy:
+            self.pick_pending = False
+            allowed = upgrade_answers(effective)
+            if allowed is not None:
+                return self.pick(effective, logs, key, allowed)
+            self.upgrading = False  # no card menu followed (nothing to upgrade or remove)
+            if self.carded:
+                self.finished = True
+        if self.pair is not None and not self.model.greedy:
+            allowed = (
+                self.purchases
+                if self.among == "buy"
+                else upgrade_answers(effective)
+                if self.no_cancel
+                else None
+            )
+            if allowed is not None:
+                return self.draw_among(logs, key, allowed)
+        return super().select_menu(effective, logs, key)
+
+    def own_first_key(self) -> str:
+        """The first draw's key: side 0 and 1 draw on their pair streams, side 2 (a
+        three-way pair's) on its own stream."""
+        assert self.pair is not None
+        own = self.pair[self.side] if self.side < 2 else self.seed
+        return f"{CONTRACT}|{own}|0"
+
+    def draw_among(self, logs: list[float], key: str, allowed: Sequence[int]) -> int:
+        """main-v25: the pair's two first answers, drawn without replacement from the
+        policy restricted to ``allowed``."""
+        assert self.pair is not None
+        if key != self.own_first_key():
+            raise ValueError("A branch's first answer must be its stream's first draw")
+        if len(allowed) < 2:
+            raise ValueError("A pair's menu must offer two answers it may draw")
+        first = sample_within(logs, tuple(allowed), uniform(f"{CONTRACT}|{self.pair[0]}|0"))
+        rest = tuple(i for i in allowed if i != first)
+        second = sample_within(logs, rest, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
+        probs = restricted_probs(logs, allowed)
+        self.weight = closed_weight(probs[first], probs[second])
+        self.pair = None
+        return (first, second)[self.side]
+
+    def pick(
+        self, effective: dict[str, Any], logs: list[float], key: str, allowed: Sequence[int]
+    ) -> int:
+        """main-v25: a three-way pair's card pick (after the removal or the Smith). The
+        partner's card is its policy's draw over the cards on the shared stream; side 2
+        computes that draw too and takes a different card (``card_identity``), drawn from
+        the policy over the other cards. Without a different card, side 2 takes the
+        partner's (the two games are then the same; no card pair is formed)."""
+        candidates = effective["candidates"]
+        cards = {i: card_identity(candidates[i]) for i in allowed}
+        first = sample_within(logs, tuple(allowed), uniform(key))
+        others = tuple(i for i in allowed if cards[i] != cards[first])
+        probs = restricted_probs(logs, allowed)
+        pa = math.fsum(probs[i] for i in allowed if cards[i] == cards[first])
+        chosen = first
+        if others:
+            second = sample_within(logs, others, uniform(f"{key}|twin"))
+            pb = math.fsum(probs[i] for i in allowed if cards[i] == cards[second])
+            self.pick_weight = closed_weight(pa, pb)
+            self.pick_prob = pa
+            if self.side == 2:
+                chosen = second
+        self.pick_draw = self.draws - 1
+        self.pick_answer = chosen
+        self.pick_card = str(candidates[chosen].get("label") or "")
+        return chosen
 
     def select(self, logs: list[float], key: str) -> int:
         if self.pair is None or self.model.greedy or len(logs) < 2:
             if self.pair is not None and self.group is not None:
                 raise ValueError("A grouped pair's menu must offer two groups of answers")
             return super().select(logs, key)
-        if key != f"{CONTRACT}|{self.pair[self.side]}|0":
+        if key != self.own_first_key():
             raise ValueError("A branch's first answer must be its stream's first draw")
         if self.group is not None:
             use, discard = self.potions
@@ -436,7 +587,8 @@ class PairChooser(Chooser):
             second = sample_within(logs, others, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
             self.weight = math.fsum(math.exp(logs[i]) for i in group)
             self.pair = None
-            return (first, second)[self.side]
+            # main-v25: side 2 of a three-way pair repeats its partner's answer.
+            return (first, second)[self.side if self.side < 2 else int(self.partner or 0)]
         first = sample(logs, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
         second = sample(logs, uniform(f"{CONTRACT}|{self.pair[1]}|0"), excluded=first)
         self.weight = pair_weight(logs, first, second)
@@ -591,6 +743,20 @@ class PickPairChooser(PairChooser):
         if key != f"{CONTRACT}|{self.pair[self.side]}|0":
             raise ValueError("A branch's first answer must be its stream's first draw")
         cards = [card_identity(c) for c in candidates]
+        if self.no_cancel and (keep := upgrade_answers(effective)) is not None:
+            # main-v25: both cards come from the answers that do not cancel; their
+            # probabilities are renormalized over those answers.
+            first = sample_within(logs, keep, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
+            others = [i for i in keep if cards[i] != cards[first]]
+            if not others:
+                raise ValueError("A card-pick pair's menu must offer two different cards")
+            second = sample_within(logs, others, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
+            probs = restricted_probs(logs, keep)
+            pa = math.fsum(probs[i] for i in keep if cards[i] == cards[first])
+            pb = math.fsum(probs[i] for i in keep if cards[i] == cards[second])
+            self.weight = closed_weight(pa, pb)
+            self.pair = None
+            return (first, second)[self.side]
         first = sample(logs[:n], uniform(f"{CONTRACT}|{self.pair[0]}|0"))
         others = [i for i in range(n) if cards[i] != cards[first]]
         if not others:
@@ -615,7 +781,7 @@ def pair_chooser(
         HoldPairChooser
         if branch.get("hold")
         else PickPairChooser
-        if branch.get("pick") and branch.get("distinct")
+        if (branch.get("pick") or branch.get("card_pick")) and branch.get("distinct")
         else PairChooser
     )
     if branch.get("hold_until"):
@@ -623,6 +789,15 @@ def pair_chooser(
     group = branch.get("group") or branch.get("potion")
     if branch.get("commit_upgrade"):
         extra = {**extra, "commit_upgrade": True}
+    # main-v25: committed removals, no-cancel card pairs, buy-vs-buy shop pairs and the
+    # three-way pairs' partner side.
+    for flag in ("commit_removal", "no_cancel"):
+        if branch.get(flag):
+            extra = {**extra, flag: True}
+    if branch.get("among"):
+        extra = {**extra, "among": str(branch["among"])}
+    if branch.get("partner") is not None:
+        extra = {**extra, "partner": int(branch["partner"])}
     return kind(
         model,
         job["stream"],
