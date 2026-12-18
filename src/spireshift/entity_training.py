@@ -4870,7 +4870,17 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         if starts.get("prefix_failed"):
             problems.append(f"{starts['prefix_failed']} prefix jobs failed")
         # A few loads may fall back (the crystal grid, The Trial); most must not.
+        # main-v27: fallbacks at an event known to fail after any save load
+        # (entity_save_start.unsafe_fallbacks; EVENT.CRYSTAL_SPHERE) are counted apart:
+        # they replay in full, the same games, and a tiny control's few worlds can meet it
+        # often (control-v27: 22 of 74, all Crystal Sphere; main-v26 ~5% of starts).
+        from spireshift.entity_save_start import unsafe_fallbacks
+
         fell_back = starts.get("failed_from_save_then_in_full") or 0
+        if fell_back and plan.get("area") and last.get("round") is not None:
+            fell_back -= min(
+                fell_back, unsafe_fallbacks(Path(plan["area"]), f"r{int(last['round']):04d}")
+            )
         if fell_back * 4 > (starts.get("from_saves") or 0):
             problems.append(f"{fell_back} of {starts.get('from_saves')} save starts fell back")
     if plan.get("live_branch_share"):

@@ -6,6 +6,7 @@ import json
 import time
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -287,3 +288,40 @@ def test_a_carried_replay_takes_the_side_games_own_prefix() -> None:
         from types import SimpleNamespace
 
         adopt_prefix(SimpleNamespace(core=SimpleNamespace(chooser=object())), [])
+
+
+def test_fallbacks_at_unsafe_events_are_counted_apart(tmp_path: Path) -> None:
+    """main-v27: a control's fallbacks at Crystal Sphere (a game loaded from any save
+    fails there) do not fail the control check; other fallbacks still do."""
+    from spireshift.entity_save_start import FAILURES, unsafe_fallbacks
+    from spireshift.entity_training import control_verdict
+
+    def fail(tag: str, error: str) -> None:
+        folder = tmp_path / FAILURES / tag
+        folder.mkdir(parents=True)
+        (folder / "failure.json").write_text(json.dumps({"tag": tag, "error": error}))
+
+    sphere = (
+        "ValueError: Native worker failed: Native choose_option: Event "
+        "EVENT.CRYSTAL_SPHERE option 0 failed: NullReferenceException"
+    )
+    for k in range(22):
+        fail(f"r0002-b{k:03d}-x0", sphere)
+    fail("r0001-b000-x0", sphere)  # another round's
+    fail("r0002-b100-x0", "ValueError: Native worker failed: something else")
+    assert unsafe_fallbacks(tmp_path, "r0002") == 22
+    assert unsafe_fallbacks(tmp_path / "missing", "r0002") == 0
+
+    plan = {"rounds": 1, "save_starts": True, "area": str(tmp_path)}
+
+    def problems(fell_back: int) -> list[str]:
+        starts = {"from_saves": 74, "failed_from_save_then_in_full": fell_back}
+        progress = {"rounds": [{"round": 2, "save_starts": starts}]}
+        return [p for p in control_verdict(plan, progress)["problems"] if "fell back" in p]
+
+    assert problems(23) == []
+    assert problems(23 + 19) == ["20 of 74 save starts fell back"]
+    no_area = {k: v for k, v in plan.items() if k != "area"}
+    starts = {"from_saves": 74, "failed_from_save_then_in_full": 22}
+    verdict = control_verdict(no_area, {"rounds": [{"round": 2, "save_starts": starts}]})
+    assert "22 of 74 save starts fell back" in verdict["problems"]
