@@ -58,6 +58,8 @@ class Scored:
     log_probability: float
     value: float
     discard: tuple[int, ...] = ()  # potion Discard answers in the effective menu
+    # main-v26: the situation a situated draw was keyed by (Chooser.situated), else "".
+    draw: str = ""
 
 
 def potion_answers(public: dict[str, Any]) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -181,6 +183,17 @@ class Chooser:
     # The recorded probability is that of the tempered draw, so the update weighs the
     # step by policy / tempered like any other off-policy step. Greedy play ignores it.
     temperature: float = 1.0
+    # main-v26: a branch side's draws after its first answer are keyed by the situation
+    # (act, floor, menu kind, combat round, and how many draws this side made in that
+    # situation) instead of a running count, so the two sides of a pair use the same luck
+    # again from the next floor or fight turn after one of them took an extra step
+    # (entity_game.BranchAnswer sets it with the common stream). ``seen`` counts this
+    # floor's draws by situation; it is replaced, never changed in place, so a shallow
+    # copy of the chooser (entity_choice_fast.trial_copy) stays independent.
+    situated: bool = False
+    seen: dict[str, int] = field(default_factory=dict)
+    seen_where: str = ""
+    label: str = ""
     # How a screen's id and a replayed menu's digest are computed. The defaults are
     # the original functions; entity_choice_fast passes exact, faster equivalents.
     identify: Callable[[Any], str] = manifest_identifier
@@ -195,7 +208,15 @@ class Chooser:
         top = max(logits)
         total = math.log(math.fsum(math.exp(v - top) for v in logits)) + top
         logs = [v - total for v in logits]
-        key = f"{CONTRACT}|{self.seed}|{self.draws}"
+        if self.situated:
+            where, here = situation(effective)
+            seen = self.seen if where == self.seen_where else {}
+            n = seen.get(here, 0)
+            self.seen, self.seen_where = {**seen, here: n + 1}, where
+            self.label = f"{here}|{n}"
+            key = f"{CONTRACT}|{self.seed}|{self.label}"
+        else:
+            key = f"{CONTRACT}|{self.seed}|{self.draws}"
         self.draws += 1
         self.potions = potion_answers(effective)
         self.removals = removal_answers(effective)
@@ -219,7 +240,13 @@ class Chooser:
             selected = self.select_menu(effective, logs, key)
         self.answered(effective, selected)
         self.last = Scored(
-            pack(effective), encoded, selected, behavior[selected], values[0], self.potions[1]
+            pack(effective),
+            encoded,
+            selected,
+            behavior[selected],
+            values[0],
+            self.potions[1],
+            self.label if self.situated else "",
         )
         action = indices[selected]
         self.navigation.advance(public, action)
@@ -311,6 +338,19 @@ def upgrade_answers(public: dict[str, Any]) -> tuple[int, ...] | None:
         return None
     keep = tuple(i for i, verb in enumerate(verbs) if verb != "cancel")
     return keep or None
+
+
+def situation(public: dict[str, Any]) -> tuple[str, str]:
+    """main-v26: where a draw is made: (act and floor, that plus the menu kind and, in a
+    fight, its combat round). Both sides of a pair reach the same floors and fight turns,
+    so draws keyed by these line up again after one side took an extra step."""
+    run = public["context"]["persistent"]["run"]
+    interaction = public["context"]["interaction"]
+    where = f"a{run['act']}|f{run['floor']}"
+    context = (interaction.get("content") or {}).get("context") or {}
+    turn = context.get("round") if isinstance(context, dict) else None
+    here = f"{where}|{interaction['kind']}" + ("" if turn is None else f"|r{turn}")
+    return where, here
 
 
 def uniform(key: str) -> float:
@@ -997,6 +1037,9 @@ class EntityAnswer(AnswerPolicy):
                 # Potion Discard answers in this step's (first) guarded menu: the learner
                 # gives them their own entropy weight (Settings.discard_entropy).
                 self.facts["discard"] = list(last.discard)
+            if last.draw:
+                # main-v26: the situation this step's draw was keyed by (reports only).
+                self.facts["draw"] = last.draw
         self.last = last
         return choice
 

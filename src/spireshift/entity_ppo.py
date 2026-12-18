@@ -93,6 +93,10 @@ class Settings:
     ema_decay: float = 0.995
     # "potential": HP shaping every step (v1); "fight_end": HP change counted when a fight ends.
     hp_reward: str = "potential"
+    # main-v26: a reward per point of max HP gained or lost (HP_POTENTIAL / 80: one max
+    # HP is worth one HP at 80 max HP). The HP share alone scores a max-HP change at full
+    # HP as nothing. 0: off (main-v25 and before).
+    max_hp_reward: float = 0.0
     # "flat": one GAE chain over every decision (v1). "two_level": fight chains and a
     # big-picture chain (see two_level_advantages); ``lam`` is then the in-fight lambda.
     credit: str = "flat"
@@ -190,7 +194,9 @@ class Settings:
 def reward_id(settings: Settings) -> str:
     base = REWARD_ID if settings.hp_reward == "potential" else "entity-progress-reward-v2"
     # main-v21: deaths in fights credited by closeness (the weight itself is live).
-    return f"{base}+death-closeness-v1" if settings.death_credit else base
+    out = f"{base}+death-closeness-v1" if settings.death_credit else base
+    # main-v26: max HP changes are paid.
+    return f"{out}+max-hp-{settings.max_hp_reward:g}" if settings.max_hp_reward else out
 
 
 @dataclass
@@ -400,6 +406,7 @@ def episode_rewards(
     next_facts: dict[str, Any] | None,
     hp_reward: str = "potential",
     death_credit: float = 0.0,
+    max_hp_reward: float = 0.0,
 ) -> list[float]:
     """Declared per-decision rewards; ``next_facts`` describes the state after the last step.
 
@@ -429,6 +436,9 @@ def episode_rewards(
                 ends_fight = True
         elif episode["status"] == "victory":
             reward += VICTORY_REWARD
+        if max_hp_reward and after is not None:
+            # main-v26: a max-HP change is paid as it happens (never on a death).
+            reward += max_hp_reward * (after["max_hp"] - here["max_hp"])
         if hp_reward == "potential":
             reward += potential(after) - potential(here)
         else:
@@ -636,7 +646,9 @@ def prepare(
         )
         return prepared
     for steps, episode, next_facts, index in per_episode:
-        rewards = episode_rewards(episode, next_facts, settings.hp_reward, settings.death_credit)
+        rewards = episode_rewards(
+            episode, next_facts, settings.hp_reward, settings.death_credit, settings.max_hp_reward
+        )
         if settings.value_scale != 1.0:
             rewards = [settings.value_scale * x for x in rewards]
         auxiliary = auxiliary_targets(episode, next_facts)
@@ -717,7 +729,9 @@ def credit_v17(
     totals: dict[str, list[float]] = {}  # "act:floor" -> [choices, sum of targets] (runs)
     for steps, episode, next_facts, index in per_episode:
         run = episode.get("kind") == "run"
-        rewards = episode_rewards(episode, next_facts, settings.hp_reward, settings.death_credit)
+        rewards = episode_rewards(
+            episode, next_facts, settings.hp_reward, settings.death_credit, settings.max_hp_reward
+        )
         if settings.value_scale != 1.0:
             rewards = [settings.value_scale * x for x in rewards]
         values = [s.behavior_value for s in steps]
@@ -1102,7 +1116,9 @@ def branch_credit(
         if not weight or len(episode["steps"][0]["factors"]) != 1:
             unweighted += 1  # only single-menu answers drawn as a pair are credited
             continue
-        rewards = episode_rewards(episode, next_facts, settings.hp_reward, settings.death_credit)
+        rewards = episode_rewards(
+            episode, next_facts, settings.hp_reward, settings.death_credit, settings.max_hp_reward
+        )
         last = bootstrap.get(index, 0.0) if episode["status"] in BOOTSTRAPPED else 0.0
         result = settings.value_scale * math.fsum(rewards) + last
         mark = episode.get("checkpoint")
@@ -1117,7 +1133,9 @@ def branch_credit(
                 raise ValueError("A branch's scoring menu is not in its recorded game")
             upto = {**episode, "steps": episode["steps"][:k], "status": "horizon"}
             facts = {**public_facts(unpack(mark["public"])), "in_fight": False}
-            early = episode_rewards(upto, facts, settings.hp_reward)
+            early = episode_rewards(
+                upto, facts, settings.hp_reward, max_hp_reward=settings.max_hp_reward
+            )
             at_mark = settings.value_scale * math.fsum(early) + marked[index]
             # main-v21: a two-point pair (deck choices) keeps ``1 - two_point_split`` of
             # its result at the game's end; a game that ended before its scoring menu
@@ -1150,6 +1168,7 @@ def branch_credit(
     triples = 0
     card_pairs: list[tuple[Prepared, Prepared, str]] = []
     follow: dict[str, Counter[str]] = {}
+    luck: dict[str, list[tuple[float, float]]] = {}
     for key, pair in sides.items():
         twin = pair.get(2)
         if sorted(pair) not in ([0, 1], [0, 1, 2]):
@@ -1167,6 +1186,9 @@ def branch_credit(
             mismatched += xa != xb
             continue
         menu = ea["branch"].get("menu")
+        aligned = luck_alignment(ea["steps"], eb["steps"])
+        if aligned is not None:
+            luck.setdefault(str(menu), []).append(aligned)
         for e in (ea, eb, *([] if twin is None else [twin[4]])):
             if e.get("follow_through"):
                 follow.setdefault(str(menu), Counter())[e["follow_through"]] += 1
@@ -1382,8 +1404,45 @@ def branch_credit(
                 if follow
                 else {}
             ),
+            **({"luck": luck_report(luck)} if luck else {}),
         )
     return out
+
+
+def luck_alignment(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> tuple[float, float] | None:
+    """main-v26 (reports only): how much of side a's play after its first answer drew the
+    same random number as side b in the same situation (Chooser.situated; each step's
+    ``draw`` fact names its situation and its count there). By count: what draws keyed by a
+    running count (main-v25 and before) would have shared, the same situation at the same
+    position. By situation: what the situated draws share, the same situation and count
+    anywhere on side b. None when the sides recorded no situations."""
+    la = [str(s["facts"].get("draw") or "") for s in a[1:]]
+    lb = [str(s["facts"].get("draw") or "") for s in b[1:]]
+    if not any(la) or not any(lb):
+        return None
+    labels = set(lb)
+    by_count = sum(1 for k, x in enumerate(la) if x and k < len(lb) and lb[k] == x) / len(la)
+    by_situation = sum(1 for x in la if x and x in labels) / len(la)
+    return by_count, by_situation
+
+
+def luck_report(luck: dict[str, list[tuple[float, float]]]) -> dict[str, Any]:
+    """main-v26: the mean shares of luck_alignment by pair menu and over all pairs."""
+    rows = {
+        menu: {
+            "pairs": len(v),
+            "same_luck_by_count": round(statistics.fmean(x for x, _ in v), 4),
+            "same_luck_by_situation": round(statistics.fmean(y for _, y in v), 4),
+        }
+        for menu, v in sorted(luck.items())
+    }
+    every = [x for v in luck.values() for x in v]
+    return {
+        "pairs": len(every),
+        "same_luck_by_count": round(statistics.fmean(x for x, _ in every), 4),
+        "same_luck_by_situation": round(statistics.fmean(y for _, y in every), 4),
+        "by_menu": rows,
+    }
 
 
 # Branch scores that are worked out at the menu after the next elite or boss fight

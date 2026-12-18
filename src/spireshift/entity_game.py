@@ -159,10 +159,12 @@ class BranchAnswer(EntityAnswer):
     draws independently); every later draw comes from a stream both branches share
     (common random numbers). ``weight`` keeps the pair's credit weight."""
 
-    def __init__(self, core: Core, common: str) -> None:
+    def __init__(self, core: Core, common: str, situated: bool = False) -> None:
         super().__init__(core)
         self.common: str | None = common
         self.weight: float | None = None
+        # main-v26: later draws keyed by the situation, not a running count.
+        self.situated = situated
 
     def acknowledge(self, receipt: dict[str, Any]) -> None:
         super().acknowledge(receipt)
@@ -172,6 +174,7 @@ class BranchAnswer(EntityAnswer):
             if isinstance(chooser, PairChooser):
                 self.weight = chooser.weight
             chooser.seed, chooser.draws = self.common, 0
+            chooser.situated = self.situated
             self.common = None
 
 
@@ -251,10 +254,14 @@ def branch_answer(
 ) -> BranchAnswer:
     """The player at a branch point: its side of the pair's two different answers."""
     if ids is not None and isinstance(guard, FastGuardV3):
-        return BranchAnswer(fast_pair_core(player, job, guard, ids), job["common_stream"])
+        return BranchAnswer(
+            fast_pair_core(player, job, guard, ids),
+            job["common_stream"],
+            bool(job.get("situated_draws")),
+        )
     core = Core(player, job["stream"], guard)
     core.chooser = pair_chooser(player, job, guard)
-    return BranchAnswer(core, job["common_stream"])
+    return BranchAnswer(core, job["common_stream"], bool(job.get("situated_draws")))
 
 
 def packed_episode(job: dict[str, Any]) -> bytes:
@@ -419,6 +426,9 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         # main-v13 potion pairs: where the next elite or boss fight after the branch menu
         # ended (that fight's type comes from its first menu, owned or replayed).
         scored_at = (job.get("branch") or {}).get("score")
+        # main-v26: a pair declared with mark "boss" (map pairs) is scored only after its
+        # next boss fight, so both sides are scored after the same fight.
+        marks = ("boss",) if (job.get("branch") or {}).get("mark") == "boss" else ("elite", "boss")
         encounter: Any = None
         if carried is not None:
             inside, here, encounter = carried["inside"], carried["here"], carried["encounter"]
@@ -519,7 +529,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     and checkpoint is None
                     and not now
                     and inside
-                    and encounter in ("elite", "boss")
+                    and encounter in marks
                     and policy.player is not None
                 ):
                     # The branch's next elite or boss fight just ended: its score is the

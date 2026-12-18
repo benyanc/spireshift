@@ -148,6 +148,10 @@ CHOOSER_FIELDS = frozenset(
         "rests",
         "skips",
         "temperature",
+        "situated",
+        "seen",
+        "seen_where",
+        "label",
         "identify",
         "menu_digest",
     }

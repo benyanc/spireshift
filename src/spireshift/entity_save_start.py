@@ -68,19 +68,60 @@ SIDE_KINDS = ("branch", "own_fight")
 MAP_KIND = "map_navigation"
 
 
+# main-v26: events whose room-entry save loads into a game that fails at the event's
+# options (EVENT.CRYSTAL_SPHERE: 96% of save-start fallbacks in main-v23 to main-v25, a
+# native NullReferenceException at option 1). Starts in such a room replay in full at once.
+UNSAFE_SAVE_EVENTS = frozenset({"CRYSTAL_SPHERE"})
+
+
+def event_id(step: dict[str, Any]) -> str | None:
+    """The public event id of a recorded step's first menu, if it is an event."""
+    if step["facts"].get("kind") != "event_option" or not step["factors"]:
+        return None
+    from spireshift.entity_policy import unpack
+
+    public = unpack(step["factors"][0][0])
+    context = (public["context"]["interaction"].get("content") or {}).get("context") or {}
+    value = context.get("event_id") if isinstance(context, dict) else None
+    return None if value is None else str(value)
+
+
 def map_row(episode: dict[str, Any], t: int) -> int | None:
     """The frame index of the last map screen before step t whose room step t lies in.
 
-    None when no map screen comes before step t or that map step has more than one
-    answer factor (a save start then does not apply)."""
+    None when no map screen comes before step t, that map step has more than one answer
+    factor, or the room is an event whose save does not load safely (UNSAFE_SAVE_EVENTS):
+    a save start then does not apply."""
     from spireshift.entity_sources import frame_offsets
 
     offsets = frame_offsets(episode)
     for u in range(t - 1, -1, -1):
         step = episode["steps"][u]
         if step["facts"].get("kind") == MAP_KIND:
+            if any(
+                event_id(episode["steps"][v]) in UNSAFE_SAVE_EVENTS for v in range(u + 1, t + 1)
+            ):
+                return None
             return offsets[u] if len(step["factors"]) == 1 else None
     return None
+
+
+def tidy_failures(out: Path, before_round: int) -> int:
+    """main-v26: delete the game logs (``probe``) of save-start failures from rounds before
+    ``before_round``, keeping each failure.json (what failed). Returns folders tidied."""
+    folder = Path(out) / FAILURES
+    if not folder.is_dir():
+        return 0
+    tidied = 0
+    for aside in folder.iterdir():
+        name = aside.name
+        if not (name.startswith("r") and name[1:5].isdigit() and int(name[1:5]) < before_round):
+            continue
+        probe = aside / "probe"
+        if probe.is_dir():
+            shutil.rmtree(probe)
+            tidied += 1
+    return tidied
 
 
 def entry_save(map_save: str, chosen: dict[str, Any]) -> str:
