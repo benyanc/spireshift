@@ -1127,6 +1127,65 @@ PLANS["control-v24"] = {
     "ppo": {**PLANS["control-v23s"]["ppo"], **PAIR_SHARE_V24},
     "live_branch_share": True,
 }
+# main-v25 (docs/entity-learning-v25.md): main-v24 with pairs that compare real
+# choices and more of them where play was weakest. A removal pair's removing side
+# finishes its removal, as a Smith side finishes its upgrade (``finish_removals``; so do
+# training runs that take the shop's removal). Card-pick pairs (which card to remove,
+# upgrade or take at a card menu) compare two different real cards, with no cancel side
+# (``real_card_pairs``). Shop "which item" pairs compare two purchases (``buy_vs_buy``;
+# buy-or-leave pairs stay). Rest and removal pairs play three sides (``three_way``): Rest,
+# Smith one card, Smith another; or no removal, removing one card, removing another. Rest
+# pairs start at 70% HP or more (``rest_pair_hp``; main-v24's came from 40%). Rest and
+# removal comparisons are about 4x main-v24's (16 and 32 three-way pairs: each compares its
+# group and, between the two cards, a card pair), paid for by the pair kinds that taught
+# least (skip, card reward, reward claim, shop menu, potion discard and keep), so the
+# round plays about the same number of side games. Each pair type gets its own weight
+# (``type_weights``). Act 3 boss practice grows from Act 1's (boss starts 3/18/3 ->
+# 2/18/5). Scoring, the pair share and every other setting are unchanged. Continues from
+# main-v24's latest saved state at its held rate 7.5e-5; new training worlds; the same 256
+# fixed tests.
+PPO_V25 = {**PPO_V24, "type_weights": True}
+V25_FLAGS = {
+    "finish_removals": True,
+    "real_card_pairs": True,
+    "buy_vs_buy": True,
+    "three_way": ["remove", "rest"],
+    "rest_pair_hp": 0.7,
+}
+PLANS["main-v25"] = {
+    **PLANS["main-v24"],
+    **V25_FLAGS,
+    "area": "artifacts/entity-learning/main-v25",
+    "train_prefix": "SP1RESH1FTA8FF",
+    "continue_from": {"area": "artifacts/entity-learning/main-v24", "round": "latest"},
+    "ppo": PPO_V25,
+    "branch_points": {
+        **PLANS["main-v24"]["branch_points"],
+        "card_reward_selection": 24,
+        "reward_claim": 0,
+        "shop_inventory": 0,
+    },
+    "potion_pairs": {**PLANS["main-v24"]["potion_pairs"], "discard": 4, "save": 4},
+    "skip_pairs": 24,
+    "rest_pairs": 16,
+    "removal_pairs": 32,
+    "own_fight_starts": {
+        **PLANS["main-v24"]["own_fight_starts"],
+        "boss": {**PLANS["main-v24"]["own_fight_starts"]["boss"], "1": 2, "3": 5},
+    },
+}
+# Short live check of main-v25: main-v24's latest state, two tiny rounds from saves with
+# the three-way, real-card and buy-vs-buy pairs and per-type weights. Nothing is promoted.
+PLANS["control-v25"] = {
+    **PLANS["control-v24"],
+    **V25_FLAGS,
+    "area": "artifacts/entity-learning/control-v25",
+    "train_prefix": "SP1RESH1FTA8FG",
+    "continue_from": {"area": "artifacts/entity-learning/main-v24", "round": "latest"},
+    "ppo": {**PLANS["control-v24"]["ppo"], "type_weights": True},
+    "rest_pairs": 3,
+    "removal_pairs": 3,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1854,6 +1913,7 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "boss_relics": mean_of([f["relics"] for f in arrivals]),
         "boss_potions_by_act": boss_potions(runs),
         "fight_potions": fight_potions(runs),
+        "fight_entry_hp": fight_entry_hp(runs),
         **choice_rates(runs),
         "campfire_by_hp": {
             band: {
@@ -1880,6 +1940,23 @@ def boss_potions(runs: list[dict[str, Any]]) -> dict[str, Any]:
             "none": round(sum(x == 0 for x in v) / len(v), 3),
         }
         for act, v in sorted(held.items())
+    }
+
+
+def fight_entry_hp(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """main-v25: HP when each fight begins, by act and fight type: fights and the mean
+    share of max HP (main-v24's Act 2 normal-fight deaths came at about a third). Reports
+    only."""
+    rows: dict[str, list[float]] = {}
+    for r in runs:
+        for f in r["fights"]:
+            top = f.get("max_hp_start")
+            if isinstance(top, int) and top > 0 and isinstance(f.get("hp_start"), int):
+                key = f"act{f.get('act')}:{f.get('type')}"
+                rows.setdefault(key, []).append(f["hp_start"] / top)
+    return {
+        key: {"fights": len(v), "mean_hp_fraction": round(statistics.fmean(v), 3)}
+        for key, v in sorted(rows.items())
     }
 
 
@@ -3075,7 +3152,9 @@ class Trainer:
             return {}
         live = (progress.get("live_tuning") or {}).get("applied") or {}
         value = float(live.get("explore_removal", self.plan["explore_removal"]))
-        return {"explore_removal": value} if value else {}
+        # main-v25: a removal a training run takes is finished (Chooser.finish_removal).
+        finish = {"finish_removal": True} if self.plan.get("finish_removals") else {}
+        return {"explore_removal": value, **finish} if value else finish
 
     def speedups(self) -> dict[str, Any]:
         """The game speedups a job declares (entity_choice_fast); none for older plans.
@@ -3161,6 +3240,11 @@ class Trainer:
                 "potion"
             ) == "save"
             replays = potion_replays if s.get("potion") else 1
+            # main-v25: a three-way pair (rest or removal) plays a third side, which
+            # repeats the Smith (rest pairs: side 1) or the removal (side 0) and takes a
+            # different card (entity_policy.PairChooser.pick).
+            partner = (0 if s.get("group") == "remove" else 1) if s.get("triple") else None
+            sides = (0, 1, 2) if s.get("triple") else (0, 1)
             for k in range(replays):
                 pair = f"{label}-b{j:03d}" + (f"-r{k}" if replays > 1 else "")
                 scored = potion_score if s.get("potion") else None
@@ -3177,7 +3261,7 @@ class Trainer:
                     scored, horizon_here = "elite_boss", "elite_boss"
                 elif scored and k > 0:
                     horizon_here = scored
-                for side in (0, 1):
+                for side in sides:
                     jobs.append(
                         {
                             **common,
@@ -3206,6 +3290,26 @@ class Trainer:
                                 ),
                                 **({"pick": s["pick"]} if s.get("pick") else {}),
                                 **({"distinct": True} if s.get("distinct") else {}),
+                                # main-v25 (docs/entity-learning-v25.md).
+                                **({"card_pick": True} if s.get("card_pick") else {}),
+                                **({"partner": partner} if partner is not None else {}),
+                                **(
+                                    {"commit_removal": True}
+                                    if self.plan.get("finish_removals")
+                                    and s.get("group") == "remove"
+                                    else {}
+                                ),
+                                **(
+                                    {"no_cancel": True}
+                                    if self.plan.get("real_card_pairs")
+                                    and (s.get("pick") or s.get("card_pick"))
+                                    else {}
+                                ),
+                                **(
+                                    {"among": "buy"}
+                                    if self.plan.get("buy_vs_buy") and s.get("shop") == "buy"
+                                    else {}
+                                ),
                                 **({"hold": True} if hold else {}),
                                 **({"hold_until": s["hold_until"]} if s.get("hold_until") else {}),
                                 **({"score": scored} if scored else {}),
@@ -4111,6 +4215,50 @@ CODE_MESSAGES = (
 )
 
 
+def v25_problems(rounds: list[dict[str, Any]], last: dict[str, Any]) -> list[str]:
+    """main-v25's control checks: a three-way pair compared two cards, every committed
+    side finished, no card-pick or shop-buy pair had a cancel or close side, and the
+    rounds reported HP at each fight's start."""
+    problems: list[str] = []
+    cards = sum(
+        v.get("compared", 0)
+        for entry in rounds
+        for k, v in ((entry.get("branches") or {}).get("by_menu") or {}).items()
+        if k.endswith(":card")
+    )
+    if not cards:
+        problems.append("no three-way pair compared two cards")
+    unfinished = sum(
+        tally.get("unfinished", 0)
+        for entry in rounds
+        for tally in ((entry.get("branches") or {}).get("follow_through") or {}).values()
+    )
+    finished = sum(
+        tally.get("finished", 0)
+        for entry in rounds
+        for tally in ((entry.get("branches") or {}).get("follow_through") or {}).values()
+    )
+    if not finished:
+        problems.append("no pair side recorded finishing its removal or upgrade")
+    if unfinished:
+        problems.append(f"{unfinished} committed pair sides did not finish")
+    backed_out = [
+        p
+        for entry in rounds
+        for p in (entry.get("branches") or {}).get("compared_pairs") or []
+        if str(p.get("menu")) in ("pick_remove", "pick_upgrade", "card_selection", "shop_buy")
+        and any(
+            str(label or "").split(" ")[0] in ("Cancel", "Close")
+            for label in [p.get("better"), p.get("worse"), *(p.get("answers") or [])]
+        )
+    ]
+    if backed_out:
+        problems.append(f"{len(backed_out)} card or shop pairs had a cancel or close side")
+    if not ((last.get("runs") or {}).get("deck") or {}).get("fight_entry_hp"):
+        problems.append("no HP at fight starts reported")
+    return problems
+
+
 def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
     """Whether a main-v14 control run passed (``control-check``): every round finished,
     the last round compared a held drink pair and a card-pick pair, a side kept a
@@ -4303,9 +4451,18 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             if not all(name in values for name in entity_tuning.V24_FIELDS):
                 problems.append(f"round {entry.get('round')}: the v24 settings are not live")
         share = float((plan.get("ppo") or {}).get("branch_share") or 0.0)
-        taken = ((last.get("fit") or {}).get("branch") or {}).get("share_of_big_picture_loss")
-        if taken is None or taken < 0.5 * share:
+        fitted = (last.get("fit") or {}).get("branch") or {}
+        taken = fitted.get("share_of_big_picture_loss")
+        if (plan.get("ppo") or {}).get("type_weights"):
+            # main-v25: each pair type has its own share, capped per step; a tiny round's
+            # few steps per type hit the caps, so only the per-type report is checked.
+            types = fitted.get("types") or {}
+            if not types or not all(row.get("weight", 0) > 0 for row in types.values()):
+                problems.append("no per-type pair weights")
+        elif taken is None or taken < 0.5 * share:
             problems.append(f"pairs took {taken} of the loss outside fights (declared {share})")
+    if plan.get("three_way"):
+        problems.extend(v25_problems(rounds, last))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

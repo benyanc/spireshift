@@ -143,6 +143,8 @@ CHOOSER_FIELDS = frozenset(
         "removals",
         "purchases",
         "explore_removal",
+        "finish_removal",
+        "removing",
         "rests",
         "skips",
         "temperature",
@@ -150,9 +152,30 @@ CHOOSER_FIELDS = frozenset(
         "menu_digest",
     }
 )
-# A pair's own fields (main-v23 adds the committed-Smith flags: booleans).
+# A pair's own fields (main-v23 adds the committed-Smith flags: booleans; main-v25 the
+# committed removal, no-cancel, buy-vs-buy and three-way pick fields: scalars or None).
 PAIR_FIELDS = frozenset(
-    {"pair", "side", "weight", "group", "commit_upgrade", "upgrading", "first_answered"}
+    {
+        "pair",
+        "side",
+        "weight",
+        "group",
+        "commit_upgrade",
+        "upgrading",
+        "first_answered",
+        "commit_removal",
+        "no_cancel",
+        "among",
+        "partner",
+        "pick_pending",
+        "pick_draw",
+        "pick_answer",
+        "pick_card",
+        "pick_weight",
+        "pick_prob",
+        "finished",
+        "carded",
+    }
 )
 KNOWN_FIELDS: dict[type, frozenset[str]] = {
     Chooser: CHOOSER_FIELDS,
