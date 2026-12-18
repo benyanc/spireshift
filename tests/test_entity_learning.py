@@ -246,8 +246,9 @@ def test_rewards_credit_a_won_fight_and_shape_hp() -> None:
     died = episode_from(answer, "died")
     assert episode_rewards(died, None)[-1] < 0  # losing the HP potential, no fight bonus
     targets = auxiliary_targets(died, None)
-    # main-v21: a fifth column, the enemy HP left (unknown here: no fight record).
-    assert targets[0] == ([0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 0.0])
+    # main-v21: a fifth column, the enemy HP left (unknown here: no fight record); main-v27's
+    # next elite/boss columns follow (unknown in a fight).
+    assert targets[0] == ([0.0] * 7, [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     targets = auxiliary_targets(won, {"floor": 4, "hp": 50, "max_hp": 80})
     assert targets[0][0][:2] == [1.0, 50 / 80]
 
@@ -834,6 +835,8 @@ def test_only_main_v6_to_v9_declare_cycle_guard_v3() -> None:
         "control-v25",
         "main-v26",
         "control-v26",
+        "main-v27",
+        "control-v27",
     }
     assert all(PLANS[n]["cycle_guard"] == "v3" for n in later)
     assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n not in later)
@@ -893,6 +896,8 @@ def test_main_v7_is_main_v6_with_projection_v4_host_v61_and_game_build_v62() -> 
                 "control-v25",
                 "main-v26",
                 "control-v26",
+                "main-v27",
+                "control-v27",
             )
         )
     assert v7["continue_from"] == {**v6["continue_from"], "area": v6["area"]}

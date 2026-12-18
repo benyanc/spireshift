@@ -147,6 +147,7 @@ CHOOSER_FIELDS = frozenset(
         "removing",
         "rests",
         "skips",
+        "smiths",
         "temperature",
         "situated",
         "seen",
@@ -179,6 +180,10 @@ PAIR_FIELDS = frozenset(
         "pick_prob",
         "finished",
         "carded",
+        "smith_only",
+        "no_reclaim",
+        "reclaiming",
+        "withheld_claims",
     }
 )
 KNOWN_FIELDS: dict[type, frozenset[str]] = {

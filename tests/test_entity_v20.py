@@ -435,7 +435,7 @@ def test_the_critic_value_learns_as_if_side_only_examples_were_not_there() -> No
 def test_the_v20_settings_are_live_and_checked() -> None:
     plan = PLANS["main-v20"]
     values = entity_tuning.defaults(plan, V20, 8.6e-5, 1.5e-5)
-    later = {*entity_tuning.V21_FIELDS, *entity_tuning.V24_FIELDS}
+    later = {*entity_tuning.V21_FIELDS, *entity_tuning.V24_FIELDS, *entity_tuning.V27_FIELDS}
     assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - later
     assert values["practice_close"] == 1.0 and values["boss_temperature"] == 1.5
     assert values["skip_pairs"] == 12

@@ -189,6 +189,27 @@ class Settings:
     # (at most the weight caps), with advantages scaled within the type. False: the
     # grouped/ordinary multipliers of main-v13.
     type_weights: bool = False
+    # main-v27 (docs/entity-learning-v27.md). How the update's size is measured against
+    # ``target_kl`` after each pass: "weighted" (main-v16 to main-v26) is the KL over the
+    # minibatch with each step's loss weight, where a pair step counts up to 64 times; it
+    # stopped most main-v26 updates after one pass. "levels": the plain mean KL of the
+    # fight steps against ``target_kl`` and of the choices outside fights against
+    # ``big_picture_target_kl`` (None: ``target_kl``); the update stops when either is past.
+    kl_measure: str = "weighted"
+    big_picture_target_kl: float | None = None
+    # main-v27: which critic's values the credit outside fights uses: "main" (the critic
+    # as before) or "shadow" (the shadow critic, which learns beside it). Bootstraps and
+    # pair scoring menus keep the main critic's values either way.
+    credit_critic: str = "main"
+    # main-v27: the shadow critic's which-is-better head (its answer scores, trained on
+    # pair results) mixed into the credit of ordinary choices outside fights: advantage =
+    # (1 - mix) * the usual credit + mix * (the chosen answer's score minus the policy's
+    # average score on that menu). 0: report only.
+    pair_head_mix: float = 0.0
+    # main-v27: the shadow critic's own phase (``fit_critic`` on choices outside fights):
+    # its passes and patience (held-back checks without a new best before it stops).
+    shadow_epochs: int = 1
+    shadow_patience: int = 4
 
 
 def reward_id(settings: Settings) -> str:
@@ -488,6 +509,7 @@ def auxiliary_targets(episode: dict[str, Any], next_facts: dict[str, Any] | None
     floor = (episode.get("maximum_floor") or 0) / MAX_FLOOR
     fatal = fatal_fight(episode)
     fatal_left = None if fatal is None else enemy_left_share(fatal)
+    following = next_big_results(steps, segment_result)
     for i in range(len(steps)):
         fight = segment_result.get(i)
         targets = [0.0, 0.0, floor if full else 0.0, 1.0 if status == "victory" else 0.0, 0.0]
@@ -499,7 +521,33 @@ def auxiliary_targets(episode: dict[str, Any], next_facts: dict[str, Any] | None
                 mask[4] = 1.0  # won: no enemy HP left
             elif fatal_left is not None:
                 targets[4], mask[4] = fatal_left, 1.0
+        # main-v27: outside fights, the next elite or boss fight's result (shadow critic).
+        big = following[i]
+        targets += [0.0, 0.0] if big is None else list(big)
+        mask += [0.0, 0.0] if big is None else [1.0, 1.0]
         out.append((targets, mask))
+    return out
+
+
+NEXT_BIG = frozenset({"elite", "boss"})
+
+
+def next_big_results(
+    steps: Sequence[dict[str, Any]], segment_result: dict[int, tuple[float, float] | None]
+) -> list[tuple[float, float] | None]:
+    """main-v27: per step outside fights, (won, HP share after) of the run's next elite
+    or boss fight, from that fight's own result (``auxiliary_targets``' fight segments: a
+    death is (0, 0)); None in fights, when the game ends before such a fight, or when that
+    fight's result is unknown (a game stopped inside it)."""
+    out: list[tuple[float, float] | None] = [None] * len(steps)
+    upcoming: tuple[float, float] | None = None
+    for i in reversed(range(len(steps))):
+        facts = steps[i]
+        if facts.get("in_fight"):
+            if facts.get("encounter") in NEXT_BIG:
+                upcoming = segment_result.get(i)
+            continue
+        out[i] = upcoming
     return out
 
 
@@ -562,6 +610,8 @@ def prepare(
     credits: dict[str, Any] | None = None,
     credit_report: dict[str, Any] | None = None,
     pair_results: list[dict[str, Any]] | None = None,
+    shadow: Scorer | None = None,
+    policy_scores: Scorer | None = None,
 ) -> list[Prepared]:
     """Take each recorded menu's exact encoding, then compute GAE advantages and returns.
 
@@ -642,6 +692,8 @@ def prepare(
                 starts,
                 credits,
                 credit_report,
+                shadow,
+                policy_scores,
             )
         )
         return prepared
@@ -707,6 +759,8 @@ def credit_v17(
     starts: dict[tuple[str, int], str] | None = None,
     credits: dict[str, Any] | None = None,
     credit_report: dict[str, Any] | None = None,
+    shadow: Scorer | None = None,
+    policy_scores: Scorer | None = None,
 ) -> list[Prepared]:
     """main-v17 credit for ordinary episodes (two-level).
 
@@ -722,7 +776,14 @@ def credit_v17(
 
     Every candidate credit (``CREDIT_LAMS`` x critic or floor values) is also worked out
     for the original answer at each of this round's pair starts (``starts``), to be
-    compared with those pairs' results next round (``credits``; reports only)."""
+    compared with those pairs' results next round (``credits``; reports only).
+
+    main-v27: ``shadow`` reads the shadow critic's values and answer scores at the
+    choices outside fights of this round's runs. Its candidate credits join the check
+    (base "shadow"); with ``credit_critic`` "shadow" its values replace the critic's (and
+    the floor fallback) in the policy's credit outside fights; with ``pair_head_mix`` above
+    0 its which-is-better head is mixed in (``policy_scores`` reads the playing network's
+    answer probabilities for the head's baseline)."""
     critic_settings = replace(settings, run_lam=float(settings.critic_lam))  # type: ignore[arg-type]
     rows: list[dict[str, Any]] = []
     errors: dict[Any, list[tuple[float, float | None]]] = {}
@@ -809,22 +870,36 @@ def credit_v17(
     if credit_report is not None and settings.death_credit:
         credit_report["death_credit"] = death_report([row["episode"] for row in rows], settings)
     loo = practice_baselines(rows, settings, credit_report)
+    shadow_work = read_shadow(rows, settings, shadow, policy_scores)
+    if credit_report is not None and shadow_work is not None:
+        credit_report["shadow"] = shadow_work
+    use_shadow = shadow is not None and settings.credit_critic == "shadow"
     out: list[Prepared] = []
     for n, row in enumerate(rows):
         steps, episode, values, floors = row["steps"], row["episode"], row["values"], row["floors"]
         fighting = row["fighting"]
         facts = [s["facts"] for s in episode["steps"]]
-        chosen = [
-            float(floors[t])  # type: ignore[arg-type]
-            if not fighting[t]
-            and floors[t] is not None
-            and use_floor.get(facts[t].get("act"), False)
-            else values[t]
-            for t in range(len(steps))
-        ]
+        if use_shadow and row.get("shadow") is not None:
+            chosen = list(row["shadow"])  # main-v27: the shadow's values outside fights
+        else:
+            chosen = [
+                float(floors[t])  # type: ignore[arg-type,unused-ignore]
+                if not fighting[t]
+                and floors[t] is not None
+                and use_floor.get(facts[t].get("act"), False)
+                else values[t]
+                for t in range(len(steps))
+            ]
         split = two_level_advantages(
             row["rewards"], values, row["last"], fighting, settings, big_values=chosen
         )
+        head = row.get("head")
+        if head is not None and settings.pair_head_mix > 0.0:
+            mix = settings.pair_head_mix
+            split = [
+                split[t] if head[t] is None else (1 - mix) * split[t] + mix * head[t]
+                for t in range(len(split))
+            ]
         auxiliary = auxiliary_targets(episode, row["next_facts"])
         for t, step in enumerate(steps):
             # Fight chains do not depend on ``run_lam`` or the values outside fights, so
@@ -962,6 +1037,56 @@ def close_credit(episode: dict[str, Any], share: float, settings: Settings) -> f
     return settings.practice_close * settings.value_scale * reward * share
 
 
+Scorer = Callable[[list[Encoded]], tuple[list[float], list[list[float]]]]
+
+
+def read_shadow(
+    rows: list[dict[str, Any]],
+    settings: Settings,
+    shadow: Scorer | None,
+    policy_scores: Scorer | None,
+) -> dict[str, Any] | None:
+    """main-v27: the shadow critic's values at the choices outside fights of this round's
+    runs (``row["shadow"]``: the critic's values elsewhere) and, at single-menu choices,
+    its which-is-better head's advantage for the chosen answer (``row["head"]``, None
+    elsewhere; only when ``pair_head_mix`` is above 0, which needs ``policy_scores``)."""
+    if shadow is None:
+        return None
+    began = time.monotonic()
+    at: list[tuple[int, int]] = []
+    for n, row in enumerate(rows):
+        if row["episode"].get("kind") != "run":
+            continue
+        at.extend((n, t) for t in range(len(row["steps"])) if not row["fighting"][t])
+    items = [rows[n]["steps"][t].factors[0][0].encoded() for n, t in at]
+    values, logits = shadow(items) if items else ([], [])
+    head_on = settings.pair_head_mix > 0.0 and policy_scores is not None
+    policy = policy_scores(items)[1] if policy_scores is not None and head_on and items else []
+    gaps = []
+    for k, (n, t) in enumerate(at):
+        row = rows[n]
+        if row.get("shadow") is None:
+            row["shadow"] = list(row["values"])
+            row["head"] = [None] * len(row["steps"])
+        row["shadow"][t] = values[k]
+        gaps.append(values[k] - row["values"][t])
+        step = row["steps"][t]
+        if head_on and len(step.factors) == 1:
+            from spireshift.entity_shadow import head_advantages
+
+            row["head"][t] = head_advantages([logits[k]], [policy[k]], [step.factors[0][1]])[0]
+    return {
+        "choices_read": len(at),
+        "mean_shadow_minus_critic": round(statistics.fmean(gaps), 5) if gaps else None,
+        "mean_abs_shadow_minus_critic": round(statistics.fmean(abs(x) for x in gaps), 5)
+        if gaps
+        else None,
+        "credit_critic": settings.credit_critic,
+        "pair_head_mix": settings.pair_head_mix if head_on else 0.0,
+        "seconds": round(time.monotonic() - began, 1),
+    }
+
+
 def record_credits(
     row: dict[str, Any],
     settings: Settings,
@@ -983,9 +1108,12 @@ def record_credits(
     if not here:
         return
     candidates: dict[str, list[float]] = {}
+    bases = (*CREDIT_BASES, "shadow") if row.get("shadow") is not None else CREDIT_BASES
     for lam in CREDIT_LAMS:
-        for base in CREDIT_BASES:
-            if base == "floor":
+        for base in bases:
+            if base == "shadow":
+                chain = row["shadow"]  # main-v27: the shadow critic's values outside fights
+            elif base == "floor":
                 if any(f is None for t, f in enumerate(row["floors"]) if not row["fighting"][t]):
                     continue
                 chain = [
@@ -1169,6 +1297,7 @@ def branch_credit(
     card_pairs: list[tuple[Prepared, Prepared, str]] = []
     follow: dict[str, Counter[str]] = {}
     luck: dict[str, list[tuple[float, float]]] = {}
+    reclaim: Counter[str] = Counter()
     for key, pair in sides.items():
         twin = pair.get(2)
         if sorted(pair) not in ([0, 1], [0, 1, 2]):
@@ -1192,6 +1321,12 @@ def branch_credit(
         for e in (ea, eb, *([] if twin is None else [twin[4]])):
             if e.get("follow_through"):
                 follow.setdefault(str(menu), Counter())[e["follow_through"]] += 1
+            if "withheld_claims" in e:
+                # main-v27: skip sides, and the reward lists where the skipped card reward
+                # was withheld (reports only).
+                reclaim["skip_sides"] += 1
+                reclaim["withheld_menus"] += int(e["withheld_claims"])
+                reclaim["sides_withheld"] += int(e["withheld_claims"] > 0)
         # main-v25: a three-way pair. Side 2 repeated side ``partner``'s first answer and
         # then took a different card than the partner (``PairChooser.pick``). For two
         # cards drawn without replacement, p_A R_A + (1 - p_A) R_B (p_A: the partner's
@@ -1274,6 +1409,15 @@ def branch_credit(
             # Removal pairs (main-v13) are credited the same way, with G the card-removal
             # answers.
             baseline = 0.5 * (a.behavior_value + b.behavior_value)
+            if ea["branch"].get("smith_only"):
+                # main-v27: a campfire pair whose other side drew among the Smith answers
+                # only (entity_policy.PairChooser.smith_only). Rest and Smith then form a
+                # two-answer policy: w = P(Rest) / (P(Rest) + P(Smith)), and the
+                # baseline w R_a + (1 - w) R_b gives a and b opposite advantages
+                # (w (1 - w) (R_a - R_b)), so the gradient of P(Rest) + P(Smith) cancels:
+                # an unbiased estimate of which of the two the policy should prefer, as
+                # in main-v25's ``among`` pairs. Other campfire answers are not credited.
+                baseline = wa * ra + (1 - wa) * rb
             a.advantage, b.advantage = wa * (ra - baseline), (1 - wa) * (rb - baseline)
             if twin_credit is not None:
                 t, rt, share = twin_credit
@@ -1303,7 +1447,14 @@ def branch_credit(
         if pair_results is not None:
             # main-v17: for the credit check (``credit_check``).
             pair_results.append(
-                {"start": ea["branch"].get("start"), "answers": [xa, xb], "results": [ra, rb]}
+                {
+                    "start": ea["branch"].get("start"),
+                    "answers": [xa, xb],
+                    "results": [ra, rb],
+                    # main-v27: the shared start menu, for the which-is-better head.
+                    "menu": a.factors[0][0],
+                    "kind": str(menu),
+                }
             )
         row = by_menu.setdefault(str(menu), {"compared": 0, "gaps": []})
         row["compared"] += 1
@@ -1405,6 +1556,7 @@ def branch_credit(
                 else {}
             ),
             **({"luck": luck_report(luck)} if luck else {}),
+            **({"no_reclaim": dict(sorted(reclaim.items()))} if reclaim else {}),
         )
     return out
 
@@ -2064,6 +2216,8 @@ def fit(
     totals: dict[str, list[Tensor]] = {"policy": [], "value": [], "auxiliary": [], "entropy": []}
     kl = 0.0
     level_kl: dict[str, float | None] = {}
+    # main-v27: [fight, outside-fight] plain KL after each pass ("levels" measure).
+    stop_kls: list[list[float | None]] = []
     # Mean answer entropy per level over every update (reports only).
     level_entropy: dict[bool, list[Tensor]] = {True: [], False: []}
     waited = 0.0
@@ -2224,7 +2378,23 @@ def fit(
             for flag, name in ((True, "big_picture"), (False, "fight")):
                 found = [float(x) for x in split_kls[flag]]
                 level_kl[f"{name}_approximate_kl"] = sum(found) / len(found) if found else None
-        if kl > settings.target_kl:
+        if settings.kl_measure == "levels" and two_level:
+            # main-v27: each level's plain mean KL against its own limit.
+            fight_kl = level_kl.get("fight_approximate_kl")
+            big_kl = level_kl.get("big_picture_approximate_kl")
+            big_limit = (
+                settings.target_kl
+                if settings.big_picture_target_kl is None
+                else settings.big_picture_target_kl
+            )
+            stop_kls.append([fight_kl, big_kl])
+            if fight_kl is not None and fight_kl > settings.target_kl:
+                stop = f"fight_kl_after_epoch_{epoch + 1}"
+                break
+            if big_kl is not None and big_kl > big_limit:
+                stop = f"big_picture_kl_after_epoch_{epoch + 1}"
+                break
+        elif kl > settings.target_kl:
             stop = f"target_kl_after_epoch_{epoch + 1}"
             break
     model.eval()
@@ -2246,6 +2416,11 @@ def fit(
         "updates": updates,
         "stop_reason": stop,
         "approximate_kl": kl,
+        **(
+            {"kl_measure": "levels", "level_kls_by_pass": stop_kls}
+            if settings.kl_measure == "levels"
+            else {}
+        ),
         "advantage_mean": mean,
         "advantage_std": std,
         **({"credit": "two_level", **levels, **level_kl} if two_level else {}),

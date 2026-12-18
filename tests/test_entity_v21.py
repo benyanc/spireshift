@@ -186,18 +186,23 @@ def test_every_win_stays_above_every_loss_in_a_practice_group() -> None:
     assert out[2] > out[0] > out[1]
 
 
+def first5(row: tuple[list[float], list[float]]) -> tuple[list[float], list[float]]:
+    """The main-v21 columns of a side-prediction row (main-v27 adds two after them)."""
+    return row[0][:5], row[1][:5]
+
+
 def test_the_critic_learns_the_enemy_hp_left() -> None:
     died = death_game(lost(50), game="own_fight")
     targets = auxiliary_targets(died, None)
     assert len(targets[0][0]) == SIDE_TARGETS == len(VALUE_HEADS) - 1 + len(EXTRA_HEADS)
-    assert targets[1] == ([0.0, 0.0, 0.0, 0.0, 0.25], [1.0, 1.0, 0.0, 0.0, 1.0])
+    assert first5(targets[1]) == ([0.0, 0.0, 0.0, 0.0, 0.25], [1.0, 1.0, 0.0, 0.0, 1.0])
     assert targets[0][1][4] == 0.0  # outside fights: unknown
     won = {**died, "status": "fight_won"}
     after = {"floor": 18, "hp": 40, "max_hp": 80}
     targets = auxiliary_targets(won, after)
-    assert targets[1] == ([1.0, 0.5, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 1.0])
+    assert first5(targets[1]) == ([1.0, 0.5, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 1.0])
     # Steps recorded without the column (human examples) leave it unknown.
-    assert side_row([0.0, 0.0, 0.3, 1.0]) == [0.0, 0.0, 0.3, 1.0, 0.0]
+    assert side_row([0.0, 0.0, 0.3, 1.0]) == [0.0, 0.0, 0.3, 1.0, 0.0, 0.0, 0.0]
 
 
 def test_a_wider_critic_keeps_every_earlier_output_and_moment() -> None:
@@ -427,7 +432,10 @@ def test_the_v21_settings_are_live_and_checked() -> None:
     plan = PLANS["main-v21"]
     values = entity_tuning.defaults(plan, V21, 5.3e-5, 1.5e-5)
     # main-v24's live pair share exists only in plans that declare it.
-    assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - set(entity_tuning.V24_FIELDS)
+    assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - {
+        *entity_tuning.V24_FIELDS,
+        *entity_tuning.V27_FIELDS,
+    }
     assert (values["death_credit"], values["two_point_split"]) == (1.0, 0.5)
     assert values["two_point_pairs"] == sorted(plan["two_point_pairs"])
     assert values["skip_pairs"] == 48 and values["boss_starts"]["2"] == 18
