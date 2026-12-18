@@ -86,7 +86,7 @@ from spireshift.entity_round_games import (
     set_aside,
     unpack,
 )
-from spireshift.entity_save_start import SAVE_STARTS
+from spireshift.entity_save_start import SAVE_STARTS, tidy_failures
 from spireshift.entity_sources import (
     BRANCH_KINDS,
     load_sources,
@@ -1185,6 +1185,43 @@ PLANS["control-v25"] = {
     "ppo": {**PLANS["control-v24"]["ppo"], "type_weights": True},
     "rest_pairs": 3,
     "removal_pairs": 3,
+}
+# main-v26 (docs/entity-learning-v26.md): main-v25 with pair comparisons that share their
+# luck and are scored like for like. After a branch's first answer, each side's draws are
+# keyed by the situation (act, floor, menu kind, combat round and the draw's count there)
+# instead of a running count (``situated_draws``): main-v25's sides drifted onto unrelated
+# luck as soon as one took an extra step (a Smith's card pick, a removal's confirmation),
+# which roughly doubled a comparison's noise; now they line up again at the next floor or
+# fight turn. Map pairs are scored after their next boss fight, the same fight on both
+# sides (``map_mark_boss``). A max-HP change is paid (``max_hp_reward``: one max HP is worth
+# one HP at 80 max HP); the HP share alone scored gains at full HP as nothing. Save starts
+# skip rooms with the Crystal Sphere event (its loaded save fails at the options; 96% of
+# fallbacks), and earlier rounds' save-start failure game logs are deleted, keeping what
+# failed (``tidy_save_failures``). Continues from main-v25's latest saved state; new
+# training worlds; the same 256 fixed tests.
+PPO_V26 = {**PPO_V25, "max_hp_reward": 0.1 / 80}
+V26_FLAGS = {
+    "situated_draws": True,
+    "map_mark_boss": True,
+    "tidy_save_failures": True,
+}
+PLANS["main-v26"] = {
+    **PLANS["main-v25"],
+    **V26_FLAGS,
+    "area": "artifacts/entity-learning/main-v26",
+    "train_prefix": "SP1RESH1FTA8FH",
+    "continue_from": {"area": "artifacts/entity-learning/main-v25", "round": "latest"},
+    "ppo": PPO_V26,
+}
+# Short live check of main-v26: main-v25's latest state, two tiny rounds from saves with
+# situated draws, boss-marked map pairs and the max-HP reward. Nothing is promoted.
+PLANS["control-v26"] = {
+    **PLANS["control-v25"],
+    **V26_FLAGS,
+    "area": "artifacts/entity-learning/control-v26",
+    "train_prefix": "SP1RESH1FTA8FI",
+    "continue_from": {"area": "artifacts/entity-learning/main-v25", "round": "latest"},
+    "ppo": {**PLANS["control-v25"]["ppo"], "max_hp_reward": 0.1 / 80},
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -2795,6 +2832,9 @@ class Trainer:
                 last_end = time.monotonic()
                 self.save_state(state_path, model, ema, optimizer, r, critic, critic_optimizer)
                 self.prune(r)
+                if self.plan.get("tidy_save_failures"):
+                    # main-v26: earlier rounds' save-start failure game logs (the reasons stay).
+                    tidy_failures(self.out, r)
                 atomic_json(progress_path, progress)
                 if launched.games is not None:
                     launched.games.remove()  # the update that used them is saved
@@ -3313,8 +3353,19 @@ class Trainer:
                                 **({"hold": True} if hold else {}),
                                 **({"hold_until": s["hold_until"]} if s.get("hold_until") else {}),
                                 **({"score": scored} if scored else {}),
+                                # main-v26: a map pair is scored after its next boss
+                                # fight, the same fight on both sides.
+                                **(
+                                    {"mark": "boss"}
+                                    if self.plan.get("map_mark_boss")
+                                    and menu == "map_navigation"
+                                    and scored == "two_point"
+                                    else {}
+                                ),
                                 **({"replay": k, "replays": replays} if replays > 1 else {}),
                             },
+                            # main-v26: later draws keyed by the situation (Chooser.situated).
+                            **({"situated_draws": True} if self.plan.get("situated_draws") else {}),
                             "tag": f"{pair}-x{side}",
                             "branch_horizon": horizon_here,
                             "record": "branch",
@@ -4215,6 +4266,26 @@ CODE_MESSAGES = (
 )
 
 
+def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v26's control checks: pairs recorded the situations of their draws, and those
+    draws shared more of each pair's luck than a running count would have."""
+    problems: list[str] = []
+    rows: list[dict[str, Any]] = [
+        luck for entry in rounds if (luck := (entry.get("branches") or {}).get("luck"))
+    ]
+    if not rows:
+        return ["no pair recorded the situations of its draws"]
+    pairs = sum(int(r["pairs"]) for r in rows)
+    by_count = sum(r["same_luck_by_count"] * r["pairs"] for r in rows) / pairs
+    by_situation = sum(r["same_luck_by_situation"] * r["pairs"] for r in rows) / pairs
+    if by_situation < 0.5 or by_situation <= by_count:
+        problems.append(
+            f"situated draws shared {by_situation:.0%} of the pairs' luck "
+            f"(a running count {by_count:.0%})"
+        )
+    return problems
+
+
 def v25_problems(rounds: list[dict[str, Any]], last: dict[str, Any]) -> list[str]:
     """main-v25's control checks: a three-way pair compared two cards, every committed
     side finished, no card-pick or shop-buy pair had a cancel or close side, and the
@@ -4463,6 +4534,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
             problems.append(f"pairs took {taken} of the loss outside fights (declared {share})")
     if plan.get("three_way"):
         problems.extend(v25_problems(rounds, last))
+    if plan.get("situated_draws"):
+        problems.extend(v26_problems(rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {
@@ -4473,6 +4546,9 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         "compared": {k: v["compared"] for k, v in sorted(by_menu.items())},
         "hold": hold,
         "pick_pairs_with_one_label": same_label,
+        **(
+            {"luck": (last.get("branches") or {}).get("luck")} if plan.get("situated_draws") else {}
+        ),
         "boss_practice": boss,
         "shortfall": (last.get("sources_taken") or {}).get("shortfall"),
     }
