@@ -163,6 +163,23 @@ V21_FIELDS = (*V21_SETTINGS, *V21_PLAN)
 # some weight; the weight caps stay separate live fields.
 V24_SETTINGS: dict[str, tuple[float, float]] = {"branch_share": (0.0, 0.6)}
 V24_FIELDS = (*V24_SETTINGS,)
+# main-v27 (docs/entity-learning-v27.md), live in runs whose plan declares
+# ``shadow_critic``: how the update's size is measured and the limit outside fights, which
+# critic the credit outside fights uses, the which-is-better head's share of that credit,
+# and the shadow critic's passes and patience (0 passes: it does not learn that round).
+V27_NUMBERS: dict[str, tuple[float, float]] = {
+    "big_picture_target_kl": (0.002, 0.5),
+    "pair_head_mix": (0.0, 1.0),
+}
+V27_INTEGERS: dict[str, tuple[int, int]] = {
+    "shadow_epochs": (0, 4),
+    "shadow_patience": (1, 8),
+}
+V27_CHOICES: dict[str, tuple[str, ...]] = {
+    "kl_measure": ("weighted", "levels"),
+    "credit_critic": ("main", "shadow"),
+}
+V27_FIELDS = (*V27_NUMBERS, *V27_INTEGERS, *V27_CHOICES)
 ALL_FIELDS = (
     *FIELDS,
     *V17_FIELDS,
@@ -171,6 +188,7 @@ ALL_FIELDS = (
     *V20_FIELDS,
     *V21_FIELDS,
     *V24_FIELDS,
+    *V27_FIELDS,
 )
 
 
@@ -229,6 +247,9 @@ def defaults(
         out["two_point_pairs"] = sorted(plan.get("two_point_pairs") or [])
     if plan.get("live_branch_share"):
         for name in V24_SETTINGS:
+            out[name] = getattr(settings, name)
+    if plan.get("shadow_critic"):
+        for name in V27_FIELDS:
             out[name] = getattr(settings, name)
     problems = check(out, out)[1]
     if problems:
@@ -296,6 +317,15 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V24_SETTINGS:
         ok = within(value, V24_SETTINGS[name])
         return None if ok else f"must be a number in {V24_SETTINGS[name]}"
+    if name in V27_NUMBERS:
+        ok = within(value, V27_NUMBERS[name])
+        return None if ok else f"must be a number in {V27_NUMBERS[name]}"
+    if name in V27_INTEGERS:
+        ok = isinstance(value, int) and within(value, V27_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V27_INTEGERS[name]}"
+    if name in V27_CHOICES:
+        ok = value in V27_CHOICES[name]
+        return None if ok else f"must be one of {list(V27_CHOICES[name])}"
     if name == "boss_temperature":
         ok = within(value, TEMPERATURE_BOUNDS)
         return None if ok else f"must be a number in {TEMPERATURE_BOUNDS}"
@@ -450,6 +480,7 @@ def apply(
                 *V20_SETTINGS,
                 *V21_SETTINGS,
                 *V24_SETTINGS,
+                *V27_FIELDS,
             )
             if name in values
         },

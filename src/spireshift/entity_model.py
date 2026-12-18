@@ -32,7 +32,9 @@ MODEL_SCHEMA = "entity-transformer-policy-v1"
 VALUE_HEADS = ("value", "fight_win", "fight_hp", "run_floor", "run_win")
 # main-v21: side predictions a network may add after VALUE_HEADS (``extra_heads``); the
 # critic of main-v21 learns the share of the enemies' HP left when each fight ends.
-EXTRA_HEADS = ("fight_enemy_left",)
+# main-v27: the shadow critic also learns, at each choice outside fights, whether the
+# run wins its next elite or boss fight and its share of HP left after that fight.
+EXTRA_HEADS = ("fight_enemy_left", "next_big_win", "next_big_hp")
 # Width of every recorded side-prediction target (VALUE_HEADS after the value, then
 # EXTRA_HEADS); a network with fewer outputs learns only its own leading columns.
 SIDE_TARGETS = len(VALUE_HEADS) - 1 + len(EXTRA_HEADS)

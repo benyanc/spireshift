@@ -464,7 +464,12 @@ def test_training_runs_carry_the_live_removal_exploration() -> None:
 def test_the_v19_settings_are_live_and_checked() -> None:
     plan = PLANS["main-v19"]
     values = entity_tuning.defaults(plan, V19, 1e-4, 1.5e-5)
-    later = {*entity_tuning.V20_FIELDS, *entity_tuning.V21_FIELDS, *entity_tuning.V24_FIELDS}
+    later = {
+        *entity_tuning.V20_FIELDS,
+        *entity_tuning.V21_FIELDS,
+        *entity_tuning.V24_FIELDS,
+        *entity_tuning.V27_FIELDS,
+    }
     assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - later
     assert values["boss_attempts"] == {"1": 2, "2": 5, "3": 2}
     assert values["practice_group_mix"] == 0.5 and values["explore_removal"] == 0.05

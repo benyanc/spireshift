@@ -52,6 +52,7 @@ from spireshift.entity_ppo import (
 )
 
 SCHEMA = "entity-human-critic-examples-v1"
+SCHEMA_V2 = "entity-human-critic-examples-v2"  # main-v27: next elite/boss targets added
 CHOICES_PER_FLOOR = 4.7  # main-v18 round 50: 3.73 logged choices + 1 map choice per floor
 CHARACTER = "CHARACTER.IRONCLAD"
 ASCENSIONS = (8, 9, 10)
@@ -142,6 +143,20 @@ def returns(run: dict[str, Any], gamma: float) -> list[float]:
         running = rewards[k] + discount * running
         out[k] = running
     return out  # out[i]: from the map menu after room i
+
+
+def next_big(path: list[dict[str, Any]], i: int, win: bool) -> tuple[float, float] | None:
+    """main-v27: from the map menu after room i, the run's next elite or boss room's
+    result: (1, HP share after it) when the run went on (or won), (0, 0) when it died
+    there; None when no such room follows."""
+    for j in range(i + 1, len(path)):
+        if str(path[j]["type"]) in ("elite", "boss"):
+            died = j == len(path) - 1 and not win
+            if died:
+                return (0.0, 0.0)
+            stats = path[j]["stats"]
+            return (1.0, float(stats.get("current_hp") or 0) / max(1, stats.get("max_hp") or 0))
+    return None
 
 
 def deck_at(run: dict[str, Any], floor: int) -> list[tuple[str, int]] | None:
@@ -431,6 +446,7 @@ def build(
     per_run: int,
     limit: int,
     seed: str,
+    with_next_big: bool = False,
 ) -> dict[str, Any]:
     """Write the examples file (``{"steps", "id", "report"}``) and return its report."""
     began = time.monotonic()
@@ -491,14 +507,21 @@ def build(
             if not math.isfinite(target):
                 raise ValueError("A human target is not finite")
             floor = len(path) / MAX_FLOOR
+            auxiliary = [0.0, 0.0, floor, 1.0 if run.get("win") else 0.0]
+            auxiliary_mask = [0.0, 0.0, 1.0, 1.0]
+            if with_next_big:
+                # main-v27 (v2 examples): the next elite or boss fight's result.
+                big = next_big(path, i, bool(run.get("win")))
+                auxiliary += [0.0, *(big or (0.0, 0.0))]
+                auxiliary_mask += [0.0, *((1.0, 1.0) if big else (0.0, 0.0))]
             example = Prepared(
                 [(pack_encoded(encode(public)), 0)],
                 0.0,
                 target,
                 target=target,
                 big_picture=True,
-                auxiliary=[0.0, 0.0, floor, 1.0 if run.get("win") else 0.0],
-                auxiliary_mask=[0.0, 0.0, 1.0, 1.0],
+                auxiliary=auxiliary,
+                auxiliary_mask=auxiliary_mask,
             )
             made.append((example, room["act"], line))
         if run.get("win"):
@@ -513,8 +536,9 @@ def build(
     digest = hashlib.sha256()
     for s in steps:
         digest.update(repr((round(s.target, 9), s.auxiliary)).encode())
+    schema = SCHEMA_V2 if with_next_big else SCHEMA
     report = {
-        "schema": SCHEMA,
+        "schema": schema,
         "runs_eligible": len(eligible_lines),
         "runs_sampled": len(sample),
         "runs_used": len(used),
@@ -538,7 +562,7 @@ def build(
         "seed": seed,
         "seconds": round(time.monotonic() - began, 1),
     }
-    file_id = f"{SCHEMA}:{digest.hexdigest()[:16]}"
+    file_id = f"{schema}:{digest.hexdigest()[:16]}"
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".tmp")
     with tmp.open("wb") as handle:
@@ -562,6 +586,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=HUMAN_EXAMPLES_V1)
     parser.add_argument("--per-run", type=int, default=8)
     parser.add_argument("--limit", type=int, default=40_000)
+    # main-v27: v2 examples (next elite/boss targets), e.g. every eligible run:
+    #   --plan main-v26 --v2 --per-run 4 --limit 120000 --out <HUMAN_EXAMPLES_V2>
+    parser.add_argument("--v2", action="store_true")
     args = parser.parse_args(argv)
     plan = PLANS[args.plan]
     settings = Settings(**plan["ppo"])
@@ -573,7 +600,8 @@ def main(argv: list[str] | None = None) -> int:
         settings.gamma,
         args.per_run,
         args.limit,
-        f"entity-human-{args.plan}",
+        f"entity-human-{args.plan}" + ("-v2" if args.v2 else ""),
+        args.v2,
     )
     json.dump(report, sys.stdout, indent=1)
     print()

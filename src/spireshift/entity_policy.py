@@ -119,6 +119,33 @@ def rest_answers(public: dict[str, Any]) -> tuple[int, ...]:
     return tuple(i for i, label in enumerate(labels) if label == "Rest")
 
 
+def smith_answers(public: dict[str, Any]) -> tuple[int, ...]:
+    """main-v27: indices of a rest site's Smith answers (at a rest site that also offers
+    Rest); empty anywhere else."""
+    if public["context"]["interaction"].get("kind") != "rest_site":
+        return ()
+    labels = [str(c.get("label") or "") for c in public["candidates"]]
+    if "Rest" not in labels:
+        return ()
+    return tuple(i for i, label in enumerate(labels) if label == "Smith")
+
+
+def card_claims(public: dict[str, Any]) -> tuple[int, ...]:
+    """main-v27: indices of a reward list's card rewards (answers whose subject is a
+    reward of kind "card", which open a card reward); empty anywhere else."""
+    if public["context"]["interaction"].get("kind") != "reward_claim":
+        return ()
+    out = []
+    for i, candidate in enumerate(public["candidates"]):
+        subject = candidate.get("subject") or {}
+        if (
+            subject.get("role") == "reward"
+            and (subject.get("properties") or {}).get("kind") == "card"
+        ):
+            out.append(i)
+    return tuple(out)
+
+
 def skip_answers(public: dict[str, Any]) -> tuple[int, ...]:
     """Indices of a card reward's Skip answer (main-v20), at a card-reward menu whose
     every other answer takes a card ("Take ..."); empty anywhere else, so the rest of
@@ -179,6 +206,8 @@ class Chooser:
     rests: tuple[int, ...] = ()
     # The current menu's Skip answer at a card reward offering only cards (main-v20).
     skips: tuple[int, ...] = ()
+    # The current menu's Smith answers at a rest site offering Rest (main-v27).
+    smiths: tuple[int, ...] = ()
     # main-v20: a sampling temperature for repeated boss practice tries (1: the policy).
     # The recorded probability is that of the tempered draw, so the update weighs the
     # step by policy / tempered like any other off-policy step. Greedy play ignores it.
@@ -223,6 +252,7 @@ class Chooser:
         self.purchases = purchase_answers(effective)
         self.rests = rest_answers(effective)
         self.skips = skip_answers(effective)
+        self.smiths = smith_answers(effective)
         behavior = logs
         if self.explore_removal and self.removals and not self.model.greedy:
             behavior = removal_mixture(logs, self.removals, self.explore_removal)
@@ -495,8 +525,33 @@ class PairChooser(Chooser):
     # confirmed, or answered a card menu that then closed (it could not cancel).
     finished: bool | None = None
     carded: bool = False
+    # main-v27 (docs/entity-learning-v27.md). ``smith_only``: a campfire (rest) pair's
+    # other side draws among the Smith answers only, not every answer but Rest (main-v26's
+    # other side sometimes drank or discarded a potion, then rested, or took a relic's
+    # option); ``weight`` is then P(Rest) / (P(Rest) + P(Smith)) (entity_ppo.branch_credit).
+    smith_only: bool = False
+    # ``no_reclaim``: a skip pair's skip side, back at the reward list after its Skip,
+    # cannot open the card reward it skipped again: on the reward lists that follow (until
+    # it leaves them), a single card reward is withheld (the draw is the policy over the
+    # other answers). Main-v26's skip sides often reopened it and took a card anyway, so
+    # both sides played the same game. ``reclaiming`` is True while that holds;
+    # ``withheld_claims`` counts the menus it changed (reports).
+    no_reclaim: bool = False
+    reclaiming: bool = False
+    withheld_claims: int = 0
 
     def restricted(self, effective: dict[str, Any]) -> tuple[int, ...] | None:
+        if self.reclaiming:
+            kind = effective["context"]["interaction"].get("kind")
+            if kind == "reward_claim":
+                claims = card_claims(effective)
+                count = len(effective["candidates"])
+                if len(claims) == 1 and count > 1:
+                    self.withheld_claims += 1
+                    return tuple(i for i in range(count) if i not in claims)
+                return None
+            if kind != "card_reward_selection":
+                self.reclaiming = False  # the reward screens are over
         if not self.upgrading or self.pick_pending:
             return None  # a three-way pair's card pick draws in ``select_menu``
         allowed = upgrade_answers(effective)
@@ -526,6 +581,7 @@ class PairChooser(Chooser):
                 self.finished = False
             self.carded = card
             self.pick_pending = opened and self.partner is not None
+            self.reclaiming = self.no_reclaim and self.group == "skip" and selected in self.skips
         elif self.upgrading and verb == "confirm":
             self.upgrading = False
             self.finished = True
@@ -621,11 +677,15 @@ class PairChooser(Chooser):
                 "skip": self.skips,
             }[self.group]
             others = tuple(i for i in range(len(logs)) if i not in group)
+            if self.smith_only and self.group == "rest":
+                others = self.smiths  # main-v27: Rest against Smith only
             if not group or not others:
                 raise ValueError("A grouped pair's menu must offer two groups of answers")
             first = sample_within(logs, group, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
             second = sample_within(logs, others, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
             self.weight = math.fsum(math.exp(logs[i]) for i in group)
+            if self.smith_only and self.group == "rest":
+                self.weight /= self.weight + math.fsum(math.exp(logs[i]) for i in others)
             self.pair = None
             # main-v25: side 2 of a three-way pair repeats its partner's answer.
             return (first, second)[self.side if self.side < 2 else int(self.partner or 0)]
@@ -838,6 +898,10 @@ def pair_chooser(
         extra = {**extra, "among": str(branch["among"])}
     if branch.get("partner") is not None:
         extra = {**extra, "partner": int(branch["partner"])}
+    # main-v27: Smith-only campfire pairs and skip sides that cannot reopen the skipped reward.
+    for flag in ("smith_only", "no_reclaim"):
+        if branch.get(flag):
+            extra = {**extra, flag: True}
     return kind(
         model,
         job["stream"],

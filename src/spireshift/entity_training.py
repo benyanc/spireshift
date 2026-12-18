@@ -87,6 +87,19 @@ from spireshift.entity_round_games import (
     unpack,
 )
 from spireshift.entity_save_start import SAVE_STARTS, tidy_failures
+from spireshift.entity_shadow import (
+    PAIR_DIR,
+    PAIR_LEARNING_RATE,
+    SHADOW_HEADS,
+    check_head,
+    fit_head,
+    head_parameters,
+    hp_check,
+    load_pairs,
+    pair_examples,
+    save_pairs,
+    scores,
+)
 from spireshift.entity_sources import (
     BRANCH_KINDS,
     load_sources,
@@ -816,6 +829,10 @@ SCORED_PAIRS_V19 = [
     "shop_buy_or_not",
 ]
 HUMAN_EXAMPLES_V1 = "artifacts/human-runs/critic-examples-v1.pkl"
+# main-v27: every eligible human run, with next elite/boss targets (entity_human v2), and
+# the shadow critic's pretrained starting weights (entity_shadow pretrain).
+HUMAN_EXAMPLES_V2 = "artifacts/human-runs/critic-examples-v2.pkl"
+SHADOW_START_V27 = "artifacts/entity-learning/shadow-start-v27.pt"
 PLANS["main-v19"] = {
     **PLANS["main-v18"],
     "area": "artifacts/entity-learning/main-v19",
@@ -1222,6 +1239,64 @@ PLANS["control-v26"] = {
     "train_prefix": "SP1RESH1FTA8FI",
     "continue_from": {"area": "artifacts/entity-learning/main-v25", "round": "latest"},
     "ppo": {**PLANS["control-v25"]["ppo"], "max_hp_reward": 0.1 / 80},
+}
+# main-v27 (docs/entity-learning-v27.md): main-v26 with its comparison bugs fixed, the
+# update's size measured per level, and a shadow critic learning beside the critic.
+# 1. Since main-v24/v25 the update's size was measured with every step's loss weight, and a
+#    pair step counts up to 64 times, so most updates stopped after one pass (44 instead
+#    of about 88 updates; fight KL about 0.006 against v21-v23's 0.010). Now each level's
+#    plain mean KL is checked: fights against ``target_kl`` 0.03 and choices outside
+#    fights against ``big_picture_target_kl`` 0.1 (``kl_measure`` "levels"; both live).
+# 2. A skip pair's skip side can no longer reopen the card reward it skipped from the
+#    reward list (``no_reclaim``; main-v26's often did, so both sides played the same
+#    game). Runs and tests report reopened rewards and a skip rate counting each reward once.
+# 3. Campfire pairs compare Rest with Smith only (``smith_only``: the other side no longer
+#    drinks or discards a potion and rests, or takes a relic's option) and are scored after
+#    the next boss fight, the same fight on both sides (``campfire_mark_boss``), like maps.
+# 4. A shadow critic (``shadow_critic``, entity_shadow): started from the critic, pretrained
+#    on every eligible human run (``shadow_start``), then fine-tuned each round on the
+#    choices outside fights; it also predicts the next elite or boss fight's result. Its
+#    answer scores are trained on pair results as a which-is-better head. Reports only
+#    until switched in live (``credit_critic`` "shadow", ``pair_head_mix`` above 0): its
+#    credit check beside the critic's, the head's winner agreement on new pairs, and both
+#    critics' value change with 10% more HP. Continues from main-v26's latest saved state;
+#    new training worlds; the same 256 fixed tests.
+PPO_V27 = {
+    **PPO_V26,
+    "kl_measure": "levels",
+    "target_kl": 0.03,
+    "big_picture_target_kl": 0.1,
+    "credit_critic": "main",
+    "pair_head_mix": 0.0,
+    "shadow_epochs": 1,
+    "shadow_patience": 4,
+}
+V27_FLAGS = {
+    "no_reclaim": True,
+    "smith_only": True,
+    "campfire_mark_boss": True,
+    "shadow_critic": True,
+    "shadow_start": SHADOW_START_V27,
+}
+PLANS["main-v27"] = {
+    **PLANS["main-v26"],
+    **V27_FLAGS,
+    "area": "artifacts/entity-learning/main-v27",
+    "train_prefix": "SP1RESH1FTA8FJ",
+    "continue_from": {"area": "artifacts/entity-learning/main-v26", "round": "latest"},
+    "ppo": PPO_V27,
+}
+# Short live check of main-v27: main-v26's latest state, two tiny rounds from saves with
+# the per-level update check, the skip and campfire fixes and the shadow critic. Nothing
+# is promoted.
+PLANS["control-v27"] = {
+    **PLANS["control-v26"],
+    **V27_FLAGS,
+    "area": "artifacts/entity-learning/control-v27",
+    "train_prefix": "SP1RESH1FTA8FK",
+    "continue_from": {"area": "artifacts/entity-learning/main-v26", "round": "latest"},
+    "ppo": {**PLANS["control-v26"]["ppo"], **{k: PPO_V27[k] for k in PPO_V27 if k not in PPO_V26}},
+    "skip_pairs": 4,
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -1871,6 +1946,33 @@ def critic_line(entry: dict[str, Any]) -> str:
     )
 
 
+def shadow_line(entry: dict[str, Any]) -> str | None:
+    """main-v27: the shadow critic's phase, the credit check of both critics (lambda
+    0.998), the which-is-better head on new pairs and the HP check, in one line."""
+    shadow = (entry.get("critic_phase") or {}).get("shadow")
+    if shadow is None:
+        return None
+    summary = ((entry.get("credit_check") or {}).get("cumulative")) or {}
+
+    def corr(name: str) -> Any:
+        return (summary.get(name) or {}).get("correlation")
+
+    head = ((entry.get("pair_head") or {}).get("unseen")) or {}
+    hp = entry.get("hp_check") or {}
+    hp_text = ", ".join(
+        f"{k} {v['mean_change']:+.4f} rose {v['rose']:.0%}"
+        for k, v in hp.items()
+        if isinstance(v, dict) and "mean_change" in v
+    )
+    return (
+        f"  shadow r{entry['round']}: held-back R2 {shadow.get('holdout_r2_before')} -> "
+        f"{shadow.get('holdout_r2_best')} after {shadow.get('best_update')} of "
+        f"{shadow.get('updates')} | pair corr critic {corr('0.998/critic')} shadow "
+        f"{corr('0.998/shadow')} | head on new pairs: winner {head.get('winner_agreement')} "
+        f"corr {head.get('correlation')} ({head.get('pairs', 0)}) | HP +10%: {hp_text or 'n/a'}"
+    )
+
+
 def short_test(development: dict[str, Any]) -> str:
     """The test's paired comparison and where its games ended, in two short lines."""
     paired = development.get("paired_vs_previous")
@@ -2037,6 +2139,23 @@ def choice_rates(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "removal_opened": tally["removal_opened"],
         "removal_done": tally["removal_done"],
         "removal_cancelled": tally["removal_cancelled"],
+        **(real_skips(tally) if "card_reward_reopened" in tally else {}),
+    }
+
+
+def real_skips(tally: Counter[str]) -> dict[str, Any]:
+    """main-v27 (reports only): card rewards reopened after a Skip, and the skip rate
+    counting each reward once, with a Skip that was later taken as a take: skips less
+    re-skips and retakes, over offers less reopenings."""
+    reopened = tally["card_reward_reopened"]
+    offers = tally["card_reward_offered"] - reopened
+    skips = (
+        tally["card_reward_skipped"] - tally["card_reward_reskipped"] - tally["card_reward_retaken"]
+    )
+    return {
+        "card_reward_reopened": reopened,
+        "card_reward_retaken": tally["card_reward_retaken"],
+        "card_reward_real_skip_rate": round(skips / offers, 3) if offers > 0 else None,
     }
 
 
@@ -2537,6 +2656,9 @@ class Trainer:
         for group in optimizer.param_groups:
             group["lr"] = progress["schedule"]["learning_rate"]
         critic, critic_optimizer = self.critic(saved, model, optimizer, progress, device)
+        shadow, shadow_optimizer, head_optimizer = self.shadow_critic(
+            saved, critic, progress, device
+        )
         if self.plan.get("live_tuning"):
             self.start_tuning(progress)
         conversion = progress.get("value_head_conversion")
@@ -2586,6 +2708,13 @@ class Trainer:
                 settings, plan, tuned = self.settings, self.plan, None
                 if self.plan.get("live_tuning"):
                     settings, plan, tuned = self.tune(progress, r, optimizer, critic_optimizer)
+                if shadow_optimizer is not None:
+                    # main-v27: the shadow critic learns at the critic's rate.
+                    for group in shadow_optimizer.param_groups:
+                        group["lr"] = float(
+                            progress["schedule"].get("critic_learning_rate")
+                            or progress["schedule"]["learning_rate"]
+                        )
                 # main-v17: the critic learns in its own phase (entity_ppo.fit_critic).
                 own_phase = critic is not None and settings.critic_epochs > 0
                 pair_starts: dict[tuple[str, int], str] = {}
@@ -2667,6 +2796,10 @@ class Trainer:
                     )
                 clean = [x for x in results if x["status"] != "failed"]
                 del runs, fights, results
+                hp_report = None
+                if shadow is not None and critic is not None:
+                    # main-v27 (reports only): both critics' values with more HP.
+                    hp_report = self.hp_report(clean, critic, shadow, device, r)
                 t = time.monotonic()
                 pairing: dict[str, Any] = {}
                 accuracy: list[tuple[Any, Any, Any, float, float]] | None = (
@@ -2689,6 +2822,10 @@ class Trainer:
                     credits=credits if own_phase else None,
                     credit_report=credit_report if own_phase else None,
                     pair_results=pair_results if own_phase else None,
+                    shadow=None if shadow is None else scores(shadow, device),
+                    policy_scores=scores(model, device)
+                    if shadow is not None and settings.pair_head_mix > 0.0
+                    else None,
                 )
                 holdout: set[int] = set()
                 if own_phase:
@@ -2705,8 +2842,15 @@ class Trainer:
                 episodes, prepared_steps = len(clean), len(steps)
                 del clean
                 checked_credit = None
+                new_pairs: list[Any] = []
+                head_report: dict[str, Any] | None = None
                 if own_phase:
                     checked_credit = self.check_credit(progress, r, credits, pair_results)
+                    if shadow is not None:
+                        # main-v27: this round's pairs, checked by the head before it
+                        # learns from them (pairs it has never seen).
+                        new_pairs = pair_examples(pair_results, r)
+                        head_report = {"unseen": check_head(shadow, new_pairs, device)}
                     del credits, pair_results
                 prepared_seconds = time.monotonic() - t
                 # The round's raw episodes are gone; give their memory back to the Mac
@@ -2746,6 +2890,18 @@ class Trainer:
                         critic_work["human"] = self.human_report
                     critic_work["policy_seconds"] = round(policy_seconds, 1)
                     critic_work["seconds"] = round(time.monotonic() - t - policy_seconds, 1)
+                    if shadow is not None and shadow_optimizer is not None:
+                        watch.phase = "shadow_critic"
+                        shadow_work = self.fit_shadow(
+                            shadow, shadow_optimizer, train_steps, held_steps, settings, device, r
+                        )
+                        if head_optimizer is not None and head_report is not None:
+                            folder = self.out / PAIR_DIR
+                            save_pairs(folder, r, new_pairs)
+                            head_report["fit"] = fit_head(
+                                shadow, head_optimizer, load_pairs(folder, r), device, seed=r
+                            )
+                        critic_work["shadow"] = shadow_work
                     del train_steps, held_steps
                     self.prune_history(r)
                 else:
@@ -2810,6 +2966,10 @@ class Trainer:
                         *VALUE_HEADS[1:],
                         *EXTRA_HEADS[: critic.config.extra_heads],
                     ]
+                if hp_report is not None:
+                    entry["hp_check"] = hp_report
+                if head_report is not None:
+                    entry["pair_head"] = head_report
                 if own_phase:
                     entry["critic_phase"] = critic_work
                     entry["credit"] = credit_report
@@ -2830,7 +2990,18 @@ class Trainer:
                 if "round_ahead" in progress:
                     progress["round_in_progress"] = progress.pop("round_ahead")
                 last_end = time.monotonic()
-                self.save_state(state_path, model, ema, optimizer, r, critic, critic_optimizer)
+                self.save_state(
+                    state_path,
+                    model,
+                    ema,
+                    optimizer,
+                    r,
+                    critic,
+                    critic_optimizer,
+                    shadow,
+                    shadow_optimizer,
+                    head_optimizer,
+                )
                 self.prune(r)
                 if self.plan.get("tidy_save_failures"):
                     # main-v26: earlier rounds' save-start failure game logs (the reasons stay).
@@ -2844,6 +3015,9 @@ class Trainer:
                         print(tuning_line(entry), flush=True)
                     if own_phase:
                         print(critic_line(entry), flush=True)
+                        extra = shadow_line(entry)
+                        if extra is not None:
+                            print(extra, flush=True)
                 else:
                     print(json.dumps(round_line(entry)), flush=True)
                 if r % self.plan["development_every"] == 0:
@@ -3333,6 +3507,18 @@ class Trainer:
                                 # main-v25 (docs/entity-learning-v25.md).
                                 **({"card_pick": True} if s.get("card_pick") else {}),
                                 **({"partner": partner} if partner is not None else {}),
+                                # main-v27: campfire pairs compare Rest with Smith only;
+                                # a skip side cannot reopen the reward it skipped.
+                                **(
+                                    {"smith_only": True}
+                                    if self.plan.get("smith_only") and s.get("group") == "rest"
+                                    else {}
+                                ),
+                                **(
+                                    {"no_reclaim": True}
+                                    if self.plan.get("no_reclaim") and s.get("group") == "skip"
+                                    else {}
+                                ),
                                 **(
                                     {"commit_removal": True}
                                     if self.plan.get("finish_removals")
@@ -3357,9 +3543,19 @@ class Trainer:
                                 # fight, the same fight on both sides.
                                 **(
                                     {"mark": "boss"}
-                                    if self.plan.get("map_mark_boss")
-                                    and menu == "map_navigation"
-                                    and scored == "two_point"
+                                    if scored == "two_point"
+                                    and (
+                                        (
+                                            self.plan.get("map_mark_boss")
+                                            and menu == "map_navigation"
+                                        )
+                                        # main-v27: campfire pairs too, so a Rest side and a
+                                        # Smith side are scored after the same fight.
+                                        or (
+                                            self.plan.get("campfire_mark_boss")
+                                            and menu in ("rest_or_smith", "rest_site")
+                                        )
+                                    )
                                     else {}
                                 ),
                                 **({"replay": k, "replays": replays} if replays > 1 else {}),
@@ -3710,6 +3906,116 @@ class Trainer:
         progress.setdefault("critic", {"start_id": model_identity(critic)})
         return critic, critic_optimizer
 
+    def shadow_critic(
+        self,
+        saved: dict[str, Any] | None,
+        critic: EntityPolicy | None,
+        progress: dict[str, Any],
+        device: torch.device,
+    ) -> tuple[EntityPolicy | None, torch.optim.Optimizer | None, torch.optim.Optimizer | None]:
+        """main-v27: the shadow critic, its optimizer and its which-is-better head's
+        optimizer (None each without ``shadow_critic``). It continues from this run's saved
+        state; at a run's start, from the pretrained file (``shadow_start``) when it was
+        made from the same earlier state, else from the critic's weights, widened to every
+        side prediction (each new output starts at zero)."""
+        if not self.plan.get("shadow_critic") or critic is None:
+            return None, None, None
+        shadow = EntityPolicy(replace(critic.config, extra_heads=SHADOW_HEADS))
+        optimizer_state = None
+        source = "critic"
+        if saved is not None and "shadow" in saved:
+            start, optimizer_state = saved["shadow"], saved.get("shadow_optimizer")
+            source = "saved"
+        else:
+            start = critic.state_dict()
+            path = self.root / str(self.plan.get("shadow_start") or "")
+            if self.plan.get("shadow_start") and path.exists():
+                pretrained = torch.load(path, map_location="cpu", weights_only=False)
+                origin = self.plan.get("continue_from") or {}
+                if pretrained["report"].get("from") != origin.get("area"):
+                    raise ValueError("The pretrained shadow critic came from another run")
+                start, optimizer_state = pretrained["shadow"], pretrained["shadow_optimizer"]
+                source = str(self.plan["shadow_start"])
+            start, _ = widen_value_head(shadow, start, None)
+        shadow.load_state_dict(start)
+        shadow.to(device).eval()
+        rate = float(
+            progress["schedule"].get("critic_learning_rate")
+            or progress["schedule"]["learning_rate"]
+        )
+        shadow_optimizer = torch.optim.AdamW(
+            shadow.parameters(), lr=rate, weight_decay=self.settings.weight_decay
+        )
+        if optimizer_state is not None:
+            shadow_optimizer.load_state_dict(optimizer_state)
+            for group in shadow_optimizer.param_groups:
+                group["lr"] = rate
+        head_optimizer = torch.optim.AdamW(head_parameters(shadow), lr=PAIR_LEARNING_RATE)
+        if saved is not None and saved.get("head_optimizer") is not None:
+            head_optimizer.load_state_dict(saved["head_optimizer"])
+        progress.setdefault("shadow", {"start": source, "start_id": model_identity(shadow)})
+        return shadow, shadow_optimizer, head_optimizer
+
+    def fit_shadow(
+        self,
+        shadow: EntityPolicy,
+        optimizer: torch.optim.Optimizer,
+        train: list[Prepared],
+        held: list[Prepared],
+        settings: Settings,
+        device: torch.device,
+        r: int,
+    ) -> dict[str, Any]:
+        """main-v27: the shadow critic's own phase on the critic phase's choices outside
+        fights (own and human; human ones teach side predictions only, as the critic's),
+        with the same held-back check. ``shadow_epochs`` 0 skips it."""
+        if settings.shadow_epochs <= 0:
+            return {"stop_reason": "off"}
+        began = time.monotonic()
+        work = fit_critic(
+            shadow,
+            optimizer,
+            [s for s in train if s.big_picture],
+            held,
+            replace(
+                settings,
+                critic_epochs=settings.shadow_epochs,
+                critic_patience=settings.shadow_patience,
+            ),
+            device,
+            seed=r,
+        )
+        work["seconds"] = round(time.monotonic() - began, 1)
+        return work
+
+    def hp_report(
+        self,
+        episodes: list[dict[str, Any]],
+        critic: EntityPolicy,
+        shadow: EntityPolicy,
+        device: torch.device,
+        r: int,
+    ) -> dict[str, Any]:
+        """main-v27 (reports only): ``entity_shadow.hp_check`` on menus outside fights of
+        this round's runs, for the critic and the shadow critic."""
+        from spireshift.entity_policy import unpack as unpack_public
+
+        rng = random.Random(f"entity-{self.name}-hp-{r}")
+        found = [
+            step["factors"][0][0]
+            for e in episodes
+            if e.get("kind") == "run"
+            for step in e["steps"]
+            if step.get("factors") and not step["facts"].get("in_fight")
+        ]
+        publics = [unpack_public(blob) for blob in rng.sample(found, min(len(found), 1024))]
+        return hp_check(
+            publics,
+            encoder_for(self.config.encoder),
+            {"critic": value_function(critic, device), "shadow": value_function(shadow, device)},
+            seed=r,
+        )
+
     def start_state(self, progress: dict[str, Any]) -> dict[str, Any]:
         """The state a continued run started from, when it stopped before round 1 ended.
 
@@ -3750,6 +4056,9 @@ class Trainer:
         r: int,
         critic: EntityPolicy | None = None,
         critic_optimizer: torch.optim.Optimizer | None = None,
+        shadow: EntityPolicy | None = None,
+        shadow_optimizer: torch.optim.Optimizer | None = None,
+        head_optimizer: torch.optim.Optimizer | None = None,
     ) -> None:
         tmp = path.with_suffix(".tmp")
         state: dict[str, Any] = {
@@ -3762,6 +4071,12 @@ class Trainer:
         if critic is not None and critic_optimizer is not None:
             state["critic"] = {k: v.cpu() for k, v in critic.state_dict().items()}
             state["critic_optimizer"] = critic_optimizer.state_dict()
+        if shadow is not None and shadow_optimizer is not None:
+            # main-v27: the shadow critic, its optimizer and its head's optimizer.
+            state["shadow"] = {k: v.cpu() for k, v in shadow.state_dict().items()}
+            state["shadow_optimizer"] = shadow_optimizer.state_dict()
+            if head_optimizer is not None:
+                state["head_optimizer"] = head_optimizer.state_dict()
         torch.save(state, tmp)
         os.replace(tmp, path)
 
@@ -4266,6 +4581,51 @@ CODE_MESSAGES = (
 )
 
 
+def v27_problems(
+    plan: dict[str, Any], rounds: list[dict[str, Any]], last: dict[str, Any]
+) -> list[str]:
+    """main-v27's control checks: every round measured its update per level, ran the
+    shadow critic's phase, checked the which-is-better head on new pairs and both
+    critics' HP reading, with the v27 settings live; the credit check scored the shadow;
+    skip sides reported withheld rewards and campfire pairs compared Rest with Smith."""
+    problems: list[str] = []
+    for entry in rounds:
+        r = entry.get("round")
+        fit = entry.get("fit") or {}
+        if fit.get("kl_measure") != "levels" or not fit.get("level_kls_by_pass"):
+            problems.append(f"round {r}: the update's size was not measured per level")
+        shadow = (entry.get("critic_phase") or {}).get("shadow") or {}
+        if not shadow.get("updates") or not shadow.get("holdout_steps"):
+            problems.append(f"round {r}: no shadow critic phase on held-back games")
+        if "unseen" not in (entry.get("pair_head") or {}):
+            problems.append(f"round {r}: no which-is-better head check")
+        hp = entry.get("hp_check") or {}
+        if not hp.get("menus") or "critic" not in hp or "shadow" not in hp:
+            problems.append(f"round {r}: no HP check for both critics")
+        if not ((entry.get("credit") or {}).get("shadow") or {}).get("choices_read"):
+            problems.append(f"round {r}: the shadow critic read no choices")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if not all(name in values for name in entity_tuning.V27_FIELDS):
+            problems.append(f"round {r}: the v27 settings are not live")
+    if len(rounds) >= 2:
+        names = ((last.get("credit_check") or {}).get("cumulative")) or {}
+        if not any(name.endswith("/shadow") for name in names):
+            problems.append("the credit check did not score the shadow critic")
+        if not ((last.get("pair_head") or {}).get("fit") or {}).get("pairs"):
+            problems.append("the which-is-better head learned from no pairs")
+    menus = (last.get("branches") or {}).get("by_menu") or {}
+    if (menus.get("skip_or_take") or {}).get("compared") and not (last.get("branches") or {}).get(
+        "no_reclaim"
+    ):
+        problems.append("skip sides reported no withheld rewards")
+    if plan.get("rest_pairs") and not any(
+        ((entry.get("branches") or {}).get("by_menu") or {}).get("rest_or_smith")
+        for entry in rounds
+    ):
+        problems.append("no Rest-or-Smith pair compared")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -4536,6 +4896,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v25_problems(rounds, last))
     if plan.get("situated_draws"):
         problems.extend(v26_problems(rounds))
+    if plan.get("shadow_critic"):
+        problems.extend(v27_problems(plan, rounds, last))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

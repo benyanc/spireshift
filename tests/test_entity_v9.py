@@ -21,7 +21,7 @@ from spireshift.entity_game import (  # noqa: E402
     branch_answer,
     recorded_source,
 )
-from spireshift.entity_model import model_identity, new_model  # noqa: E402
+from spireshift.entity_model import SIDE_TARGETS, model_identity, new_model  # noqa: E402
 from spireshift.entity_policy import (  # noqa: E402
     Chooser,
     Core,
@@ -281,7 +281,7 @@ def test_branch_credit_compares_the_two_sides_and_nothing_else() -> None:
     for x, y in zip(steps[::2], steps[1::2], strict=True):
         assert x.branch and y.branch and x.big_picture
         assert x.advantage == -y.advantage
-        assert x.value_mask == y.value_mask == 0.0 and x.auxiliary_mask == [0.0] * 5
+        assert x.value_mask == y.value_mask == 0.0 and x.auxiliary_mask == [0.0] * SIDE_TARGETS
     # Each side's result: its declared rewards plus the judge's value after the boss.
     side = episodes[0]
     from spireshift.entity_ppo import episode_rewards

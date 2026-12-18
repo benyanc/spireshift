@@ -640,7 +640,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             **result,
             "fights": fights,
             "rest_sites": rest_sites,
-            "choices": choices,
+            "choices": finished_choices(choices),
             **({} if choice_log is None else {"choice_log": choice_log}),
             **(
                 {"branch": {**job["branch"], "weight": getattr(answer, "weight", None)}}
@@ -936,6 +936,15 @@ def startup_slot(folder: Path) -> Iterator[None]:
 
 
 REMOVAL = "Choose a card to remove"
+# main-v27: where a skipped card reward stands, kept in the tally while a game plays and
+# taken out before it is reported (``finished_choices``).
+REOPEN_STATE = "_card_reward_after_skip"
+SKIPPED, REOPENED = 1, 2
+
+
+def finished_choices(tally: dict[str, int]) -> dict[str, int]:
+    """The choice tally without its working state (main-v27)."""
+    return {k: v for k, v in tally.items() if not k.startswith("_")}
 
 
 def count_choice(
@@ -959,11 +968,29 @@ def count_choice(
         elif verb == "cancel":
             add("removal_cancelled")
         return verb == "select"
+    # main-v27 (reports only): a card reward skipped and then opened again from the reward
+    # list (its "card" kind reward), and whether it was then taken or skipped again.
+    state = tally.pop(REOPEN_STATE, None)
     if kind == "card_reward_selection":
         add("card_reward_offered")
         if chosen == "Skip":
             add("card_reward_skipped")
-    elif kind == "shop_inventory" and any(x.startswith(REMOVAL) for x in labels):
+            tally.setdefault("card_reward_reopened", 0)
+            if state == REOPENED:
+                add("card_reward_reskipped")
+            tally[REOPEN_STATE] = SKIPPED
+        elif state == REOPENED and chosen.startswith("Take "):
+            add("card_reward_retaken")
+        return False
+    if kind == "reward_claim" and state is not None:
+        inside = 0 <= index < len(labels)
+        subject = (public["candidates"][index].get("subject") or {}) if inside else {}
+        if (subject.get("properties") or {}).get("kind") == "card":
+            add("card_reward_reopened")
+            state = REOPENED
+        tally[REOPEN_STATE] = state
+        return False
+    if kind == "shop_inventory" and any(x.startswith(REMOVAL) for x in labels):
         add("removal_menus")
         if chosen.startswith(REMOVAL):
             add("removal_opened")
@@ -1011,6 +1038,9 @@ def pair_report(answer: EntityAnswer, steps: list[Step]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if chooser.finished is not None:
         out["follow_through"] = "finished" if chooser.finished else "unfinished"
+    if chooser.no_reclaim:
+        # main-v27: reward lists where the skipped card reward was withheld (skip side).
+        out["withheld_claims"] = chooser.withheld_claims
     if chooser.partner is not None and chooser.pick_draw is not None:
         k = 1 + chooser.pick_draw
         aligned = (
