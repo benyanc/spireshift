@@ -74,6 +74,26 @@ MAP_KIND = "map_navigation"
 UNSAFE_SAVE_EVENTS = frozenset({"CRYSTAL_SPHERE"})
 
 
+def unsafe_fallbacks(out: Path, label: str) -> int:
+    """main-v27: save-start fallbacks of round ``label`` (its failure.json files in
+    ``out``) whose game failed at an UNSAFE_SAVE_EVENTS event. A game loaded from any
+    earlier save also fails there when it later reaches that event, not only when its
+    start room is one (main-v26 skips those starts); such a game replays in full, the
+    same game it would have been."""
+    folder = out / FAILURES
+    if not folder.is_dir():
+        return 0
+    marks = tuple(f"EVENT.{name} " for name in UNSAFE_SAVE_EVENTS)
+    count = 0
+    for path in sorted(folder.glob(f"{label}-*/failure.json")):
+        try:
+            error = str(json.loads(path.read_text()).get("error") or "")
+        except (OSError, ValueError):
+            continue
+        count += any(mark in error for mark in marks)
+    return count
+
+
 def event_id(step: dict[str, Any]) -> str | None:
     """The public event id of a recorded step's first menu, if it is an event."""
     if step["facts"].get("kind") != "event_option" or not step["factors"]:

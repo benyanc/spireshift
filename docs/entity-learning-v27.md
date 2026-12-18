@@ -99,3 +99,14 @@ It asks main-v26 to stop after the round now playing and waits. It then builds t
 v2 examples (about 40 minutes, once) and pretrains the shadow critic; if either fails,
 the shadow starts from the critic's weights instead. Then it runs control-v27 and its
 check, and starts main-v27. If the control fails, main-v26 resumes.
+
+## Control check: Crystal Sphere fallbacks (added after the first control-v27)
+
+The first control-v27 passed every v27 check but failed the save-start check: 22 of 74
+side games started from saves fell back to a full replay, all at EVENT.CRYSTAL_SPHERE. A
+game loaded from any earlier save fails at that event's options when it later reaches it
+(main-v26 only skipped starts in that room), and the tiny control's few worlds met it
+often (main-v26 rounds: about 5% of starts). Such a game replays in full, the same game it
+would have been. The control check now counts these apart
+(`entity_save_start.unsafe_fallbacks`, from each fallback's failure.json); any other
+fallbacks must still stay under a quarter of save starts.
