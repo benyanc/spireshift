@@ -77,6 +77,7 @@ from spireshift.entity_ppo import (
     value_function,
 )
 from spireshift.entity_projection import identity as projection_identity
+from spireshift.entity_retire import compact_earlier_runs
 from spireshift.entity_round_games import FOLDER as ROUND_GAMES_FOLDER
 from spireshift.entity_round_games import SCHEMA as ROUND_GAMES_SCHEMA
 from spireshift.entity_round_games import (
@@ -1898,6 +1899,9 @@ def sample_after_update(
 # not hold back) for the critic's next rounds; files older than HISTORY_KEEP rounds go.
 HISTORY_SHARE = 0.25
 HISTORY_KEEP = 12
+# A run stops cleanly between rounds when its disk has less than this many GB free.
+MIN_FREE_GB = 20.0
+LOW_DISK = "low_disk"
 HISTORY_DIR = "critic-history"
 CREDIT_DIR = "credit-check"
 FLOOR_MINIMUM = 20  # choices a floor needs for its own average (else its act's)
@@ -2503,6 +2507,20 @@ class Trainer:
         pools = {k: [s for s in starts if s["type"] == k] for k in ("boss", "elite")}
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "weights").mkdir(exist_ok=True)
+        if self.out.parent.name == "entity-learning":
+            # Finished earlier runs drop their optimizer state, critic history, game saves
+            # and failed-game logs (records and weights stay); see entity_retire.
+            origin_area = (self.plan.get("continue_from") or {}).get("area")
+            keep = [self.out] + ([self.root / origin_area] if origin_area else [])
+            compacted, freed = compact_earlier_runs(self.out.parent, keep)
+            if compacted:
+                print(
+                    f"compacted {len(compacted)} earlier runs, freed {freed / 1e9:.1f} GB",
+                    flush=True,
+                )
+            free = shutil.disk_usage(self.out).free
+            if free < float(self.plan.get("min_free_gb", MIN_FREE_GB)) * 1e9:
+                raise ValueError(f"Only {free / 1e9:.1f} GB free on disk; free space first")
         progress_path = self.out / "progress.json"
         state_path = self.out / "trainer-state.pt"
         device = pick_device()
@@ -3071,8 +3089,13 @@ class Trainer:
                 if ahead is None or ahead.writer is None
                 else (f"; {ahead.writer.saved} games of round {ahead.round} saved for the restart")
             )
+            why = (
+                "because the disk is nearly full (free space, then rerun)"
+                if progress["stops"][-1]["request"] == LOW_DISK
+                else "as asked (tuning.json stop_after_round)"
+            )
             print(
-                f"Stopped after round {stopped_after} as asked (tuning.json stop_after_round)"
+                f"Stopped after round {stopped_after} {why}"
                 f"{left}. Rerun the same command to continue.",
                 flush=True,
             )
@@ -3337,8 +3360,15 @@ class Trainer:
             else:
                 set_aside(self.out, path, "not used by the restart")
 
-    def stop_requested(self, r: int) -> bool | int | None:
-        """The tuning.json stop request that applies after round r, if any."""
+    def stop_requested(self, r: int) -> bool | int | str | None:
+        """The tuning.json stop request that applies after round r, if any; or "low_disk"
+        when the disk holding a run's folder has less than ``min_free_gb`` free (default
+        20 GB), so the run stops cleanly between rounds instead of filling the disk."""
+        if self.out.parent.name == "entity-learning":
+            free = shutil.disk_usage(self.out).free
+            if free < float(self.plan.get("min_free_gb", MIN_FREE_GB)) * 1e9:
+                print(f"Only {free / 1e9:.1f} GB free on disk; stopping after this round")
+                return LOW_DISK
         if not self.plan.get("live_tuning"):
             return None
         request, problem = entity_tuning.stop_request(self.out / TUNING_FILE)
