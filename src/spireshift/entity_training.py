@@ -77,6 +77,7 @@ from spireshift.entity_ppo import (
     value_function,
 )
 from spireshift.entity_projection import identity as projection_identity
+from spireshift.entity_retire import compact_earlier_runs
 from spireshift.entity_round_games import FOLDER as ROUND_GAMES_FOLDER
 from spireshift.entity_round_games import SCHEMA as ROUND_GAMES_SCHEMA
 from spireshift.entity_round_games import (
@@ -2503,6 +2504,17 @@ class Trainer:
         pools = {k: [s for s in starts if s["type"] == k] for k in ("boss", "elite")}
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "weights").mkdir(exist_ok=True)
+        if self.out.parent.name == "entity-learning":
+            # Finished earlier runs drop their optimizer state, critic history, game saves
+            # and failed-game logs (records and weights stay); see entity_retire.
+            origin_area = (self.plan.get("continue_from") or {}).get("area")
+            keep = [self.out] + ([self.root / origin_area] if origin_area else [])
+            compacted, freed = compact_earlier_runs(self.out.parent, keep)
+            if compacted:
+                print(
+                    f"compacted {len(compacted)} earlier runs, freed {freed / 1e9:.1f} GB",
+                    flush=True,
+                )
         progress_path = self.out / "progress.json"
         state_path = self.out / "trainer-state.pt"
         device = pick_device()
