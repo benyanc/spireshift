@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 from spireshift.entity_retire import BULKY, RECENT_SECONDS, compact_earlier_runs
 
@@ -56,3 +58,21 @@ def test_compacts_only_finished_unkept_runs(tmp_path: Path) -> None:
 
 def test_missing_parent(tmp_path: Path) -> None:
     assert compact_earlier_runs(tmp_path / "absent", []) == ([], 0)
+
+
+def test_low_disk_stops_between_rounds(tmp_path: Path, monkeypatch: Any) -> None:
+    from spireshift import entity_training
+
+    out = tmp_path / "entity-learning" / "main-v99"
+    out.mkdir(parents=True)
+    trainer = SimpleNamespace(out=out, plan={"min_free_gb": 20})
+    usage = SimpleNamespace(total=0, used=0, free=5e9)
+    monkeypatch.setattr("shutil.disk_usage", lambda _: usage)
+    stop = entity_training.Trainer.stop_requested
+    assert stop(trainer, 3) == entity_training.LOW_DISK  # type: ignore[arg-type]
+    usage.free = 50e9
+    assert stop(trainer, 3) is None  # type: ignore[arg-type]
+    # Folders outside entity-learning (tests, other tools) are never stopped for disk.
+    trainer.out = tmp_path / "elsewhere"
+    usage.free = 1.0
+    assert stop(trainer, 3) is None  # type: ignore[arg-type]
