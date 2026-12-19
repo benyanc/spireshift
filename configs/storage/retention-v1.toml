@@ -12,6 +12,16 @@
 floor_gib = 30
 min_age_hours = 48
 
+# Entity-learning versions (main-vN / control-vN) older than the newest main run and the
+# run it continued from are trimmed automatically: other round weights, the critic's kept
+# history and sample game records go; progress, logs, test results, failed games, the best
+# and last tested players and (unless set below) the trainer state stay.
+[entity_runs]
+delete_trainer_states = false
+keep_files = [
+  "entity-learning/main-v13/weights/ema-r0020.pt",  # scripts/check-combat-start-v65.py
+]
+
 [labels]
 "native-fight-curriculum" = "active"
 "maintenance" = "frozen"
@@ -28,3 +38,4 @@ min_age_hours = 48
 "native-hidden-normalization" = "finished"
 "native-a8-scoring-heads" = "finished"
 "native-qualified-learning" = "finished"
+"entity-learning" = "active"
