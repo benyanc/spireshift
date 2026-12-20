@@ -336,6 +336,21 @@ def failure_folder(job: dict[str, Any]) -> Path:
     return Path(str(job["out"])) / FAILURES / str(job["tag"])
 
 
+def rename_earlier_failure(out: Path, tag: str) -> bool:
+    """An earlier try's save-start failure for this game (a round stopped and played
+    again), renamed ``<tag>-earlier[-n]`` beside it so the new try has its own folder."""
+    folder = Path(out) / FAILURES / tag
+    if not folder.exists():
+        return False
+    target = folder.with_name(f"{tag}-earlier")
+    n = 1
+    while target.exists():
+        n += 1
+        target = folder.with_name(f"{tag}-earlier-{n}")
+    os.replace(folder, target)
+    return True
+
+
 def episode_from_save(job: dict[str, Any]) -> bytes:
     """A side game from its save, packed as ``entity_game.packed_episode`` packs it.
 
@@ -347,6 +362,7 @@ def episode_from_save(job: dict[str, Any]) -> bytes:
     result = episode(job)
     if result.get("status") == "failed" and "resume" in job:
         aside = failure_folder(job)
+        rename_earlier_failure(Path(job["out"]), str(job["tag"]))
         aside.mkdir(parents=True)
         (aside / "failure.json").write_text(json.dumps(result, indent=1, default=str) + "\n")
         probe = Path(job["out"]) / "probes" / job["tag"]

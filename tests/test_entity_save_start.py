@@ -237,6 +237,38 @@ def test_a_side_game_failing_after_a_load_plays_again_in_full(
     assert not ss.failure_folder(other).exists()
 
 
+def test_a_replayed_side_game_keeps_its_stopped_trys_failure_apart(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """main-v27 resume: a round stopped and played again meets the failure folder its first
+    try left. The earlier one is renamed beside it instead of crashing the round."""
+    from spireshift import entity_game
+    from spireshift.entity_round_games import unpack
+
+    def episode(job: dict[str, Any]) -> dict[str, Any]:
+        if "resume" in job:
+            return {"tag": job["tag"], "status": "failed", "error": "ValueError: again"}
+        return {"tag": job["tag"], "status": "died", "steps": [1]}
+
+    monkeypatch.setattr(entity_game, "episode", episode)
+    job = {**side("A", 10, 4), "out": str(tmp_path), "tag": "r0017-b052-x0"}
+    earlier = ss.failure_folder(job)
+    earlier.mkdir(parents=True)
+    (earlier / "failure.json").write_text('{"error": "first try"}')
+    resumed_job = {**job, "resume": {"row": 5, "save": "{}", "state": b""}}
+    assert unpack(ss.episode_from_save(resumed_job))["status"] == "died"
+    renamed = earlier.with_name(f"{job['tag']}-earlier")
+    assert json.loads((renamed / "failure.json").read_text())["error"] == "first try"
+    assert json.loads((earlier / "failure.json").read_text())["error"] == "ValueError: again"
+    # The training loop renames it before the replay too; a further try gets -earlier-2.
+    assert ss.rename_earlier_failure(tmp_path, job["tag"])
+    assert earlier.with_name(f"{job['tag']}-earlier-2").is_dir() and not earlier.exists()
+    assert not ss.rename_earlier_failure(tmp_path, job["tag"])
+    # Renamed folders keep their round prefix, so earlier rounds' tidying still finds them.
+    (renamed / "probe").mkdir()
+    assert ss.tidy_failures(tmp_path, 10**4) == 1
+
+
 def test_the_save_start_control_is_control_v23_with_save_starts() -> None:
     from spireshift.entity_training import PLANS, control_verdict
 
