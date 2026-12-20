@@ -87,7 +87,7 @@ from spireshift.entity_round_games import (
     set_aside,
     unpack,
 )
-from spireshift.entity_save_start import SAVE_STARTS, tidy_failures
+from spireshift.entity_save_start import SAVE_STARTS, rename_earlier_failure, tidy_failures
 from spireshift.entity_shadow import (
     PAIR_DIR,
     PAIR_LEARNING_RATE,
@@ -3248,6 +3248,9 @@ class Trainer:
         for index, job in enumerate(jobs):
             if index not in saved:
                 moved += move_cut_off_probe(self.out, record["label"], job["tag"])
+                # main-v27: its save-start failure from the stopped try is renamed too, so
+                # the replay records (and the round counts) only its own fall-backs.
+                rename_earlier_failure(self.out, job["tag"])
                 again[index] = job
         submitted = self.submit(pool, again, record["label"])
         for index in range(len(jobs)):
