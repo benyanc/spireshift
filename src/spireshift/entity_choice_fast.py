@@ -184,6 +184,7 @@ PAIR_FIELDS = frozenset(
         "no_reclaim",
         "reclaiming",
         "withheld_claims",
+        "pair_probs",
     }
 )
 KNOWN_FIELDS: dict[type, frozenset[str]] = {

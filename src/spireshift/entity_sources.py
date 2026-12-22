@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from spireshift.entity_policy import (
+    cancel_answers,
     card_identity,
     distinct_cards,
     effective_digest,
@@ -146,6 +147,26 @@ def skip_menu(episode: dict[str, Any], t: int) -> bool:
     if len(step["factors"]) != 1:
         return False
     return bool(skip_answers(unpack(step["factors"][0][0])))
+
+
+def cancel_menu(episode: dict[str, Any], t: int) -> bool:
+    """main-v28: the guarded menu at step t is the card menu of a campfire's Smith: a card
+    selection right after a rest site, asking to upgrade a card, offering a cancel and at
+    least one card (an answer that neither cancels nor uses a potion), answered in one
+    native decision. Read from its public answers only."""
+    if t < 1 or episode["steps"][t - 1]["facts"].get("kind") != "rest_site":
+        return False
+    step = episode["steps"][t]
+    if len(step["factors"]) != 1:
+        return False
+    public = unpack(step["factors"][0][0])
+    prompt = str(public["context"]["interaction"].get("prompt") or "")
+    if re.search(r"\bUpgrade\b", prompt) is None:
+        return False
+    cancels = cancel_answers(public)
+    use, discard = potion_answers(public)
+    others = set(range(len(public["candidates"]))) - set(cancels) - set(use) - set(discard)
+    return bool(cancels) and bool(others)
 
 
 def removal_points(episode: dict[str, Any]) -> list[int]:
@@ -572,6 +593,15 @@ def select_sources(
         if len(picked) < skips:
             shortfall["skip"] = skips - len(picked)
         branches.extend(make_start(g, t, type="branch", group="skip") for g, t in picked)
+    cancels = int(plan.get("cancel_pairs") or 0)
+    if cancels:
+        # main-v28: cancel or upgrade at the card menu after a campfire's Smith (a grouped
+        # pair, group "cancel": side 0 cancels, side 1 upgrades a card).
+        eligible = [(g, t) for g in games for t in branch_points(g, ("card_selection",))]
+        picked = draw(eligible, cancels, cancel_menu, rng)
+        if len(picked) < cancels:
+            shortfall["cancel"] = cancels - len(picked)
+        branches.extend(make_start(g, t, type="branch", group="cancel") for g, t in picked)
     removals = int(plan.get("removal_pairs") or 0)
     if removals:
         eligible = [(g, t) for g in games for t in removal_points(g)]

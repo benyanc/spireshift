@@ -170,7 +170,8 @@ def tempered(logs: list[float], temperature: float) -> list[float]:
 
 
 # Answer groups a grouped pair can draw side 0 from (side 1 draws from the rest).
-GROUPS = ("drink", "discard", "remove", "buy", "rest", "skip")
+# main-v28: "cancel", the cancel of a card menu (side 1 draws among its cards only).
+GROUPS = ("drink", "discard", "remove", "buy", "rest", "skip", "cancel")
 
 
 def packed_digest(effective: dict[str, Any]) -> str:
@@ -370,6 +371,14 @@ def upgrade_answers(public: dict[str, Any]) -> tuple[int, ...] | None:
     return keep or None
 
 
+def cancel_answers(public: dict[str, Any]) -> tuple[int, ...]:
+    """main-v28: at a card selection offering a cancel and something else (the cards to
+    upgrade or remove, or their confirms), the cancel answers; empty anywhere else."""
+    if upgrade_answers(public) is None:
+        return ()
+    return tuple(i for i, c in enumerate(public["candidates"]) if str(c.get("verb")) == "cancel")
+
+
 def situation(public: dict[str, Any]) -> tuple[str, str]:
     """main-v26: where a draw is made: (act and floor, that plus the menu kind and, in a
     fight, its combat round). Both sides of a pair reach the same floors and fight turns,
@@ -539,6 +548,16 @@ class PairChooser(Chooser):
     no_reclaim: bool = False
     reclaiming: bool = False
     withheld_claims: int = 0
+    # main-v28 (docs/entity-learning-v28.md). Group "cancel": at the card menu after a
+    # campfire's Smith, side 0 draws among the cancel answers and side 1 among the cards
+    # (every answer that neither cancels nor uses a potion), and side 1 then finishes its
+    # upgrade. ``weight`` is P(cancel) / (P(cancel) + P(cards)): the two groups form a
+    # two-answer policy, credited like a Smith-only campfire pair (entity_ppo). Since
+    # main-v22 the campfire pairs' Smith sides could not cancel, so the card menu's own
+    # Cancel was learned from ordinary games only, and it drifted to always (main-v26/v27).
+    # ``pair_probs`` (reports): the policy's probabilities of the pair's two first answers
+    # (or groups), in side order, so the credit can tell which one the policy preferred.
+    pair_probs: tuple[float, float] | None = None
 
     def restricted(self, effective: dict[str, Any]) -> tuple[int, ...] | None:
         if self.reclaiming:
@@ -576,10 +595,18 @@ class PairChooser(Chooser):
                 and verb not in ("cancel", "confirm")
             )
             opened = (self.commit_upgrade and smith) or (self.commit_removal and removal)
-            self.upgrading = opened or card
+            # main-v28: a cancel pair's card side finishes its upgrade (a confirm ends it).
+            carding = (
+                self.group == "cancel"
+                and verb != "cancel"
+                and upgrade_answers(effective) is not None
+            )
+            self.upgrading = opened or card or (carding and verb != "confirm")
             if self.upgrading:
                 self.finished = False
-            self.carded = card
+            elif carding:
+                self.finished = True
+            self.carded = card or carding
             self.pick_pending = opened and self.partner is not None
             self.reclaiming = self.no_reclaim and self.group == "skip" and selected in self.skips
         elif self.upgrading and verb == "confirm":
@@ -589,6 +616,8 @@ class PairChooser(Chooser):
             self.carded = True
 
     def select_menu(self, effective: dict[str, Any], logs: list[float], key: str) -> int:
+        if self.pair is not None and self.group == "cancel" and not self.model.greedy:
+            return self.cancel_or_card(effective, logs, key)
         if self.pick_pending and not self.model.greedy:
             self.pick_pending = False
             allowed = upgrade_answers(effective)
@@ -608,6 +637,30 @@ class PairChooser(Chooser):
             if allowed is not None:
                 return self.draw_among(logs, key, allowed)
         return super().select_menu(effective, logs, key)
+
+    def cancel_or_card(self, effective: dict[str, Any], logs: list[float], key: str) -> int:
+        """main-v28: a cancel pair's first answers: side 0's drawn from the policy over the
+        cancel answers, side 1's over the cards (the answers that neither cancel nor use
+        a potion), each on its own pair stream. The recorded probability stays the
+        policy's own, as in every grouped pair."""
+        assert self.pair is not None
+        if key != self.own_first_key():
+            raise ValueError("A branch's first answer must be its stream's first draw")
+        cancels = cancel_answers(effective)
+        potions = set(self.potions[0]) | set(self.potions[1])
+        cards = tuple(
+            i for i in (upgrade_answers(effective) or ()) if i not in potions and i < len(logs)
+        )
+        if not cancels or not cards:
+            raise ValueError("A cancel pair's menu must offer a cancel and a card")
+        first = sample_within(logs, cancels, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
+        second = sample_within(logs, cards, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
+        pc = math.fsum(math.exp(logs[i]) for i in cancels)
+        pk = math.fsum(math.exp(logs[i]) for i in cards)
+        self.weight = pc / (pc + pk)
+        self.pair_probs = (pc, pk)
+        self.pair = None
+        return (first, second)[self.side]
 
     def own_first_key(self) -> str:
         """The first draw's key: side 0 and 1 draw on their pair streams, side 2 (a
@@ -629,6 +682,7 @@ class PairChooser(Chooser):
         second = sample_within(logs, rest, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
         probs = restricted_probs(logs, allowed)
         self.weight = closed_weight(probs[first], probs[second])
+        self.pair_probs = (probs[first], probs[second])
         self.pair = None
         return (first, second)[self.side]
 
@@ -684,14 +738,17 @@ class PairChooser(Chooser):
             first = sample_within(logs, group, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
             second = sample_within(logs, others, uniform(f"{CONTRACT}|{self.pair[1]}|0"))
             self.weight = math.fsum(math.exp(logs[i]) for i in group)
+            rest_of = math.fsum(math.exp(logs[i]) for i in others)
+            self.pair_probs = (self.weight, rest_of)
             if self.smith_only and self.group == "rest":
-                self.weight /= self.weight + math.fsum(math.exp(logs[i]) for i in others)
+                self.weight /= self.weight + rest_of
             self.pair = None
             # main-v25: side 2 of a three-way pair repeats its partner's answer.
             return (first, second)[self.side if self.side < 2 else int(self.partner or 0)]
         first = sample(logs, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
         second = sample(logs, uniform(f"{CONTRACT}|{self.pair[1]}|0"), excluded=first)
         self.weight = pair_weight(logs, first, second)
+        self.pair_probs = (math.exp(logs[first]), math.exp(logs[second]))
         self.pair = None
         return (first, second)[self.side]
 
@@ -865,6 +922,7 @@ class PickPairChooser(PairChooser):
         pa = math.fsum(math.exp(logs[i]) for i in range(n) if cards[i] == cards[first])
         pb = math.fsum(math.exp(logs[i]) for i in range(n) if cards[i] == cards[second])
         self.weight = 1.0 / (1.0 / max(1e-12, 1.0 - pa) + 1.0 / max(1e-12, 1.0 - pb))
+        self.pair_probs = (pa, pb)
         self.pair = None
         return (first, second)[self.side]
 

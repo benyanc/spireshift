@@ -1299,6 +1299,65 @@ PLANS["control-v27"] = {
     "ppo": {**PLANS["control-v26"]["ppo"], **{k: PPO_V27[k] for k in PPO_V27 if k not in PPO_V26}},
     "skip_pairs": 4,
 }
+# main-v28 (docs/entity-learning-v28.md): main-v27 with the Smith's cancel compared in pairs,
+# behaviour alarms, a favourites report, no shadow critic, started from main-v24 round 40.
+# 1. Cancel-or-upgrade pairs at the card menu after a campfire's Smith (``cancel_pairs``,
+#    group "cancel", menu "upgrade_or_cancel"): side 0 cancels, side 1 upgrades a card the
+#    policy picks among the cards, credited like the Smith-only campfire pairs and scored
+#    after the next boss fight on both sides. Since main-v22 the campfire pairs' Smith sides
+#    could not cancel, so this menu's Cancel was learned only from ordinary games (through
+#    the critic), and it drifted to every time: main-v26 from round 19 and all of main-v27
+#    upgraded no card at any Smith. The model still makes the choice; the pairs teach it.
+# 2. Behaviour alarms (``behaviour_alarms``, reports only): each round and test compares
+#    Smith upgrades, Smith choices, card skips, removals opened and boss potions used with
+#    the run's first round (first test) and prints ALERT lines.
+# 3. Favourites (reports only): per pair kind, how often the answer the policy preferred
+#    won its pair (at card rewards, card-against-card pairs apart).
+# 4. No shadow critic (main-v27's did not beat the critic): about 3-14 minutes a round and
+#    some memory saved. The per-level update check stays live (``live_kl_levels``).
+# 5. Starts from main-v24 round 40 (best tests: 32.72 over four; every later run tested
+#    lower, and main-v26/v27's weights cancel every upgrade). main-v24's trainer state was
+#    compacted, so the start takes its playing network from the weights main-v24 saved for
+#    round 41 (round 39's update: the round-40 one only lived in the trainer state) and its
+#    EMA from the round-40 test file, the critic from main-v27 round 16
+#    (``weights_start``). New training worlds; the same 256 fixed tests.
+V28_START = {
+    "area": "artifacts/entity-learning/main-v24",
+    "round": 40,
+    "weights": {
+        "model": "weights/play-r0041.pt",
+        "model_id": "sha256:eb622b15384e9198586f51174a5d6d580be29f0060c148504214dc84fcfca752",
+        "ema": "weights/ema-r0040.pt",
+        "ema_id": "sha256:236fcf6d3746975eca543b1d9b2c5d6c9f4a018b09ccf7e3501d2fbdff60347d",
+    },
+    "state_from": {"area": "artifacts/entity-learning/main-v27", "round": 16},
+}
+V28_FLAGS = {
+    "cancel_pairs": 16,
+    "behaviour_alarms": True,
+    "shadow_critic": False,
+    "shadow_start": None,
+    "live_kl_levels": True,
+}
+PLANS["main-v28"] = {
+    **PLANS["main-v27"],
+    **V28_FLAGS,
+    "area": "artifacts/entity-learning/main-v28",
+    "train_prefix": "SP1RESH1FTA8FL",
+    "continue_from": V28_START,
+    "two_point_pairs": sorted([*PLANS["main-v27"]["two_point_pairs"], "upgrade_or_cancel"]),
+}
+# Short live check of main-v28: the same start, two tiny rounds with cancel pairs, alarms
+# and favourites, no shadow critic. Nothing is promoted.
+PLANS["control-v28"] = {
+    **PLANS["control-v27"],
+    **V28_FLAGS,
+    "area": "artifacts/entity-learning/control-v28",
+    "train_prefix": "SP1RESH1FTA8FM",
+    "continue_from": V28_START,
+    "two_point_pairs": PLANS["main-v28"]["two_point_pairs"],
+    "cancel_pairs": 4,
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1476,6 +1535,54 @@ def save_weights(path: Path, model: EntityPolicy) -> str:
     )
     os.replace(tmp, path)
     return identity
+
+
+def weights_start(root: Path, origin: dict[str, Any]) -> dict[str, Any]:
+    """main-v28: a start state built from an earlier run's saved weights files, for a run
+    whose optimizer and critic state is no longer kept (entity_retire drops a finished
+    run's trainer-state.pt; its weights files stay).
+
+    ``origin["weights"]`` names the playing network's and the EMA's files (paths in the
+    earlier run's area) and their recorded identities, which must match. The critic, its
+    optimizer and the player's optimizer come from another run's saved state
+    (``origin["state_from"]``: its area and the round it must be at), whose network must
+    have the same shape. The player's optimizer keeps that state's per-weight step sizes
+    (second moments and step counts) but not its momentum (first moments, zeroed), which
+    pointed along another network's gradients; a fresh optimizer's first steps would be
+    full-size steps on every weight."""
+    area = root / origin["area"]
+    declared = origin["weights"]
+    files = {}
+    for part in ("model", "ema"):
+        saved = torch.load(area / declared[part], map_location="cpu", weights_only=False)
+        if saved.get("model_id") != declared[f"{part}_id"]:
+            raise ValueError(f"The {part} weights file is not the declared one")
+        files[part] = saved
+    if files["model"]["config"] != files["ema"]["config"]:
+        raise ValueError("The declared weights files have different shapes")
+    source = origin["state_from"]
+    state = torch.load(
+        root / source["area"] / "trainer-state.pt", map_location="cpu", weights_only=False
+    )
+    if state["round"] != source["round"]:
+        raise ValueError("The critic's run is not at the declared round")
+    if state["config"] != files["model"]["config"]:
+        raise ValueError("The critic's run has another network shape")
+    optimizer = copy.deepcopy(state["optimizer"])
+    for moments in optimizer["state"].values():
+        if "exp_avg" in moments:
+            moments["exp_avg"] = torch.zeros_like(moments["exp_avg"])
+    out: dict[str, Any] = {
+        "config": files["model"]["config"],
+        "model": files["model"]["weights"],
+        "ema": files["ema"]["weights"],
+        "optimizer": optimizer,
+        "round": int(origin["round"]),
+    }
+    if "critic" in state:
+        out["critic"] = state["critic"]
+        out["critic_optimizer"] = state["critic_optimizer"]
+    return out
 
 
 def pick_device() -> torch.device:
@@ -2068,6 +2175,74 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+# main-v28 (reports only): behaviour alarms. Main-v26 and v27 cancelled every Smith's
+# upgrade for 20+ rounds before anyone looked. Each round (and each test) now compares
+# a few behaviour rates with the run's first round (first test) and prints an ALERT line
+# when one has halved (or a skip rate doubled), or when fewer than half of the Smiths
+# finish an upgrade. Only rates read from enough menus are compared. Nothing here changes
+# what the player does: the alarms are for people to read.
+ALARM_MIN_MENUS = 30
+SMITH_UPGRADE_FLOOR = 0.5
+
+
+def behaviour_rates(deck: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The rates the alarms watch, each with the number of menus it was read from."""
+    out: dict[str, dict[str, Any]] = {}
+
+    def put(name: str, part: float, whole: float) -> None:
+        if whole > 0:
+            out[name] = {"rate": round(part / whole, 3), "menus": int(whole)}
+
+    put("smith_upgraded", deck.get("smith_upgraded") or 0, deck.get("smith_chosen") or 0)
+    put("smith_chosen", deck.get("smith_chosen") or 0, deck.get("smith_offered") or 0)
+    offers = deck.get("card_rewards_offered") or 0
+    skip = deck.get("card_reward_real_skip_rate", deck.get("card_reward_skip_rate"))
+    if skip is not None and offers:
+        out["card_skipped"] = {"rate": float(skip), "menus": int(offers)}
+    put("removal_opened", deck.get("removal_opened") or 0, deck.get("removal_offered") or 0)
+    boss = [
+        (v["fights"], v["mean_used"])
+        for k, v in (deck.get("fight_potions") or {}).items()
+        if k.endswith(":boss") and v.get("mean_used") is not None
+    ]
+    fights = sum(n for n, _ in boss)
+    if fights:
+        used = math.fsum(n * u for n, u in boss) / fights
+        out["boss_potions_used"] = {"rate": round(used, 3), "menus": fights}
+    return out
+
+
+def behaviour_alarms(
+    rates: dict[str, dict[str, Any]], first: dict[str, dict[str, Any]] | None
+) -> list[str]:
+    """ALERT texts for ``rates`` against the run's first ones (see ALARM_MIN_MENUS)."""
+    alarms: list[str] = []
+    smith = rates.get("smith_upgraded")
+    if smith and smith["menus"] >= ALARM_MIN_MENUS and smith["rate"] < SMITH_UPGRADE_FLOOR:
+        alarms.append(
+            f"only {smith['rate']:.0%} of {smith['menus']} Smiths upgraded a card "
+            "(the rest cancelled)"
+        )
+    for name, now_ in sorted(rates.items()):
+        then = (first or {}).get(name)
+        if not then or min(now_["menus"], then["menus"]) < ALARM_MIN_MENUS:
+            continue
+        if then["rate"] > 0 and now_["rate"] < then["rate"] / 2:
+            alarms.append(f"{name} fell to {now_['rate']} (first: {then['rate']})")
+        elif name == "card_skipped" and then["rate"] > 0 and now_["rate"] > 2 * then["rate"]:
+            alarms.append(f"{name} rose to {now_['rate']} (first: {then['rate']})")
+    return alarms
+
+
+def behaviour_report(deck: dict[str, Any], first: dict[str, Any] | None) -> dict[str, Any]:
+    """A round's (or test's) behaviour rates and alarms against the first ones."""
+    rates = behaviour_rates(deck)
+    return {
+        "rates": rates,
+        "alarms": behaviour_alarms(rates, None if first is None else first.get("rates")),
+    }
+
+
 def boss_potions(runs: list[dict[str, Any]]) -> dict[str, Any]:
     """Potions held when each act's boss fight begins: fights, mean held and the share
     holding none, by act (reports only)."""
@@ -2510,8 +2685,12 @@ class Trainer:
         if self.out.parent.name == "entity-learning":
             # Finished earlier runs drop their optimizer state, critic history, game saves
             # and failed-game logs (records and weights stay); see entity_retire.
-            origin_area = (self.plan.get("continue_from") or {}).get("area")
+            origin_plan = self.plan.get("continue_from") or {}
+            origin_area = origin_plan.get("area")
             keep = [self.out] + ([self.root / origin_area] if origin_area else [])
+            # main-v28: and the run whose saved state a weights start takes its critic from.
+            state_area = (origin_plan.get("state_from") or {}).get("area")
+            keep += [self.root / state_area] if state_area else []
             compacted, freed = compact_earlier_runs(self.out.parent, keep)
             if compacted:
                 print(
@@ -2568,9 +2747,14 @@ class Trainer:
                 # A copy of an earlier run's trained player; the earlier run is only read.
                 source_area = self.root / origin["area"]
                 earlier = json.loads((source_area / "progress.json").read_text())
-                saved = torch.load(
-                    source_area / "trainer-state.pt", map_location="cpu", weights_only=False
-                )
+                if origin.get("weights"):
+                    # main-v28: an earlier run's saved weights files, with another run's
+                    # critic (``weights_start``).
+                    saved = weights_start(self.root, origin)
+                else:
+                    saved = torch.load(
+                        source_area / "trainer-state.pt", map_location="cpu", weights_only=False
+                    )
                 if origin["round"] == "latest":
                     # The round the earlier run was stopped after; recorded below.
                     origin = {**origin, "round": saved["round"]}
@@ -3003,6 +3187,14 @@ class Trainer:
                         sources_taken=taken,
                     )
                 self.update_schedule(progress, entry, optimizer, critic_optimizer)
+                if self.plan.get("behaviour_alarms"):
+                    # main-v28 (reports only): behaviour rates against the first round's.
+                    first_rates = next(
+                        (x["behaviour"] for x in progress["rounds"] if "behaviour" in x), None
+                    )
+                    entry["behaviour"] = behaviour_report(
+                        (entry.get("runs") or {}).get("deck") or {}, first_rates
+                    )
                 progress["rounds"].append(entry)
                 progress.pop("round_in_progress", None)
                 if "round_ahead" in progress:
@@ -3029,6 +3221,8 @@ class Trainer:
                     launched.games.remove()  # the update that used them is saved
                 if self.plan.get("console") == "short":
                     print(short_round(entry), flush=True)
+                    for alarm in (entry.get("behaviour") or {}).get("alarms") or ():
+                        print(f"  ALERT r{r}: {alarm}", flush=True)
                     if tuned is not None and (tuned["changed"] or tuned["problems"]):
                         print(tuning_line(entry), flush=True)
                     if own_phase:
@@ -3060,12 +3254,21 @@ class Trainer:
                         )
                         if self.plan.get("boss_report") and earlier is not None:
                             development["paired_bosses"] = paired_bosses(earlier, development)
+                    if self.plan.get("behaviour_alarms"):
+                        # main-v28 (reports only): the test's behaviour against the first test.
+                        first_test = next(
+                            (d["behaviour"] for d in progress["development"] if "behaviour" in d),
+                            None,
+                        )
+                        development["behaviour"] = behaviour_report(development["deck"], first_test)
                     progress["development"].append(development)
                     self.prune_ema(progress)
                     atomic_json(progress_path, progress)
                     print(f"\n{test_banner(development)}", flush=True)
                     if self.plan.get("console") == "short":
                         print(f"{short_test(development)}\n", flush=True)
+                        for alarm in (development.get("behaviour") or {}).get("alarms") or ():
+                            print(f"  ALERT test r{r}: {alarm}\n", flush=True)
                     else:
                         print(f"{json.dumps(test_line(development))}\n", flush=True)
                 request = self.stop_requested(r)
@@ -3471,6 +3674,8 @@ class Trainer:
                 if s.get("group") == "rest"
                 else "skip_or_take"
                 if s.get("group") == "skip"
+                else "upgrade_or_cancel"
+                if s.get("group") == "cancel"
                 else "shop_buy_or_not"
                 if s.get("group") == "buy"
                 else "shop_buy"
@@ -3583,10 +3788,12 @@ class Trainer:
                                             and menu == "map_navigation"
                                         )
                                         # main-v27: campfire pairs too, so a Rest side and a
-                                        # Smith side are scored after the same fight.
+                                        # Smith side are scored after the same fight
+                                        # (main-v28: and the Smith's cancel-or-upgrade pairs).
                                         or (
                                             self.plan.get("campfire_mark_boss")
-                                            and menu in ("rest_or_smith", "rest_site")
+                                            and menu
+                                            in ("rest_or_smith", "rest_site", "upgrade_or_cancel")
                                         )
                                     )
                                     else {}
@@ -4060,8 +4267,14 @@ class Trainer:
         origin = progress.get("continued_from")
         if progress["rounds"] or origin is None:
             raise ValueError("Progress without trainer state: preserved, refuse to resume")
-        saved: dict[str, Any] = torch.load(
-            self.root / origin["area"] / "trainer-state.pt", map_location="cpu", weights_only=False
+        saved: dict[str, Any] = (
+            weights_start(self.root, origin)
+            if origin.get("weights")
+            else torch.load(
+                self.root / origin["area"] / "trainer-state.pt",
+                map_location="cpu",
+                weights_only=False,
+            )
         )
         # The earlier run's weights under this run's configuration: a run may read the
         # same weights with a newer encoder (main-v8), which the identity check covers.
@@ -4659,6 +4872,53 @@ def v27_problems(
     return problems
 
 
+def v28_problems(
+    plan: dict[str, Any], progress: dict[str, Any], rounds: list[dict[str, Any]]
+) -> list[str]:
+    """main-v28's control checks: cancel-or-upgrade pairs were compared and their card
+    sides finished the upgrade; every round reported behaviour rates and favourites; the
+    per-level update check and the cancel pairs' count were live; a weights start began
+    from the declared files."""
+    problems: list[str] = []
+    menus = [((e.get("branches") or {}).get("by_menu") or {}) for e in rounds]
+    if plan.get("cancel_pairs"):
+        if not any((m.get("upgrade_or_cancel") or {}).get("compared") for m in menus):
+            problems.append("no cancel-or-upgrade pair compared")
+        unfinished = sum(
+            (
+                ((e.get("branches") or {}).get("follow_through") or {}).get("upgrade_or_cancel")
+                or {}
+            ).get("unfinished", 0)
+            for e in rounds
+        )
+        if unfinished:
+            problems.append(f"{unfinished} cancel pairs' card sides did not finish the upgrade")
+    for entry in rounds:
+        r = entry.get("round")
+        if plan.get("behaviour_alarms") and "rates" not in (entry.get("behaviour") or {}):
+            problems.append(f"round {r}: no behaviour rates")
+        pairs = entry.get("branches") or {}
+        if pairs.get("compared") and not pairs.get("favourites"):
+            problems.append(f"round {r}: no favourites report")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        live = [*entity_tuning.V28_PLAN] if "cancel_pairs" in plan else []
+        live += [*entity_tuning.V28_KL] if plan.get("live_kl_levels") else []
+        if not all(name in values for name in live):
+            problems.append(f"round {r}: the v28 settings are not live")
+        fit = entry.get("fit") or {}
+        if plan.get("live_kl_levels") and not fit.get("level_kls_by_pass"):
+            problems.append(f"round {r}: the update's size was not measured per level")
+    declared = (plan.get("continue_from") or {}).get("weights")
+    if declared:
+        started = progress.get("continued_from") or {}
+        if (started.get("model_id"), started.get("ema_id")) != (
+            declared["model_id"],
+            declared["ema_id"],
+        ):
+            problems.append("the run did not start from the declared weights files")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -4941,6 +5201,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v26_problems(rounds))
     if plan.get("shadow_critic"):
         problems.extend(v27_problems(plan, rounds, last))
+    if plan.get("cancel_pairs") or plan.get("behaviour_alarms"):
+        problems.extend(v28_problems(plan, progress, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

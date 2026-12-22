@@ -1041,6 +1041,9 @@ def pair_report(answer: EntityAnswer, steps: list[Step]) -> dict[str, Any]:
     if chooser.no_reclaim:
         # main-v27: reward lists where the skipped card reward was withheld (skip side).
         out["withheld_claims"] = chooser.withheld_claims
+    if chooser.pair_probs is not None:
+        # main-v28 (reports): the policy's probabilities of the pair's two first answers.
+        out["pair_probs"] = [float(x) for x in chooser.pair_probs]
     if chooser.partner is not None and chooser.pick_draw is not None:
         k = 1 + chooser.pick_draw
         aligned = (

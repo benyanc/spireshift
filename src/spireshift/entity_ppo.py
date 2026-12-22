@@ -240,6 +240,7 @@ class Prepared:
     purchase: bool = False  # a buy-or-not shop pair's decision (main-v18; against the critic)
     rest: bool = False  # a rest-or-not campfire pair's decision (main-v19; against the critic)
     skip: bool = False  # a skip-or-take card-reward pair's decision (main-v20; against the critic)
+    cancel: bool = False  # a cancel-or-upgrade Smith card pair's decision (main-v28)
     replays: int = 1  # pairs played from this decision's start (they share its weight)
     in_fight: bool = False  # a branch decision made inside a fight (fight entropy)
     episode: int = -1  # main-v17: its episode's index in the round (-1: a branch step)
@@ -1298,6 +1299,7 @@ def branch_credit(
     follow: dict[str, Counter[str]] = {}
     luck: dict[str, list[tuple[float, float]]] = {}
     reclaim: Counter[str] = Counter()
+    favourites: dict[str, Counter[str]] = {}
     for key, pair in sides.items():
         twin = pair.get(2)
         if sorted(pair) not in ([0, 1], [0, 1, 2]):
@@ -1387,6 +1389,13 @@ def branch_credit(
                 else:
                     ties[card_menu] = ties.get(card_menu, 0) + 1
         tied = abs(ra - rb) <= PAIR_TIE
+        probs = ea.get("pair_probs")
+        if probs is not None and probs == eb.get("pair_probs") and probs[0] != probs[1]:
+            # main-v28 (reports only): did the answer the policy preferred win its pair?
+            name = favourite_kind(str(menu), ea, eb)
+            row_f = favourites.setdefault(name, Counter())
+            liked = 0 if probs[0] > probs[1] else 1
+            row_f["tied" if tied else "won" if (ra > rb) == (liked == 0) else "lost"] += 1
         if tied:
             kind = tie_kind(ea, eb)
             tie_kinds.setdefault(str(ea["branch"].get("menu")), Counter())[kind] += 1
@@ -1409,7 +1418,7 @@ def branch_credit(
             # Removal pairs (main-v13) are credited the same way, with G the card-removal
             # answers.
             baseline = 0.5 * (a.behavior_value + b.behavior_value)
-            if ea["branch"].get("smith_only"):
+            if ea["branch"].get("smith_only") or group == "cancel":
                 # main-v27: a campfire pair whose other side drew among the Smith answers
                 # only (entity_policy.PairChooser.smith_only). Rest and Smith then form a
                 # two-answer policy: w = P(Rest) / (P(Rest) + P(Smith)), and the
@@ -1417,6 +1426,8 @@ def branch_credit(
                 # (w (1 - w) (R_a - R_b)), so the gradient of P(Rest) + P(Smith) cancels:
                 # an unbiased estimate of which of the two the policy should prefer, as
                 # in main-v25's ``among`` pairs. Other campfire answers are not credited.
+                # main-v28: a cancel pair the same way, with w = P(cancel) / (P(cancel) +
+                # P(cards)) at the Smith's card menu (entity_policy.PairChooser).
                 baseline = wa * ra + (1 - wa) * rb
             a.advantage, b.advantage = wa * (ra - baseline), (1 - wa) * (rb - baseline)
             if twin_credit is not None:
@@ -1433,11 +1444,14 @@ def branch_credit(
             a.rest = b.rest = group == "rest"
             # main-v20: skip-or-take card-reward pairs, with G the menu's Skip answer.
             a.skip = b.skip = group == "skip"
+            # main-v28: cancel-or-upgrade pairs at the Smith's card menu.
+            a.cancel = b.cancel = group == "cancel"
             a.in_fight = b.in_fight = bool(ea["steps"][0]["facts"].get("in_fight"))
             if twin_credit is not None:
                 t = twin_credit[0]
                 t.potion, t.removal, t.purchase = a.potion, a.removal, a.purchase
                 t.rest, t.skip, t.in_fight = a.rest, a.skip, a.in_fight
+                t.cancel = a.cancel
         else:
             # Unbiased credit for two answers drawn without replacement (``pair_weight``).
             a.advantage, b.advantage = wa * (ra - rb), wa * (rb - ra)
@@ -1557,6 +1571,7 @@ def branch_credit(
             ),
             **({"luck": luck_report(luck)} if luck else {}),
             **({"no_reclaim": dict(sorted(reclaim.items()))} if reclaim else {}),
+            **({"favourites": favourite_report(favourites)} if favourites else {}),
         )
     return out
 
@@ -1647,6 +1662,32 @@ def score_check(pairs: Sequence[tuple[float, float]]) -> dict[str, Any]:
         "mean_early_gap": round(statistics.fmean(abs(e) for e, _ in pairs), 5),
         "mean_whole_gap": round(statistics.fmean(abs(w) for _, w in pairs), 5),
     }
+
+
+def favourite_kind(menu: str, ea: dict[str, Any], eb: dict[str, Any]) -> str:
+    """main-v28: the favourites report's row for a pair: its menu, and at a card reward
+    whether both answers took a card ("card_reward_selection:cards") or one skipped."""
+    if menu != "card_reward_selection":
+        return menu
+    labels = [answer_label(ea) or "", answer_label(eb) or ""]
+    both = all(label.startswith("Take ") for label in labels)
+    return f"{menu}:{'cards' if both else 'take_or_skip'}"
+
+
+def favourite_report(rows: dict[str, Counter[str]]) -> dict[str, Any]:
+    """Per pair kind: how often the answer the policy gave more probability won the pair,
+    lost it or tied, and the share won of the untied (main-v28; above 0.5 means the policy's
+    preferences agree with the pairs' results)."""
+    out: dict[str, Any] = {}
+    for name, row in sorted(rows.items()):
+        decided = row["won"] + row["lost"]
+        out[name] = {
+            "won": row["won"],
+            "lost": row["lost"],
+            "tied": row["tied"],
+            "won_share": round(row["won"] / decided, 3) if decided else None,
+        }
+    return out
 
 
 def answer_label(episode: dict[str, Any]) -> str | None:
@@ -1891,6 +1932,11 @@ class Minibatch:
     discard_weight: Tensor | None = None
 
 
+def grouped_step(step: Prepared) -> bool:
+    """A grouped pair's decision (credited against a baseline, not the other side)."""
+    return step.potion or step.removal or step.purchase or step.rest or step.skip or step.cancel
+
+
 def pair_scale(step: Prepared) -> str:
     """The scale group of a paired branch step: potion, removal, purchase (main-v18) or
     an ordinary pair; main-v25 (``type_weights``): its own pair type."""
@@ -1904,6 +1950,8 @@ def pair_scale(step: Prepared) -> str:
         return "rest"
     if step.skip:
         return "skip"
+    if step.cancel:
+        return "cancel"
     return "purchase" if step.purchase else "branch"
 
 
@@ -2066,7 +2114,7 @@ def fit(
         # Potion pairs (credited against the critic) are scaled on their own, unshifted:
         # a shift would change their unbiased estimate.
         typed = sorted({pair_scale(s) for s in paired if s.pair_type})
-        for key in ("branch", "potion", "removal", "purchase", "rest", "skip", *typed):
+        for key in ("branch", "potion", "removal", "purchase", "rest", "skip", "cancel", *typed):
             members = [s for s in paired if pair_scale(s) == key]
             gaps = np.array([s.advantage for s in members] or [0.0])
             scale[key] = (0.0, float(np.sqrt((gaps**2).mean())) + 1e-8)
@@ -2082,9 +2130,7 @@ def fit(
             uncapped,
         )
         for s in paired:
-            s.weight = (
-                grouped if s.potion or s.removal or s.purchase or s.rest or s.skip else multiplier
-            ) / s.replays
+            s.weight = (grouped if grouped_step(s) else multiplier) / s.replays
         type_report: dict[str, Any] = {}
         if settings.type_weights:
             # main-v25: every pair type an equal share of the pairs' budget (the same total
@@ -2094,9 +2140,7 @@ def fit(
             per_type: dict[str, float] = {}
             for name, n in counts.items():
                 kind = [s for s in paired if s.pair_type == name]
-                is_grouped = any(
-                    s.potion or s.removal or s.purchase or s.rest or s.skip for s in kind
-                )
+                is_grouped = any(grouped_step(s) for s in kind)
                 cap = (
                     settings.group_weight_cap
                     if is_grouped and settings.group_weight_cap is not None
