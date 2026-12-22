@@ -138,6 +138,7 @@ SCORED_MENUS = frozenset(
         "reward_claim",
         "map_navigation",
         "skip_or_take",
+        "upgrade_or_cancel",
     }
 )
 # main-v20 (docs/entity-learning-v20.md), live in runs whose plan declares them: the
@@ -180,6 +181,12 @@ V27_CHOICES: dict[str, tuple[str, ...]] = {
     "credit_critic": ("main", "shadow"),
 }
 V27_FIELDS = (*V27_NUMBERS, *V27_INTEGERS, *V27_CHOICES)
+# main-v28 (docs/entity-learning-v28.md): the number of cancel-or-upgrade pairs at the
+# Smith's card menu, live in runs whose plan declares it; and, in runs without a shadow
+# critic that declare ``live_kl_levels``, the per-level update check of main-v27 (the
+# shadow critic's own fields are left out: there is no shadow to switch to).
+V28_PLAN = ("cancel_pairs",)
+V28_KL = ("kl_measure", "big_picture_target_kl")
 ALL_FIELDS = (
     *FIELDS,
     *V17_FIELDS,
@@ -189,6 +196,7 @@ ALL_FIELDS = (
     *V21_FIELDS,
     *V24_FIELDS,
     *V27_FIELDS,
+    *V28_PLAN,
 )
 
 
@@ -251,6 +259,11 @@ def defaults(
     if plan.get("shadow_critic"):
         for name in V27_FIELDS:
             out[name] = getattr(settings, name)
+    elif plan.get("live_kl_levels"):
+        for name in V28_KL:
+            out[name] = getattr(settings, name)
+    if "cancel_pairs" in plan:
+        out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
     problems = check(out, out)[1]
     if problems:
         raise ValueError(f"The declared live settings are out of bounds: {problems}")
@@ -353,7 +366,7 @@ def check_field(name: str, value: Any) -> str | None:
             return "must be a list of menu names"
         unknown = set(value) - SCORED_MENUS
         return f"unknown menus {sorted(unknown)}" if unknown else None
-    if name in ("removal_pairs", "ancient_pairs", "rest_pairs", "skip_pairs"):
+    if name in ("removal_pairs", "ancient_pairs", "rest_pairs", "skip_pairs", "cancel_pairs"):
         ok = isinstance(value, int) and within(value, COUNT_BOUNDS)
         return None if ok else f"must be a whole number in {COUNT_BOUNDS}"
     if name == "shop_pairs":
@@ -494,7 +507,7 @@ def apply(
         out["shop_pairs"] = dict(values["shop_pairs"])
     if "ancient_pairs" in values:
         out["ancient_pairs"] = values["ancient_pairs"]
-    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN):
+    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN, *V28_PLAN):
         if name in values:
             out[name] = copy.deepcopy(values[name])
     starts = dict(plan.get("own_fight_starts") or {})

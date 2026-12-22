@@ -52,7 +52,10 @@ def test_main_v24_is_main_v23_with_a_larger_live_pair_share() -> None:
 def test_the_pair_share_is_live_and_checked() -> None:
     plan = PLANS["main-v24"]
     values = entity_tuning.defaults(plan, V24, 7.5e-5, 1.5e-5)
-    assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - set(entity_tuning.V27_FIELDS)
+    assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - {
+        *entity_tuning.V27_FIELDS,
+        *entity_tuning.V28_PLAN,
+    }
     assert values["branch_share"] == 0.3
     assert values["branch_weight_cap"] == values["group_weight_cap"] == 64.0
     edited = {**copy.deepcopy(values), "branch_share": 0.45}
