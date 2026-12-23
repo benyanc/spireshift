@@ -149,6 +149,7 @@ def speed_check(trainer: Any, checkpoint: Path, runs: int) -> dict[str, Any]:
         "maximum_decisions": plan["run_maximum_decisions"],
         "cycle_guard": plan.get("cycle_guard", "v2"),
         "speedups": SPEEDUPS,
+        **trainer.fight_rule(),
         "choice_log": bool(plan.get("choice_log")),
     }
     first = [

@@ -210,6 +210,11 @@ class Settings:
     # its passes and patience (held-back checks without a new best before it stops).
     shadow_epochs: int = 1
     shadow_patience: int = 4
+    # main-v29 (docs/entity-learning-v29.md): a pair teaches only when every side that had to
+    # finish what its first answer opened (a Smith's upgrade, a removal, a picked card)
+    # recorded that it did. Before, a pair with an unfinished side, or with no record of it,
+    # was still learned from: it compared something other than its two answers.
+    finished_pairs_only: bool = False
 
 
 def reward_id(settings: Settings) -> str:
@@ -1297,6 +1302,7 @@ def branch_credit(
     triples = 0
     card_pairs: list[tuple[Prepared, Prepared, str]] = []
     follow: dict[str, Counter[str]] = {}
+    incomplete: Counter[str] = Counter()
     luck: dict[str, list[tuple[float, float]]] = {}
     reclaim: Counter[str] = Counter()
     favourites: dict[str, Counter[str]] = {}
@@ -1320,9 +1326,14 @@ def branch_credit(
         aligned = luck_alignment(ea["steps"], eb["steps"])
         if aligned is not None:
             luck.setdefault(str(menu), []).append(aligned)
+        ended = [follow_state(e) for e in (ea, eb, *([] if twin is None else [twin[4]]))]
+        for state in ended:
+            if state is not None:
+                follow.setdefault(str(menu), Counter())[state] += 1
+        if settings.finished_pairs_only and {"unfinished", "missing"} & set(ended):
+            incomplete[str(menu)] += 1  # its sides did not play the two answers out
+            continue
         for e in (ea, eb, *([] if twin is None else [twin[4]])):
-            if e.get("follow_through"):
-                follow.setdefault(str(menu), Counter())[e["follow_through"]] += 1
             if "withheld_claims" in e:
                 # main-v27: skip sides, and the reward lists where the skipped card reward
                 # was withheld (reports only).
@@ -1569,11 +1580,31 @@ def branch_credit(
                 if follow
                 else {}
             ),
+            **({"unfinished_dropped": dict(sorted(incomplete.items()))} if incomplete else {}),
             **({"luck": luck_report(luck)} if luck else {}),
             **({"no_reclaim": dict(sorted(reclaim.items()))} if reclaim else {}),
             **({"favourites": favourite_report(favourites)} if favourites else {}),
         )
     return out
+
+
+def follow_state(episode: dict[str, Any]) -> str | None:
+    """Whether a pair side finished what its first answer opened: "finished" or "unfinished"
+    as recorded (entity_game.pair_report), "missing" when it had to finish something and
+    recorded nothing, None when it had nothing to finish."""
+    recorded = episode.get("follow_through")
+    if recorded:
+        return str(recorded)
+    branch, side = episode["branch"], episode["branch"]["side"]
+    group = branch.get("group")
+    # A three-way pair's side 2 repeats side ``partner``'s first answer.
+    like = int(branch.get("partner", side)) if side == 2 else side
+    committed = (
+        (group == "cancel" and like == 1)
+        or (bool(branch.get("commit_removal")) and like == 0)
+        or (bool(branch.get("commit_upgrade")) and answer_label(episode) == "Smith")
+    )
+    return "missing" if committed else None
 
 
 def luck_alignment(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> tuple[float, float] | None:
@@ -2483,6 +2514,22 @@ def fit(
 CRITIC_CHECKS_PER_EPOCH = 4  # main-v17: held-back checks per pass of the critic phase
 
 
+def optimizer_copy(optimizer: torch.optim.Optimizer) -> dict[str, Any]:
+    """The optimizer's state on the CPU, sharing no memory with the live one."""
+
+    def held(value: Any) -> Any:
+        if isinstance(value, Tensor):
+            return value.detach().to("cpu", copy=True)
+        if isinstance(value, dict):
+            return {k: held(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [held(v) for v in value]
+        return value
+
+    copied: dict[str, Any] = held(optimizer.state_dict())
+    return copied
+
+
 def fit_critic(
     critic: EntityPolicy,
     optimizer: torch.optim.Optimizer,
@@ -2502,8 +2549,8 @@ def fit_critic(
     the same value and side-prediction terms as before. The held-back error is checked
     before the first update and ``CRITIC_CHECKS_PER_EPOCH`` times per pass; training
     stops after ``critic_patience`` checks without a new best, or after
-    ``critic_epochs`` passes, and the critic keeps its weights from its best check
-    (before any update, if none improved)."""
+    ``critic_epochs`` passes, and the critic keeps its weights and its optimizer's state
+    from its best check (before any update, if none improved)."""
     if not train or not holdout:
         return {"steps": len(train), "holdout_steps": len(holdout), "stop_reason": "no_data"}
     plain = replace(settings, decoupled=False, fight_entropy=None, discard_entropy=None)
@@ -2518,8 +2565,12 @@ def fit_critic(
         critic.train()
         return float(((target - values) ** 2).mean())
 
-    def snapshot() -> dict[str, Tensor]:
-        return {k: v.detach().to("cpu", copy=True) for k, v in critic.state_dict().items()}
+    def snapshot() -> tuple[dict[str, Tensor], dict[str, Any]]:
+        # The optimizer's moments and step counts go with the weights they led to: going
+        # back to the best weights with the rejected updates' momentum would push the next
+        # round's first updates the same way again.
+        weights = {k: v.detach().to("cpu", copy=True) for k, v in critic.state_dict().items()}
+        return weights, optimizer_copy(optimizer)
 
     rng = random.Random(seed)
     big = [i for i, s in enumerate(train) if s.big_picture]
@@ -2605,7 +2656,8 @@ def fit_critic(
         if done:
             break
     if best_at != updates:
-        critic.load_state_dict(best_state)
+        critic.load_state_dict(best_state[0])
+        optimizer.load_state_dict(best_state[1])
     critic.eval()
     spread = float(target.var())
     return {

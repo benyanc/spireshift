@@ -224,6 +224,12 @@ class Chooser:
     seen: dict[str, int] = field(default_factory=dict)
     seen_where: str = ""
     label: str = ""
+    # main-v29 (reports only): what the policy itself wanted, whatever was then drawn: for
+    # each answer group ``watched`` names, the menus offering it and the summed policy
+    # probability. Training runs draw some answers more often than the policy would
+    # (``explore_removal``), so counting what was chosen hid that the player had all but
+    # stopped removing cards. Replaced, never changed in place (like ``seen``).
+    shares: dict[str, tuple[int, float]] = field(default_factory=dict)
     # How a screen's id and a replayed menu's digest are computed. The defaults are
     # the original functions; entity_choice_fast passes exact, faster equivalents.
     identify: Callable[[Any], str] = manifest_identifier
@@ -254,6 +260,7 @@ class Chooser:
         self.rests = rest_answers(effective)
         self.skips = skip_answers(effective)
         self.smiths = smith_answers(effective)
+        self.shares = self.watched(effective, logs)
         behavior = logs
         if self.explore_removal and self.removals and not self.model.greedy:
             behavior = removal_mixture(logs, self.removals, self.explore_removal)
@@ -297,6 +304,24 @@ class Chooser:
             "draw_key": key,
             "optimizer_updates": 0,
         }
+
+    def watched(self, effective: dict[str, Any], logs: list[float]) -> dict[str, tuple[int, float]]:
+        """``shares`` with this menu's watched answer groups added."""
+        groups = {
+            "removal": self.removals,
+            "purchase": self.purchases,
+            "rest": self.rests,
+            "smith": self.smiths,
+            "skip": self.skips,
+        }
+        found = {k: v for k, v in groups.items() if 0 < len(v) < len(effective["candidates"])}
+        if not found:
+            return self.shares
+        out = dict(self.shares)
+        for name, group in found.items():
+            menus, total = out.get(name, (0, 0.0))
+            out[name] = (menus + 1, total + math.fsum(math.exp(logs[i]) for i in group))
+        return out
 
     def select_menu(self, effective: dict[str, Any], logs: list[float], key: str) -> int:
         """The answer for a guarded menu; choosers that look at the menu itself
@@ -530,10 +555,13 @@ class PairChooser(Chooser):
     pick_card: str | None = None
     pick_weight: float | None = None
     pick_prob: float | None = None
-    # main-v25 (reports): None when the side never committed, else whether it finished:
-    # confirmed, or answered a card menu that then closed (it could not cancel).
+    # main-v25: None when the side never committed, else whether it finished: it confirmed,
+    # or (a card menu's own pair, ``no_cancel``) its card answer closed the menu. A Smith, a
+    # removal and a cancel pair's card side must confirm (main-v29's fix: a menu that closed
+    # after a card was only selected, or after a potion was used there, was called finished).
     finished: bool | None = None
     carded: bool = False
+    must_confirm: bool = False
     # main-v27 (docs/entity-learning-v27.md). ``smith_only``: a campfire (rest) pair's
     # other side draws among the Smith answers only, not every answer but Rest (main-v26's
     # other side sometimes drank or discarded a potion, then rested, or took a relic's
@@ -576,7 +604,7 @@ class PairChooser(Chooser):
         allowed = upgrade_answers(effective)
         if allowed is None:
             self.upgrading = False  # the upgrade menu is over (or was never offered)
-            if self.carded:
+            if self.carded and not self.must_confirm:
                 self.finished = True
         return allowed
 
@@ -607,12 +635,13 @@ class PairChooser(Chooser):
             elif carding:
                 self.finished = True
             self.carded = card or carding
+            self.must_confirm = opened or carding
             self.pick_pending = opened and self.partner is not None
             self.reclaiming = self.no_reclaim and self.group == "skip" and selected in self.skips
         elif self.upgrading and verb == "confirm":
             self.upgrading = False
             self.finished = True
-        elif self.upgrading:
+        elif self.upgrading and selected not in (*self.potions[0], *self.potions[1]):
             self.carded = True
 
     def select_menu(self, effective: dict[str, Any], logs: list[float], key: str) -> int:
@@ -624,8 +653,6 @@ class PairChooser(Chooser):
             if allowed is not None:
                 return self.pick(effective, logs, key, allowed)
             self.upgrading = False  # no card menu followed (nothing to upgrade or remove)
-            if self.carded:
-                self.finished = True
         if self.pair is not None and not self.model.greedy:
             allowed = (
                 self.purchases
@@ -793,13 +820,14 @@ class HoldPairChooser(PairChooser):
     until: str = "elite_boss"
     inside: bool = True  # the pair starts on a combat turn
     here: tuple[int, int, str] | None = None
+    fight_rule: str | None = None  # main-v29: which choices count as in a fight (entity_fight)
 
     def select_menu(self, effective: dict[str, Any], logs: list[float], key: str) -> int:
-        from spireshift.native_lookahead_diagnostic_v1 import fight_step
+        from spireshift.entity_fight import fight_rule
 
         if self.group != "drink":
             raise ValueError("Only a drink pair holds a potion")
-        self.inside, self.here = fight_step(effective, self.inside, self.here)
+        self.inside, self.here = fight_rule(self.fight_rule)(effective, self.inside, self.here)
         candidates = effective["candidates"]
         # ``logs`` may be longer than the menu (the model's padded answer slots, which
         # have probability 0); only the menu's own answers are counted here.
@@ -944,6 +972,8 @@ def pair_chooser(
     )
     if branch.get("hold_until"):
         extra = {**extra, "until": branch["hold_until"]}
+    if branch.get("hold") and job.get("fight_rule"):
+        extra = {**extra, "fight_rule": job["fight_rule"]}
     group = branch.get("group") or branch.get("potion")
     if branch.get("commit_upgrade"):
         extra = {**extra, "commit_upgrade": True}

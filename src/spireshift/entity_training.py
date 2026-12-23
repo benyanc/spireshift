@@ -77,7 +77,12 @@ from spireshift.entity_ppo import (
     value_function,
 )
 from spireshift.entity_projection import identity as projection_identity
-from spireshift.entity_retire import compact_earlier_runs
+from spireshift.entity_retire import (
+    compact_earlier_runs,
+    retire,
+    retirement,
+    tidy_probes,
+)
 from spireshift.entity_round_games import FOLDER as ROUND_GAMES_FOLDER
 from spireshift.entity_round_games import SCHEMA as ROUND_GAMES_SCHEMA
 from spireshift.entity_round_games import (
@@ -125,6 +130,8 @@ GAME_BUILD_V64 = "configs/entity-learning/sts2-cli-reward-release-game-build-v64
 ADAPTER_V3 = "configs/entity-learning/headless-adapter-repinned-v3.json"
 GAME_BUILD_V65 = "configs/entity-learning/sts2-cli-combat-start-game-build-v65.json"
 ADAPTER_V4 = "configs/entity-learning/headless-adapter-repinned-v4.json"
+GAME_BUILD_V66 = "configs/entity-learning/sts2-cli-lords-parasol-game-build-v66.json"
+ADAPTER_V5 = "configs/entity-learning/headless-adapter-repinned-v5.json"
 
 
 # A plateau window no run reaches: the learning rate is held (changed only by hand).
@@ -1358,6 +1365,42 @@ PLANS["control-v28"] = {
     "two_point_pairs": PLANS["main-v28"]["two_point_pairs"],
     "cancel_pairs": 4,
 }
+# main-v29 (docs/entity-learning-v29.md): main-v28 continued from its latest round, with what
+# its review found repaired. Nothing new is taught.
+# 1. A choice a fight asks for before its first turn counts as inside it (``fight_rule``,
+#    entity_fight): its credit ends with the fight.
+# 2. Game build v66: Lord's Parasol finishes its purchases before the player acts.
+# 3. Pairs teach only when every side finished what it began (``finished_pairs_only``).
+# 4. Behaviour alarms read what the policy wants where training forces draws, and speak up
+#    about anything it almost never does (the code of ``behaviour_rates``).
+# 5. Files: the run retires main-v27, which it replaces, and drops its own old game logs
+#    (``keep_probe_rounds``). A paused run that nobody retired is never touched.
+V29_FLAGS = {
+    "fight_rule": "combat_owner_v1",
+    "game_build": GAME_BUILD_V66,
+    "adapter": ADAPTER_V5,
+    "keep_probe_rounds": 6,
+}
+V29_START = {"area": "artifacts/entity-learning/main-v28", "round": "latest"}
+PLANS["main-v29"] = {
+    **PLANS["main-v28"],
+    **V29_FLAGS,
+    "area": "artifacts/entity-learning/main-v29",
+    "train_prefix": "SP1RESH1FTA8FN",
+    "continue_from": V29_START,
+    "replaces": ["main-v27"],
+    "control_run": "control-v29",
+    "ppo": {**PLANS["main-v28"]["ppo"], "finished_pairs_only": True},
+}
+# Short live check of main-v29: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v29"] = {
+    **PLANS["control-v28"],
+    **V29_FLAGS,
+    "area": "artifacts/entity-learning/control-v29",
+    "train_prefix": "SP1RESH1FTA8FO",
+    "continue_from": V29_START,
+    "ppo": {**PLANS["control-v28"]["ppo"], "finished_pairs_only": True},
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1517,8 +1560,51 @@ def write_templates(folder: Path, label: str, runs: list[dict[str, Any]], r: int
 
 def atomic_json(path: Path, value: Any) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(value, indent=1) + "\n")
+    with tmp.open("w") as handle:
+        handle.write(json.dumps(value, indent=1) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(tmp, path)
+
+
+# A finished round's record, written before the trainer state that goes with it and removed
+# once progress.json holds it too.
+NEXT_PROGRESS = "progress-next.json"
+
+
+def settled_progress(folder: Path, progress: dict[str, Any], state_round: int) -> dict[str, Any]:
+    """The record that matches the saved trainer state, after a stop between the two saves.
+
+    A round ends with three writes: its record beside the old one (``NEXT_PROGRESS``), the
+    trainer state, then the record itself. Stopped after the second, the state is one round
+    ahead of progress.json and the waiting record is the one that belongs to it. Stopped
+    before it, the waiting record's round was never saved and is dropped: the round is
+    learned from again. Anything else is left as it is, for the caller to refuse."""
+    waiting = folder / NEXT_PROGRESS
+    if not waiting.exists():
+        return progress
+    done = len(progress["rounds"])
+    if state_round == done:
+        waiting.unlink()
+        return progress
+    try:
+        following: dict[str, Any] = json.loads(waiting.read_text())
+        matches = (
+            state_round == done + 1
+            and len(following["rounds"]) == state_round
+            and following["rounds"][:done] == progress["rounds"]
+            and following["plan"] == progress["plan"]
+            and following["started"] == progress["started"]
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return progress
+    if not matches:
+        return progress
+    following.setdefault("recovered_saves", []).append({"round": state_round, "at": now()})
+    atomic_json(folder / "progress.json", following)
+    waiting.unlink()
+    print(f"Round {state_round}'s record was recovered from its unfinished save", flush=True)
+    return following
 
 
 def save_weights(path: Path, model: EntityPolicy) -> str:
@@ -2165,6 +2251,7 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "fight_potions": fight_potions(runs),
         "fight_entry_hp": fight_entry_hp(runs),
         **choice_rates(runs),
+        **({"policy_shares": shares} if (shares := policy_shares(runs)) else {}),
         "campfire_by_hp": {
             band: {
                 what: sum(x.get(f"{band}:{what}", 0) for x in rest)
@@ -2176,13 +2263,45 @@ def deck_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 # main-v28 (reports only): behaviour alarms. Main-v26 and v27 cancelled every Smith's
-# upgrade for 20+ rounds before anyone looked. Each round (and each test) now compares
-# a few behaviour rates with the run's first round (first test) and prints an ALERT line
-# when one has halved (or a skip rate doubled), or when fewer than half of the Smiths
-# finish an upgrade. Only rates read from enough menus are compared. Nothing here changes
-# what the player does: the alarms are for people to read.
+# upgrade for 20+ rounds before anyone looked. Each round (and each test) compares a few
+# behaviour rates with the run's first round (first test) and prints an ALERT line when one
+# has halved (or a skip rate doubled), or when fewer than half of the Smiths finish an
+# upgrade. Only rates read from enough menus are compared. Nothing here changes what the
+# player does: the alarms are for people to read.
+# main-v29: two gaps closed. A run that starts out never doing something has a first round to
+# match, so a rate of almost nothing now alerts by itself. And training games open 5% of the
+# shop's card removals whatever the policy wants (``explore_removal``), so counting them
+# showed about 5% while the policy wanted 0.1%: rates now read what the policy itself wanted
+# (``Chooser.shares``) wherever draws are forced.
 ALARM_MIN_MENUS = 30
 SMITH_UPGRADE_FLOOR = 0.5
+NEVER_MIN_MENUS = 100
+NEVER_RATE = 0.01
+ALMOST_NEVER = {
+    "smith_chosen": "upgrades at a campfire",
+    "rest_wanted": "rests at a campfire",
+    "card_skipped": "skips a card reward",
+    "removal_opened": "removes a card at a shop",
+    "removal_wanted": "removes a card at a shop",
+    "purchase_wanted": "buys anything at a shop",
+    "boss_potions_used": "uses a potion in a boss fight",
+}
+
+
+def policy_shares(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """main-v29: how often the policy itself wanted each watched answer, over the games'
+    menus offering it (``Chooser.shares``); empty for games recorded without it."""
+    totals: dict[str, list[float]] = {}
+    for r in runs:
+        for name, (menus, share) in (r.get("policy_shares") or {}).items():
+            row = totals.setdefault(name, [0.0, 0.0])
+            row[0] += menus
+            row[1] += share
+    return {
+        k: {"rate": round(share / menus, 4), "menus": int(menus)}
+        for k, (menus, share) in sorted(totals.items())
+        if menus
+    }
 
 
 def behaviour_rates(deck: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -2199,7 +2318,14 @@ def behaviour_rates(deck: dict[str, Any]) -> dict[str, dict[str, Any]]:
     skip = deck.get("card_reward_real_skip_rate", deck.get("card_reward_skip_rate"))
     if skip is not None and offers:
         out["card_skipped"] = {"rate": float(skip), "menus": int(offers)}
-    put("removal_opened", deck.get("removal_opened") or 0, deck.get("removal_offered") or 0)
+    shares = deck.get("policy_shares") or {}
+    if "removal" in shares:
+        out["removal_wanted"] = dict(shares["removal"])
+    else:
+        put("removal_opened", deck.get("removal_opened") or 0, deck.get("removal_offered") or 0)
+    for name in ("purchase", "rest"):
+        if name in shares:
+            out[f"{name}_wanted"] = dict(shares[name])
     boss = [
         (v["fights"], v["mean_used"])
         for k, v in (deck.get("fight_potions") or {}).items()
@@ -2212,35 +2338,62 @@ def behaviour_rates(deck: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def behaviour_alarms(
+def named_alarms(
     rates: dict[str, dict[str, Any]], first: dict[str, dict[str, Any]] | None
-) -> list[str]:
-    """ALERT texts for ``rates`` against the run's first ones (see ALARM_MIN_MENUS)."""
-    alarms: list[str] = []
+) -> dict[str, str]:
+    """ALERT texts for ``rates``, by what each is about: against the run's first ones, and
+    (main-v29) for anything the player has all but stopped doing."""
+    alarms: dict[str, str] = {}
     smith = rates.get("smith_upgraded")
     if smith and smith["menus"] >= ALARM_MIN_MENUS and smith["rate"] < SMITH_UPGRADE_FLOOR:
-        alarms.append(
+        alarms["smith_upgraded:floor"] = (
             f"only {smith['rate']:.0%} of {smith['menus']} Smiths upgraded a card "
             "(the rest cancelled)"
         )
     for name, now_ in sorted(rates.items()):
+        if name in ALMOST_NEVER and now_["menus"] >= NEVER_MIN_MENUS and now_["rate"] < NEVER_RATE:
+            alarms[f"{name}:never"] = (
+                f"the player almost never {ALMOST_NEVER[name]} "
+                f"({now_['rate']:.1%} of {now_['menus']})"
+            )
         then = (first or {}).get(name)
         if not then or min(now_["menus"], then["menus"]) < ALARM_MIN_MENUS:
             continue
         if then["rate"] > 0 and now_["rate"] < then["rate"] / 2:
-            alarms.append(f"{name} fell to {now_['rate']} (first: {then['rate']})")
+            alarms[f"{name}:fell"] = f"{name} fell to {now_['rate']} (first: {then['rate']})"
         elif name == "card_skipped" and then["rate"] > 0 and now_["rate"] > 2 * then["rate"]:
-            alarms.append(f"{name} rose to {now_['rate']} (first: {then['rate']})")
+            alarms[f"{name}:rose"] = f"{name} rose to {now_['rate']} (first: {then['rate']})"
     return alarms
+
+
+def behaviour_alarms(
+    rates: dict[str, dict[str, Any]], first: dict[str, dict[str, Any]] | None
+) -> list[str]:
+    return list(named_alarms(rates, first).values())
 
 
 def behaviour_report(deck: dict[str, Any], first: dict[str, Any] | None) -> dict[str, Any]:
     """A round's (or test's) behaviour rates and alarms against the first ones."""
     rates = behaviour_rates(deck)
-    return {
-        "rates": rates,
-        "alarms": behaviour_alarms(rates, None if first is None else first.get("rates")),
-    }
+    alarms = named_alarms(rates, None if first is None else first.get("rates"))
+    return {"rates": rates, "alarms": list(alarms.values()), "alarm_names": list(alarms)}
+
+
+ALARM_REPEAT = 10
+
+
+def shown_alarms(rounds: list[dict[str, Any]]) -> list[str]:
+    """The newest round's alarms worth printing: new since the round before, and every
+    ``ALARM_REPEAT`` rounds all that still stand (each round's record keeps them all)."""
+    if not rounds:
+        return []
+    report = rounds[-1].get("behaviour") or {}
+    alarms = list(report.get("alarms") or ())
+    names = report.get("alarm_names")
+    if names is None or len(rounds) < 2 or rounds[-1].get("round", 0) % ALARM_REPEAT == 0:
+        return alarms
+    before = set((rounds[-2].get("behaviour") or {}).get("alarm_names") or ())
+    return [text for name, text in zip(names, alarms, strict=True) if name not in before]
 
 
 def boss_potions(runs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -2683,15 +2836,19 @@ class Trainer:
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "weights").mkdir(exist_ok=True)
         if self.out.parent.name == "entity-learning":
-            # Finished earlier runs drop their optimizer state, critic history, game saves
-            # and failed-game logs (records and weights stay); see entity_retire.
+            # Earlier runs that are finished or retired drop their optimizer state, critic
+            # history, game saves and failed-game logs (records and weights stay); a paused
+            # run keeps everything until a plan ``replaces`` it (entity_retire).
             origin_plan = self.plan.get("continue_from") or {}
             origin_area = origin_plan.get("area")
             keep = [self.out] + ([self.root / origin_area] if origin_area else [])
             # main-v28: and the run whose saved state a weights start takes its critic from.
             state_area = (origin_plan.get("state_from") or {}).get("area")
             keep += [self.root / state_area] if state_area else []
-            compacted, freed = compact_earlier_runs(self.out.parent, keep)
+            self.retire_replaced(keep)
+            compacted, freed, _ = compact_earlier_runs(
+                self.out.parent, keep, PLANS, finished_check=self.plan.get("control_run")
+            )
             if compacted:
                 print(
                     f"compacted {len(compacted)} earlier runs, freed {freed / 1e9:.1f} GB",
@@ -2704,6 +2861,8 @@ class Trainer:
         state_path = self.out / "trainer-state.pt"
         device = pick_device()
         if progress_path.exists():
+            if (why := retirement(self.out)) is not None:
+                raise ValueError(f"{self.name} was retired ({why}); it is not resumed")
             progress = json.loads(progress_path.read_text())
             if state_path.exists():
                 saved = torch.load(state_path, map_location="cpu", weights_only=False)
@@ -2713,6 +2872,8 @@ class Trainer:
             model.load_state_dict(saved["model"])
             ema = EntityPolicy(ModelConfig(**saved["config"]))
             ema.load_state_dict(saved["ema"])
+            if state_path.exists():
+                progress = settled_progress(self.out, progress, int(saved["round"]))
             if saved["round"] != len(progress["rounds"]):
                 raise ValueError("Trainer state and progress record disagree")
             progress.setdefault("resumes", []).append(now())
@@ -3200,6 +3361,9 @@ class Trainer:
                 if "round_ahead" in progress:
                     progress["round_in_progress"] = progress.pop("round_ahead")
                 last_end = time.monotonic()
+                # The state and the record are two files: the record is written beside the
+                # old one first, so a crash between the two loses neither (settled_progress).
+                atomic_json(self.out / NEXT_PROGRESS, progress)
                 self.save_state(
                     state_path,
                     model,
@@ -3216,12 +3380,16 @@ class Trainer:
                 if self.plan.get("tidy_save_failures"):
                     # main-v26: earlier rounds' save-start failure game logs (the reasons stay).
                     tidy_failures(self.out, r)
+                if self.plan.get("keep_probe_rounds"):
+                    # main-v29: older rounds' kept and failed game logs (each reason stays).
+                    tidy_probes(self.out, r - int(self.plan["keep_probe_rounds"]))
                 atomic_json(progress_path, progress)
+                (self.out / NEXT_PROGRESS).unlink(missing_ok=True)
                 if launched.games is not None:
                     launched.games.remove()  # the update that used them is saved
                 if self.plan.get("console") == "short":
                     print(short_round(entry), flush=True)
-                    for alarm in (entry.get("behaviour") or {}).get("alarms") or ():
+                    for alarm in shown_alarms(progress["rounds"]):
                         print(f"  ALERT r{r}: {alarm}", flush=True)
                     if tuned is not None and (tuned["changed"] or tuned["problems"]):
                         print(tuning_line(entry), flush=True)
@@ -3306,6 +3474,16 @@ class Trainer:
         finished: dict[str, Any] = progress
         return finished
 
+    def retire_replaced(self, keep: list[Path]) -> None:
+        """Retire the paused runs this plan says it ``replaces`` (entity_retire)."""
+        kept = {p.resolve() for p in keep}
+        for name in self.plan.get("replaces") or ():
+            folder = self.out.parent / name
+            if folder.resolve() in kept:
+                raise ValueError(f"{self.name} starts from {name}, so it cannot retire it yet")
+            if folder.is_dir() and retire(folder, self.name, f"replaced by {self.name}"):
+                print(f"retired {name}: replaced by {self.name}", flush=True)
+
     def launch(
         self,
         pool: ProcessPoolExecutor,
@@ -3351,6 +3529,7 @@ class Trainer:
                     "maximum_decisions": self.plan["run_maximum_decisions"],
                     "cycle_guard": self.plan.get("cycle_guard", "v2"),
                     **self.speedups(),
+                    **self.fight_rule(),
                     "choice_log": bool(self.plan.get("choice_log")),
                     **self.exploration(progress),
                     # main-v12: the first few runs of a round keep their whole record.
@@ -3373,6 +3552,7 @@ class Trainer:
                             "model_path": str(play_path),
                             "out": str(self.out),
                             **self.speedups(),
+                            **self.fight_rule(),
                         }
                     )
                     kinds.append(kind)
@@ -3613,6 +3793,11 @@ class Trainer:
         value = self.plan.get("speedups")
         return {} if not value else {"speedups": value}
 
+    def fight_rule(self) -> dict[str, Any]:
+        """main-v29: which choices a job counts as inside a fight (entity_fight)."""
+        value = self.plan.get("fight_rule")
+        return {} if value is None else {"fight_rule": str(value)}
+
     def own_jobs(
         self, jobs: list[dict[str, Any]], kinds: list[str], r: int, label: str, play_path: Path
     ) -> dict[str, Any] | None:
@@ -3628,6 +3813,7 @@ class Trainer:
             "out": str(self.out),
             "cycle_guard": self.plan.get("cycle_guard", "v2"),
             **self.speedups(),
+            **self.fight_rule(),
         }
         attempts = self.plan.get("own_fight_attempts") or {}
         for j, s in enumerate(sources["own_fights"]):
@@ -3834,6 +4020,7 @@ class Trainer:
                 "maximum_decisions": self.plan["run_maximum_decisions"],
                 "cycle_guard": self.plan.get("cycle_guard", "v2"),
                 **self.speedups(),
+                **self.fight_rule(),
                 "choice_log": bool(self.plan.get("choice_log")),
                 "keep_record": i <= self.plan.get("kept_test_records", 0),
             }
@@ -4323,7 +4510,10 @@ class Trainer:
             state["shadow_optimizer"] = shadow_optimizer.state_dict()
             if head_optimizer is not None:
                 state["head_optimizer"] = head_optimizer.state_dict()
-        torch.save(state, tmp)
+        with tmp.open("wb") as handle:
+            torch.save(state, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, path)
 
     def prune(self, r: int) -> None:
@@ -4436,6 +4626,7 @@ class Trainer:
                 "record": False,
                 "trace": True,
                 "maximum_decisions": self.plan["run_maximum_decisions"],
+                **self.fight_rule(),
                 "cycle_guard": guard,
             }
             for i, seed in enumerate(seeds, 1)
@@ -4504,6 +4695,7 @@ class Trainer:
                 "record": False,
                 "trace": "screens",
                 "maximum_decisions": self.plan["run_maximum_decisions"],
+                **self.fight_rule(),
                 "cycle_guard": self.plan.get("cycle_guard", "v2"),
             }
             for i, seed in enumerate(worlds(TRACE_PREFIX, 101, games, 4), 1)
@@ -4884,15 +5076,21 @@ def v28_problems(
     if plan.get("cancel_pairs"):
         if not any((m.get("upgrade_or_cancel") or {}).get("compared") for m in menus):
             problems.append("no cancel-or-upgrade pair compared")
-        unfinished = sum(
-            (
-                ((e.get("branches") or {}).get("follow_through") or {}).get("upgrade_or_cancel")
-                or {}
-            ).get("unfinished", 0)
-            for e in rounds
-        )
-        if unfinished:
-            problems.append(f"{unfinished} cancel pairs' card sides did not finish the upgrade")
+        ends: Counter[str] = Counter()
+        for e in rounds:
+            follow = (e.get("branches") or {}).get("follow_through") or {}
+            ends.update(follow.get("upgrade_or_cancel") or {})
+        compared = sum((m.get("upgrade_or_cancel") or {}).get("compared", 0) for m in menus)
+        if ends["unfinished"]:
+            problems.append(
+                f"{ends['unfinished']} cancel pairs' card sides did not finish the upgrade"
+            )
+        if ends["finished"] < compared:
+            # main-v29's fix: a side without a record passed as finished.
+            problems.append(
+                f"only {ends['finished']} of {compared} compared cancel pairs recorded a "
+                "finished upgrade"
+            )
     for entry in rounds:
         r = entry.get("round")
         if plan.get("behaviour_alarms") and "rates" not in (entry.get("behaviour") or {}):
@@ -4916,6 +5114,22 @@ def v28_problems(
             declared["ema_id"],
         ):
             problems.append("the run did not start from the declared weights files")
+    return problems
+
+
+def v29_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v29's control checks: the training games reported what the policy wanted, and
+    every pair side that had to finish something recorded whether it did."""
+    problems: list[str] = []
+    for entry in rounds:
+        r = entry.get("round")
+        deck = (entry.get("runs") or {}).get("deck") or {}
+        if plan.get("behaviour_alarms") and not deck.get("policy_shares"):
+            problems.append(f"round {r}: the policy's own rates were not recorded")
+        follow = (entry.get("branches") or {}).get("follow_through") or {}
+        missing = sum(int(states.get("missing", 0)) for states in follow.values())
+        if missing:
+            problems.append(f"round {r}: {missing} pair sides recorded no follow-through")
     return problems
 
 
@@ -5203,6 +5417,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v27_problems(plan, rounds, last))
     if plan.get("cancel_pairs") or plan.get("behaviour_alarms"):
         problems.extend(v28_problems(plan, progress, rounds))
+    if plan.get("fight_rule"):
+        problems.extend(v29_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {
@@ -5234,9 +5450,11 @@ def main() -> None:
             "handoff",
             "speed-check",
             "control-check",
+            "retire",
         ),
     )
     parser.add_argument("plan", choices=sorted(PLANS))
+    parser.add_argument("--reason", help="retire: why this run will not be resumed")
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument(
         "--processes", type=int, help="game processes (speed only; results do not depend on it)"
@@ -5269,6 +5487,12 @@ def main() -> None:
     if args.command == "train":
         result = trainer.train()
         print(json.dumps({"rounds": len(result["rounds"]), "area": trainer.plan["area"]}))
+    elif args.command == "retire":
+        # The run's bulky files go when the next run starts; nothing is deleted here.
+        if not args.reason:
+            raise SystemExit("Say why the run will not be resumed (--reason)")
+        fresh = retire(trainer.out, "retire command", args.reason)
+        print(f"{args.plan} {'retired' if fresh else 'was already retired'}")
     elif args.command == "control-check":
         progress = json.loads((trainer.out / "progress.json").read_text())
         verdict = control_verdict(trainer.plan, progress)

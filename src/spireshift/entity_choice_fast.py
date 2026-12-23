@@ -153,6 +153,7 @@ CHOOSER_FIELDS = frozenset(
         "seen",
         "seen_where",
         "label",
+        "shares",
         "identify",
         "menu_digest",
     }
@@ -180,6 +181,7 @@ PAIR_FIELDS = frozenset(
         "pick_prob",
         "finished",
         "carded",
+        "must_confirm",
         "smith_only",
         "no_reclaim",
         "reclaiming",
@@ -201,6 +203,7 @@ KNOWN_FIELDS: dict[type, frozenset[str]] = {
         "inside",
         "here",
         "until",
+        "fight_rule",
     },
     ReplayChooser: CHOOSER_FIELDS | {"recorded", "position"},
 }
