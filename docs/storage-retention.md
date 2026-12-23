@@ -18,6 +18,20 @@ state, reports, seals, `done.json` results, diagnostics and every failed, capped
 attempt stay in full. Re-auditing such a study game by game is no longer possible; its
 saved results and seals remain.
 
+## Entity-learning runs
+
+`artifacts/entity-learning` is labelled `active`, so the study rule above never touches it.
+A separate rule trims old versions automatically. The newest `main-vN` run and the run it
+continued from (its `progress.json` `continued_from`) are kept in full, with their
+`control-vN` checks and anything newer. Every older `main-*`/`control-*` version keeps
+`progress.json`, `train.log`, choice and test logs, sources, `trainer-state.pt` (model and
+Adam), the best and the last tested EMA players, and every failed or unclean game record.
+Deleted: the other round weights, `critic-history/*.pkl`, and the sample game records a
+plan keeps for fight logs (`kept_records`/`kept_test_records`, clean exit, not listed as
+failed). A run with any file changed in the last `min_age_hours` is skipped.
+`[entity_runs]` in the policy lists extra files to keep (`keep_files`) and can also delete
+old trainer states (`delete_trainer_states`, off: those runs could no longer be resumed).
+
 Duplicate files under any `source-at-launch` folder (outside `active`/`frozen`) are
 replaced by APFS clones of one copy. Paths and bytes are unchanged and still verify; the
 space is shared.
@@ -27,7 +41,7 @@ space is shared.
 Current model loaders still check earlier study folders and files. `lineage-capture` loads
 the current model exactly as the fight curriculum does and records every artifact file it
 opens and every folder it lists, with SHA-256 fingerprints, in
-`artifacts/maintenance/retention/lineage-v1.json`. Pruning never deletes those files and
+`artifacts/maintenance/retention/lineage-v1.json`. The entity-learning trainer's start and round-end checks are captured the same way (lineage `entity-learning-v1`). Pruning never deletes those files and
 refuses to run if any of them changed. Folders are never removed. Add new model lineages
 to `LINEAGES` in the module and capture again.
 
@@ -53,11 +67,12 @@ record, then shares duplicate source copies. Receipts are kept under
   pinned project file changes). Any `python -m spireshift.<module>` or `scripts/*.py` run
   refuses to start below the 30 GiB floor. Storage tools, tests, linters and
   multiprocessing workers are exempt. `SPIRESHIFT_ALLOW_LOW_DISK=1` overrides once.
-- `install` also loads a weekly LaunchAgent (`com.spireshift.storage-retention`, Sundays
-  11:30). The sweep repairs the guard if a reinstall removed it, verifies the lineage
-  record, plans and applies cleanup of `finished` folders, shares new duplicate source
-  copies, and posts a macOS notification naming unlabelled folders over 1 GiB or low space.
+- `install` also loads a daily LaunchAgent (`com.spireshift.storage-retention`, 11:30,
+  low-priority disk). The sweep repairs the guard if a reinstall removed it, verifies the lineage
+  record, plans and applies cleanup of `finished` folders and old entity-learning versions, shares
+  new duplicate source copies, and posts a macOS notification when it frees at least 1 GiB,
+  finds unlabelled folders over 1 GiB or sees low space.
 - Label each new study when it is assessed. Unlabelled folders are reported, never deleted.
 
-To stop the weekly job: `launchctl bootout "gui/$(id -u)/com.spireshift.storage-retention"`.
+To stop the daily job: `launchctl bootout "gui/$(id -u)/com.spireshift.storage-retention"`.
 The older `storage_maintenance` scratch/legacy tool is separate and unchanged.

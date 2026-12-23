@@ -7,18 +7,21 @@ Commands (run from the checkout with its virtual environment):
   lineage-capture record which artifact files the current model loaders read (kept forever)
   lineage-check   verify those files are unchanged
   label NAME L    set a retention label in configs/storage/retention-v1.toml
-  install         install the startup free-space guard and the weekly sweep job
-  sweep           weekly job: guard repair, lineage check, plan + apply, notify
+  install         install the startup free-space guard and the daily sweep job
+  sweep           daily job: guard repair, lineage check, plan + apply, notify
   status          free space, guard/job state and the latest receipt
 
 Only per-game ``*.jsonl.gz`` records inside sealed win/loss game folders of ``finished``
-studies are ever deleted. Duplicate files under ``source-at-launch`` folders are replaced
-by APFS clones of one copy: every path and byte stays identical, the space is shared.
+studies, and the extra weights, critic history and sample game records of entity-learning
+versions older than the current run and its parent, are ever deleted. Duplicate files
+under ``source-at-launch`` folders are replaced by APFS clones of one copy: every path and
+byte stays identical, the space is shared.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import fcntl
 import functools
@@ -58,6 +61,8 @@ class Policy:
     floor_gib: int
     min_age_seconds: float
     labels: dict[str, str]
+    entity_keep_files: frozenset[str] = frozenset()
+    entity_delete_trainer_states: bool = False
 
     def label(self, rel: PurePosixPath) -> str | None:
         """Label of an artifacts-relative path: its longest labelled ancestor."""
@@ -77,10 +82,13 @@ def load_policy(root: Path) -> Policy:
     bad = {k: v for k, v in labels.items() if v not in LABELS}
     if bad:
         raise ValueError(f"Unknown retention labels: {bad}")
+    runs = cast(dict[str, Any], data.get("entity_runs", {}))
     return Policy(
         floor_gib=int(data.get("floor_gib", 30)),
         min_age_seconds=float(data.get("min_age_hours", 48)) * 3600,
         labels=dict(labels),
+        entity_keep_files=frozenset(cast(list[str], runs.get("keep_files", []))),
+        entity_delete_trainer_states=bool(runs.get("delete_trainer_states", False)),
     )
 
 
@@ -142,7 +150,43 @@ def _fight_curriculum_reads(root: Path) -> None:
         _sha_file(root / cfg["workspace"] / "chunks" / f"fit-p{p}-{METHOD}-r064/shared.json")
 
 
-LINEAGES: dict[str, Callable[[Path], None]] = {"fight-curriculum-v1": _fight_curriculum_reads}
+def _entity_learning_reads(root: Path) -> None:
+    """Read what the entity-learning trainer checks at every start and round end: the
+    same frozen-input guard (normalization inputs, tactical evidence), the source player
+    file, and the host/game-build/adapter/projection records of every declared plan."""
+    from spireshift import entity_training as training
+    from spireshift.entity_adapter import identity as adapter_identity
+    from spireshift.entity_game_build import identity as game_build_identity
+    from spireshift.entity_host import identity as host_identity
+    from spireshift.entity_projection import identity as projection_identity
+    from spireshift.native_a8_tactical_session import frozen
+    from spireshift.native_normalization_inputs_v2 import context, load
+
+    cfg = load(root)
+    base = context(root, cfg)
+    frozen(root, base)
+    source = root / cfg["workspace"] / "chunks" / "fit-p3-raw-r064/shared.json"
+    if source.exists():
+        sha256(source)
+    for name, plan in training.PLANS.items():
+        try:
+            projection_identity(root, plan.get("projection"))
+            host_identity(root, plan.get("host"))
+            game_build_identity(root, plan.get("game_build"))
+            adapter_identity(root, plan.get("host"), plan.get("adapter"))
+        except (OSError, ValueError, KeyError) as error:
+            print(f"  plan {name}: identity not readable ({error}); skipped", flush=True)
+        for value in plan.values():
+            if isinstance(value, dict) and isinstance(value.get("report"), str):
+                ref = root / value["report"]
+                if ref.is_file():
+                    sha256(ref)
+
+
+LINEAGES: dict[str, Callable[[Path], None]] = {
+    "fight-curriculum-v1": _fight_curriculum_reads,
+    "entity-learning-v1": _entity_learning_reads,
+}
 
 
 def lineage_path(root: Path) -> Path:
@@ -432,6 +476,174 @@ def snapshot_estimate(root: Path, files: list[tuple[str, int, int]]) -> tuple[in
     return count, total
 
 
+# --- Entity-learning runs ---------------------------------------------------------------
+#
+# Each entity-learning version (main-vN and its control-vN check) keeps everything while
+# it is the newest main run or the run the newest one continued from. Every older version
+# is trimmed to its record: progress.json, train.log, choice and test logs, sources, the
+# trainer state (model + Adam, unless the policy says otherwise), the best and the last
+# tested EMA players, and every failed or unfinished game. What goes: the other round
+# weights, the critic's kept-choice history and the sample game records that a plan keeps
+# "for fight logs" (nothing reads them back). A run with any file changed in the last
+# ``min_age_hours`` is left alone.
+
+ENTITY_AREA = "entity-learning"
+ENTITY_RUN = re.compile(r"^(main|control)-v(\d+)[a-z]?$")
+_SAMPLE_RUN = re.compile(r"^r\d{4}-run-(\d{3})$")
+_SAMPLE_TEST = re.compile(r"^dev-[a-z]+-r(\d{4})-(\d{4})$")
+
+
+@dataclass(frozen=True)
+class EntityRun:
+    name: str
+    kind: str
+    version: int
+    progress: dict[str, Any]
+
+
+def entity_runs(root: Path) -> list[EntityRun]:
+    base = root / "artifacts" / ENTITY_AREA
+    runs = []
+    for folder in sorted(base.iterdir()) if base.is_dir() else []:
+        match = ENTITY_RUN.match(folder.name)
+        progress_path = folder / "progress.json"
+        if not match or not folder.is_dir() or not progress_path.is_file():
+            continue
+        try:
+            progress = json.loads(progress_path.read_text())
+        except ValueError:
+            continue  # being written: treat the run as active below
+        runs.append(EntityRun(folder.name, match.group(1), int(match.group(2)), progress))
+    return runs
+
+
+def entity_protected_versions(runs: list[EntityRun]) -> set[int]:
+    """The newest main run's version and the version it continued from."""
+    mains = [run for run in runs if run.kind == "main"]
+    if not mains:
+        return set()
+    newest = max(mains, key=lambda run: run.version)
+    keep = {newest.version}
+    parent = (newest.progress.get("continued_from") or {}).get("area")
+    if isinstance(parent, str):
+        match = ENTITY_RUN.match(PurePosixPath(parent).name)
+        if match:
+            keep.add(int(match.group(2)))
+    return keep
+
+
+def _sample_records(run: EntityRun, folder: Path) -> list[Path]:
+    """Probe folders a plan kept as samples of complete games (never failed games)."""
+    try:
+        from spireshift.entity_training import PLANS
+    except Exception:  # noqa: BLE001 - without the plans no sample can be told apart
+        return []
+    plan = PLANS.get(str(run.progress.get("plan")), {})
+    kept_runs = int(plan.get("kept_records", 0))
+    kept_tests = int(plan.get("kept_test_records", 0))
+    failed = {
+        str(entry.get("tag"))
+        for r in run.progress.get("rounds", [])
+        for entry in (r.get("failed") or [])
+        if isinstance(entry, dict)
+    }
+    tests = {int(d["round"]): d for d in run.progress.get("development", []) if "round" in d}
+    out = []
+    probes = folder / "probes"
+    for probe in sorted(probes.iterdir()) if probes.is_dir() else []:
+        name = probe.name
+        if name in failed or not probe.is_dir():
+            continue
+        found = _SAMPLE_RUN.match(name)
+        if found:
+            if int(found.group(1)) >= kept_runs:
+                continue
+        else:
+            test = _SAMPLE_TEST.match(name)
+            if not test or int(test.group(2)) > kept_tests:
+                continue
+            panel = tests.get(int(test.group(1)))
+            detail = (panel or {}).get("games_detail") or []
+            index = int(test.group(2)) - 1
+            if not panel or index >= len(detail) or detail[index].get("error"):
+                continue
+        try:
+            closed = json.loads((probe / "worker" / "closed.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if closed.get("clean_exit") is not True:
+            continue
+        out.append(probe)
+    return out
+
+
+def _weights_round(path: Path) -> tuple[int, str]:
+    found = re.search(r"-r(\d+)$", path.stem)
+    return (int(found.group(1)) if found else -1, path.stem)
+
+
+def _weights_to_keep(run: EntityRun, weights: Path, policy: Policy, base: Path) -> set[str]:
+    panels = [d for d in run.progress.get("development", []) if "round" in d]
+    keep = set()
+    best = run.progress.get("best_development_round")
+    for r in ([best] if isinstance(best, int) else []) + ([panels[-1]["round"]] if panels else []):
+        keep.add(f"ema-r{int(r):04d}.pt")
+    files = sorted(weights.glob("*.pt")) if weights.is_dir() else []
+    if not keep & {f.name for f in files} and files:
+        # No tested player saved: keep the newest weights file.
+        keep.add(max(files, key=_weights_round).name)
+    keep |= {
+        PurePosixPath(rel).name
+        for rel in policy.entity_keep_files
+        if PurePosixPath(rel).parent == PurePosixPath(weights.relative_to(base).as_posix())
+    }
+    return keep
+
+
+def entity_trims(root: Path, policy: Policy, now: float) -> list[tuple[str, int, int, int]]:
+    """Files to delete from old entity-learning runs: (artifacts path, size, mtime, blocks)."""
+    art = root / "artifacts"
+    runs = entity_runs(root)
+    protected = entity_protected_versions(runs)
+    if not protected:
+        return []
+    out: list[tuple[str, int, int, int]] = []
+    for run in runs:
+        if run.version in protected or run.version >= max(protected):
+            continue
+        folder = art / ENTITY_AREA / run.name
+        if any(
+            now - p.lstat().st_mtime < policy.min_age_seconds
+            for p in folder.rglob("*")
+            if p.is_file()
+        ):
+            continue  # changed recently: may be running or being assessed
+        doomed: list[Path] = []
+        weights = folder / "weights"
+        keep = _weights_to_keep(run, weights, policy, art)
+        doomed += [f for f in sorted(weights.glob("*.pt")) if f.name not in keep]
+        doomed += sorted((folder / "critic-history").glob("*.pkl"))
+        for probe in _sample_records(run, folder):
+            doomed += sorted(p for p in probe.rglob("*") if p.is_file() and not p.is_symlink())
+        if policy.entity_delete_trainer_states:
+            doomed += [f for f in [folder / "trainer-state.pt"] if f.is_file()]
+        for path in doomed:
+            rel = path.relative_to(art).as_posix()
+            if rel in policy.entity_keep_files:
+                continue
+            st = path.lstat()
+            out.append((rel, st.st_size, st.st_mtime_ns, disk_bytes(st)))
+    return sorted(out)
+
+
+def remove_empty_dirs(top: Path) -> None:
+    for directory, _, _ in sorted(os.walk(top), key=lambda row: -len(row[0])):
+        path = Path(directory)
+        if path != top:
+            with contextlib.suppress(OSError):
+                path.rmdir()
+
+
 # --- Plan / apply ----------------------------------------------------------------------
 
 
@@ -450,7 +662,9 @@ def make_plan(root: Path) -> dict[str, Any]:
     )
     count, estimate = snapshot_estimate(root, found.snapshots)
     deletions = sorted(found.deletions)
-    plan_id = hashlib.sha256(json.dumps(deletions).encode()).hexdigest()[:16]
+    protected = set(record["files"])
+    entity = [row for row in entity_trims(root, policy, now) if row[0] not in protected]
+    plan_id = hashlib.sha256(json.dumps([deletions, entity]).encode()).hexdigest()[:16]
     plan = {
         "schema_version": PLAN_SCHEMA,
         "plan_id": plan_id,
@@ -466,6 +680,10 @@ def make_plan(root: Path) -> dict[str, Any]:
         "snapshot_duplicates": count,
         "snapshot_estimate_bytes": estimate,
         "unlabelled_folders": unlabelled,
+        "entity_deletions": [[rel, size, mtime] for rel, size, mtime, _ in entity],
+        "entity_bytes": sum(row[3] for row in entity),
+        "entity_by_run": _by_folder(entity),
+        "entity_protected_versions": sorted(entity_protected_versions(entity_runs(root))),
     }
     write_json(area(root, "plans", f"{plan_id}.json"), plan)
     return plan
@@ -513,6 +731,34 @@ def apply_plan(root: Path, plan_id: str, share: bool = True) -> dict[str, Any]:
             continue
         path.unlink()
         deleted.append([rel, size, mtime])
+    fresh = {row[0]: row for row in entity_trims(root, policy, time.time())}
+    entity_deleted: list[list[Any]] = []
+    touched: set[Path] = set()
+    for rel, size, mtime in plan.get("entity_deletions", []):
+        path = art / rel
+        reason = None
+        if rel in protected:
+            reason = "lineage"
+        elif rel not in fresh:
+            reason = "no longer eligible"
+        elif not path.is_file():
+            reason = "missing"
+        else:
+            st = path.lstat()
+            if st.st_size != size or st.st_mtime_ns != mtime:
+                reason = "changed"
+        if reason:
+            skipped.append([rel, reason])
+            continue
+        path.unlink()
+        entity_deleted.append([rel, size, mtime])
+        parts = PurePosixPath(rel).parts
+        if len(parts) > 3 and parts[2] == "probes":
+            touched.add(art.joinpath(*parts[:4]))
+    for probe in touched:
+        remove_empty_dirs(probe)
+        with contextlib.suppress(OSError):
+            probe.rmdir()
     sharing: dict[str, Any] = {}
     if share and not clones_supported():
         sharing = {"cloned": 0, "unsupported": "this system has no APFS clones (clonefile)"}
@@ -525,6 +771,7 @@ def apply_plan(root: Path, plan_id: str, share: bool = True) -> dict[str, Any]:
         "plan_id": plan_id,
         "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "deleted": deleted,
+        "entity_deleted": entity_deleted,
         "skipped": skipped,
         "snapshot_sharing": sharing,
         "free_before": free_before,
@@ -605,7 +852,7 @@ def install_agent(root: Path) -> Path:
             "sweep",
         ],
         "WorkingDirectory": str(root),
-        "StartCalendarInterval": {"Weekday": 0, "Hour": 11, "Minute": 30},
+        "StartCalendarInterval": {"Hour": 11, "Minute": 30},
         "StandardOutPath": str(log),
         "StandardErrorPath": str(log),
         "LowPriorityIO": True,
@@ -632,7 +879,7 @@ def sweep(root: Path) -> dict[str, Any]:
     record = lineage_load(root)
     problems = lineage_problems(root, record)
     if problems:
-        notify("Weekly cleanup skipped: model lineage files changed. Run lineage-check.")
+        notify("Daily cleanup skipped: model lineage files changed. Run lineage-check.")
         return {"status": "lineage_changed", "problems": problems[:20]}
     plan = make_plan(root)
     receipt = apply_plan(root, plan["plan_id"])
@@ -643,10 +890,12 @@ def sweep(root: Path) -> dict[str, Any]:
     free = shutil.disk_usage(root).free
     if free < policy.floor_gib * 2**30:
         flags.append(f"only {gib(free)} free")
-    notify(
-        f"Weekly cleanup freed {gib(max(receipt['space_freed'], 0))}."
-        + (" Needs review: " + "; ".join(flags) if flags else "")
-    )
+    freed = max(receipt["space_freed"], 0)
+    if flags or freed >= 2**30:
+        notify(
+            f"Daily cleanup freed {gib(freed)}."
+            + (" Needs review: " + "; ".join(flags) if flags else "")
+        )
     return {"status": "completed", "plan_id": plan["plan_id"], "flags": flags}
 
 
@@ -667,7 +916,7 @@ def status(root: Path) -> dict[str, Any]:
     return {
         "free": gib(shutil.disk_usage(root).free),
         "guard_installed": guard_installed(root),
-        "weekly_job_loaded": loaded,
+        "daily_job_loaded": loaded,
         "lineage_record": (root / AREA / "lineage-v1.json").exists(),
         "latest_receipt": None
         if receipt is None
@@ -684,6 +933,12 @@ def print_plan(plan: dict[str, Any]) -> None:
     for name, size in plan["deletions_by_folder"].items():
         print(f"  {gib(size):>10}  {name}")
     print(f"Failed/capped/unsealed games kept in full: {len(plan['kept_unsealed_games'])}")
+    print(
+        f"Old entity-learning run files to delete: {len(plan['entity_deletions'])} files, "
+        f"{gib(plan['entity_bytes'])} (kept in full: versions {plan['entity_protected_versions']})"
+    )
+    for name, size in plan["entity_by_run"].items():
+        print(f"  {gib(size):>10}  {name}")
     print(f"Lineage files kept: {plan['protected_lineage_files_kept']}")
     print(
         f"Duplicate source copies to share: {plan['snapshot_duplicates']} files, "
@@ -722,7 +977,8 @@ def main(argv: list[str] | None = None) -> int:
         with locked(root):
             receipt = apply_plan(root, args.plan_id, share=not args.no_share)
         print(
-            f"Deleted {len(receipt['deleted'])} files, skipped {len(receipt['skipped'])}; "
+            f"Deleted {len(receipt['deleted'])} study records and "
+            f"{len(receipt['entity_deleted'])} old run files, skipped {len(receipt['skipped'])}; "
             f"shared {receipt['snapshot_sharing'].get('cloned', 0)} source copies. "
             f"Free space {gib(receipt['free_before'])} -> {gib(receipt['free_after'])}."
         )
@@ -743,7 +999,7 @@ def main(argv: list[str] | None = None) -> int:
         policy = load_policy(root)
         print(f"Startup guard: {install_guard(root, policy.floor_gib)}")
         if not args.guard_only:
-            print(f"Weekly sweep (Sundays 11:30): {install_agent(root)}")
+            print(f"Daily sweep (11:30): {install_agent(root)}")
     elif args.command == "sweep":
         with locked(root):
             print(json.dumps(sweep(root)))
