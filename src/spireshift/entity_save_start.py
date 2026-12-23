@@ -231,11 +231,13 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     "state": replay bookkeeping}}. Runs in a game process (entity_game.init_worker)."""
     from spireshift.entity_choice_fast import EntityConverterBridge, ScreenIds
     from spireshift.entity_encoder import ENCODER_V3
+    from spireshift.entity_fight import fight_rule
     from spireshift.entity_game import WORKER, load_player, recorded_source, startup_slot
     from spireshift.entity_map import MapMemory
-    from spireshift.native_lookahead_diagnostic_v1 import STARTUP, fight_step
+    from spireshift.native_lookahead_diagnostic_v1 import STARTUP
 
     ctx, root = WORKER["ctx"], WORKER["root"]
+    fight_step = fight_rule(job.get("fight_rule"))
     rows = sorted(int(m) for m in job["map_rows"])
     recorded = job["start"]["recorded"]
     if not rows or rows[-1] >= len(recorded):
@@ -406,6 +408,7 @@ def prefix_jobs(
                 "map_rows": rows,
                 "model_path": base["model_path"],
                 "cycle_guard": base.get("cycle_guard", "v2"),
+                **({"fight_rule": base["fight_rule"]} if base.get("fight_rule") else {}),
                 "out": base["out"],
                 "tag": f"{label}-prefix-{token}-{seed[-6:]}",
             }

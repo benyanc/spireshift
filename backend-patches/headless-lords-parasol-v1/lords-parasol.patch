@@ -1,0 +1,153 @@
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -1245,6 +1245,9 @@
+             return Error($"Map point ({col},{row}) no longer matches the observed native object");
+ 
+         var coord = new MapCoord((byte)col, (byte)row);
++
++        if (HeadlessAutomaticPurchases.Running)
++            return Error("Travel is unavailable while Lord's Parasol is making its purchases");
+ 
+         Log($"Moving to map coord ({col},{row})");
+ 
+@@ -1624,7 +1627,8 @@
+     private Dictionary<string, object?> DoBuyCard(Player player, Dictionary<string, object?>? args)
+     {
+         if (_mapPresentationOpen || _cardSelector.HasPending || _cardSelector.HasPendingReward
+-            || _pendingBundles != null || _pendingHostOperation is { IsCompleted: false })
++            || _pendingBundles != null || _pendingHostOperation is { IsCompleted: false }
++            || HeadlessAutomaticPurchases.Running)
+             return Error("Shop purchases are unavailable during another native interaction");
+         if (_runState?.CurrentRoom is not MerchantRoom merchantRoom || !HeadlessMerchantPresentation.InventoryOpen)
+             return Error("Not in a shop");
+@@ -1659,7 +1663,8 @@
+     private Dictionary<string, object?> DoBuyRelic(Player player, Dictionary<string, object?>? args)
+     {
+         if (_mapPresentationOpen || _cardSelector.HasPending || _cardSelector.HasPendingReward
+-            || _pendingBundles != null || _pendingHostOperation is { IsCompleted: false })
++            || _pendingBundles != null || _pendingHostOperation is { IsCompleted: false }
++            || HeadlessAutomaticPurchases.Running)
+             return Error("Shop purchases are unavailable during another native interaction");
+         var inv = CurrentMerchantInventory();
+         if (inv == null || !HeadlessMerchantPresentation.InventoryOpen)
+@@ -1710,7 +1715,8 @@
+     private Dictionary<string, object?> DoBuyPotion(Player player, Dictionary<string, object?>? args)
+     {
+         if (_mapPresentationOpen || _cardSelector.HasPending || _cardSelector.HasPendingReward
+-            || _pendingBundles != null || _pendingHostOperation is { IsCompleted: false })
++            || _pendingBundles != null || _pendingHostOperation is { IsCompleted: false }
++            || HeadlessAutomaticPurchases.Running)
+             return Error("Shop purchases are unavailable during another native interaction");
+         if (_runState?.CurrentRoom is not MerchantRoom merchantRoom || !HeadlessMerchantPresentation.InventoryOpen)
+             return Error("Not in a shop");
+@@ -1748,7 +1754,8 @@
+     private Dictionary<string, object?> DoRemoveCard(Player player, Dictionary<string, object?>? args)
+     {
+         if (_mapPresentationOpen || _cardSelector.HasPending || _cardSelector.HasPendingReward
+-            || _pendingBundles != null || _pendingHostOperation is { IsCompleted: false })
++            || _pendingBundles != null || _pendingHostOperation is { IsCompleted: false }
++            || HeadlessAutomaticPurchases.Running)
+             return Error("Shop purchases are unavailable during another native interaction");
+         if (_runState?.CurrentRoom is not MerchantRoom merchantRoom || !HeadlessMerchantPresentation.InventoryOpen)
+             return Error("Not in a shop");
+@@ -1804,7 +1811,7 @@
+         !_mapPresentationOpen && _runState?.CurrentRoom is { } room && CurrentMerchantInventory() != null
+         && args?.TryGetValue("room_ref", out var expected) == true && NativeObjectIdentity.Matches(room, expected)
+         && !_cardSelector.HasPending && !_cardSelector.HasPendingReward && _pendingBundles == null
+-        && _pendingHostOperation is not { IsCompleted: false };
++        && _pendingHostOperation is not { IsCompleted: false } && !HeadlessAutomaticPurchases.Running;
+ 
+     private Dictionary<string, object?> DoToggleShop(Dictionary<string, object?>? args, bool open)
+     {
+@@ -2274,6 +2281,9 @@
+ 
+     private Dictionary<string, object?> DetectDecisionPoint()
+     {
++        // Game build v66: Lord's Parasol buys the whole shop while the room is entered.
++        // Nothing is shown before it is done or needs a choice of its own.
++        AwaitAutomaticPurchases();
+         // Game build v64: a reward set the game finished (for example skipped when
+         // the room was left) is released before anything is shown.
+         if (_rewardsSelector.ReleaseCompleted()) AdvancePendingHostOperation();
+@@ -3520,6 +3530,28 @@
+             && args.TryGetValue("quoted_cost", out var quoted) && quoted is int cost && cost == entry.Cost;
+     }
+ 
++    // Game build v66: the shipped game blocks the shop, the deck and the map while Lord's
++    // Parasol makes its purchases (a task the relic starts and nobody awaits). Here they
++    // continued on another thread once a reward they offered was answered, so the player
++    // could act in between, and even leave. The current choice a purchase asks for (a
++    // relic's cards, a full potion belt, the final card removal) is shown as it is.
++    private void AwaitAutomaticPurchases()
++    {
++        for (int i = 0; HeadlessAutomaticPurchases.Running; i++)
++        {
++            _rewardsSelector.ReleaseCompleted();
++            _syncCtx.Pump();
++            if (!HeadlessAutomaticPurchases.Running) break;
++            if (_cardSelector.HasPending || _cardSelector.HasPendingReward
++                || _rewardsSelector.IsAwaitingAction || _pendingBundles != null
++                || HeadlessCrystalSphere.IsChoosing || RunManager.Instance.IsGameOver)
++                return;
++            if (i >= 5000)
++                throw new TimeoutException("Lord's Parasol purchases did not settle within five seconds");
++            Thread.Sleep(1);
++        }
++    }
++
+     private void CompleteMerchantRemovalPresentation()
+     {
+         if (_merchantRemovalTask is not { IsCompleted: true }) return;
+@@ -4492,7 +4524,36 @@
+         {
+             if (!TestMode.IsOn) return true;
+             __result = Task.CompletedTask; return false;
++        }
++    }
++
++    // Game build v66: keeps the task of Lord's Parasol's purchases. What it buys, in which
++    // order and with which choices is the game's own code, unchanged.
++    internal static class HeadlessAutomaticPurchases
++    {
++        private static volatile Task? _purchases;
++        public static bool Running => _purchases is { IsCompleted: false };
++        public static void Reset() => _purchases = null;
++        public static void Install()
++        {
++            var method = typeof(MegaCrit.Sts2.Core.Models.Relics.LordsParasol).GetMethod("PurchaseEverything",
++                    BindingFlags.Instance | BindingFlags.NonPublic)
++                ?? throw new MissingMethodException("LordsParasol", "PurchaseEverything");
++            new Harmony("spireshift.headless.automatic-purchases.v1").Patch(method,
++                prefix: new HarmonyMethod(typeof(HeadlessAutomaticPurchases).GetMethod(nameof(Starting))!),
++                postfix: new HarmonyMethod(typeof(HeadlessAutomaticPurchases).GetMethod(nameof(Started))!));
+         }
++        // The rendered shop marks its removal service used when that purchase completes
++        // (NMerchantCardRemoval subscribes to the same native event).
++        public static void Starting(MerchantInventory inventory)
++        {
++            if (TestMode.IsOn && inventory.CardRemovalEntry is { } removal)
++                removal.PurchaseCompleted += (_, _) => removal.SetUsed();
++        }
++        public static void Started(Task __result)
++        {
++            if (TestMode.IsOn) _purchases = __result;
++        }
+     }
+ 
+     private static void EnsureModelDbInitialized()
+@@ -4506,6 +4567,7 @@
+         HeadlessEventPresentation.Install();
+         HeadlessSoulNexusPresentation.Install();
+         HeadlessMerchantPresentation.Install();
++        HeadlessAutomaticPurchases.Install();
+         _modelDbInitialized = true;
+ 
+         // Use the game's own test-mode ModManager lifecycle. This sets the
+@@ -5448,6 +5510,7 @@
+             _restChoiceOptionId = null;
+             _merchantRemovalTask = null;
+             _merchantRemovalEntry = null;
++            HeadlessAutomaticPurchases.Reset();
+             ResetTreasurePresentation();
+             _turnStarted.Reset();
+             _combatEnded.Reset();

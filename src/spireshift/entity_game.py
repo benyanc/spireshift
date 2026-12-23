@@ -56,6 +56,7 @@ from spireshift.entity_policy import (
     effective_digest,
     pack,
     pair_chooser,
+    potion_answers,
     replay_core,
 )
 from spireshift.native_cycle_guard_v2 import CycleGuard, using_cycle_guard
@@ -278,10 +279,11 @@ def packed_episode(job: dict[str, Any]) -> bytes:
 
 def episode(job: dict[str, Any]) -> dict[str, Any]:
     """Play one declared episode in this worker; failures are returned, never retried."""
+    from spireshift.entity_fight import fight_rule
     from spireshift.entity_frozen_view import frozen_frame
     from spireshift.entity_save_start import saving_worker
     from spireshift.native_fight_curriculum_v1 import enemy_hp
-    from spireshift.native_lookahead_diagnostic_v1 import HEAD_POLICY, STARTUP, fight_step
+    from spireshift.native_lookahead_diagnostic_v1 import HEAD_POLICY, STARTUP
     from spireshift.native_qualified_learning_worker_v1 import LearningWorker
     from spireshift.native_systematic_selectors_v2 import SelectorBridge
 
@@ -294,6 +296,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
     gate = ExitStack()
     tracer = Tracer(job.get("trace") == "screens") if job.get("trace") else None
     try:
+        fight_step = fight_rule(job.get("fight_rule"))  # main-v29: which choices are in a fight
         player = load_player(job["model_path"], job.get("greedy", False))
         # Encoder v3 players (main-v12) also see the act map remembered from the map
         # screen (entity_map); older players see the screens as the game sends them.
@@ -641,6 +644,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "fights": fights,
             "rest_sites": rest_sites,
             "choices": finished_choices(choices),
+            **({} if job.get("greedy") else policy_shares(answer)),
             **({} if choice_log is None else {"choice_log": choice_log}),
             **(
                 {"branch": {**job["branch"], "weight": getattr(answer, "weight", None)}}
@@ -882,15 +886,28 @@ def count_rest(tally: dict[str, int], public: dict[str, Any], index: int) -> Non
 def count_upgrade(tally: dict[str, int], public: dict[str, Any], index: int) -> bool:
     """After Smith: count whether the card list ended in an upgrade or a cancel.
 
-    Returns True while the answer is unfinished (a card selected, not yet confirmed).
-    For reports only.
+    Returns True while the answer is unfinished: a card selected and not yet confirmed, or
+    a potion used or discarded on the card list (main-v29's fix: that dropped the count, and
+    the confirm after it went missing). For reports only.
     """
     verb = str(public["candidates"][index].get("verb"))
     if verb == "confirm":
         tally["smith_upgraded"] = tally.get("smith_upgraded", 0) + 1
     elif verb == "cancel":
         tally["smith_cancelled"] = tally.get("smith_cancelled", 0) + 1
-    return verb == "select"
+    return card_menu_open(public, index, verb)
+
+
+def card_menu_open(public: dict[str, Any], index: int, verb: str) -> bool:
+    """After an answer on a card list: whether the list is still waiting for its confirm
+    (a card was selected, or a potion on the same screen was used or discarded)."""
+    if verb in ("select", "confirm", "cancel"):
+        return verb == "select"
+    use, discard = potion_answers(public)
+    return public["context"]["interaction"]["kind"] == "card_selection" and index in (
+        *use,
+        *discard,
+    )
 
 
 def upgraded_card(
@@ -942,6 +959,15 @@ REOPEN_STATE = "_card_reward_after_skip"
 SKIPPED, REOPENED = 1, 2
 
 
+def policy_shares(answer: EntityAnswer) -> dict[str, Any]:
+    """main-v29 (reports only): how often the policy itself wanted each watched answer
+    (``Chooser.shares``): {name: [menus, summed probability]}."""
+    shares = getattr(answer.core.chooser, "shares", None)
+    if not shares:
+        return {}
+    return {"policy_shares": {k: [n, round(p, 6)] for k, (n, p) in sorted(shares.items())}}
+
+
 def finished_choices(tally: dict[str, int]) -> dict[str, int]:
     """The choice tally without its working state (main-v27)."""
     return {k: v for k, v in tally.items() if not k.startswith("_")}
@@ -967,7 +993,7 @@ def count_choice(
             add("removal_done")
         elif verb == "cancel":
             add("removal_cancelled")
-        return verb == "select"
+        return card_menu_open(public, index, verb)
     # main-v27 (reports only): a card reward skipped and then opened again from the reward
     # list (its "card" kind reward), and whether it was then taken or skipped again.
     state = tally.pop(REOPEN_STATE, None)

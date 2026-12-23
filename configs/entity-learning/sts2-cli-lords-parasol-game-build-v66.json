@@ -1,0 +1,19 @@
+{
+  "schema_version": "entity-game-build-v1",
+  "label": "lords-parasol-game-build-v66",
+  "purpose": "Made from host v61 with the v62 card-numbers, v63 event-facts, v64 reward-release and v65 combat-start patches and then the Lord's Parasol patch. Everything v65 adds, plus the relic's automatic shop purchases finish (or show the choice they need) before the player can act, travel or use the shop. No game rule or choice changes.",
+  "replaces": {
+    "report": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/report.json",
+    "report_id": "sha256:5e00257a0a9321e520f3c359c52319a24354646fff2bebb2b7ecaeae9491a406",
+    "candidate": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/candidate",
+    "artifact_sha256": "52ce0051d785a0b566601dbc7c0c74e3003aad525dacc6ada179d0ed571414f9",
+    "artifact_mvid": "e2db3464-7510-4e10-aefd-768bb7744bce"
+  },
+  "build": {
+    "report": "artifacts/entity-learning/game-build-v66/report.json",
+    "report_id": "sha256:42cef14803bad2ec4afd44a4079d8eff3f01b95de781549ff629e039a29f175a",
+    "patch": "backend-patches/headless-lords-parasol-v1/lords-parasol.patch",
+    "patch_sha256": "72115c508c8550a9ae4b153c221b5142c65f8a53ca6f2b02ef24d4be846bdb29"
+  },
+  "evidence": "docs/game-build-v66-lords-parasol.md"
+}

@@ -53,6 +53,9 @@ REWARD_PATCH = "backend-patches/headless-reward-release-v1/reward-release.patch"
 # a combat room entered through the map vote whose native combat has not started yet is
 # waited for, never treated as a finished combat with its rewards offered.
 COMBAT_START_PATCH = "backend-patches/headless-combat-start-v1/combat-start.patch"
+# Game build v66 is v65 plus the Lord's Parasol patch (backend-patches/headless-lords-parasol-v1):
+# the relic's automatic shop purchases finish before the player can act.
+PARASOL_PATCH = "backend-patches/headless-lords-parasol-v1/lords-parasol.patch"
 SPECS: dict[str, dict[str, Any]] = {
     PATCH: {
         "patches": (PATCH,),
@@ -78,6 +81,12 @@ SPECS: dict[str, dict[str, Any]] = {
         "status": "combat_start_build_built",
         "workspace": "artifacts/entity-learning/game-build-v65",
     },
+    PARASOL_PATCH: {
+        "patches": (PATCH, EVENT_PATCH, REWARD_PATCH, COMBAT_START_PATCH, PARASOL_PATCH),
+        "report_schema": "entity-lords-parasol-game-build-v66",
+        "status": "lords_parasol_build_built",
+        "workspace": "artifacts/entity-learning/game-build-v66",
+    },
 }
 
 
@@ -94,8 +103,8 @@ def build(root: Path, out: Path, source: Path | None = None, patch: str = PATCH)
     """Compile a build twice from host v61 plus its declared patches (pinned dotnet SDK).
 
     ``patch`` names the build (``PATCH`` for v62, ``EVENT_PATCH`` for v63,
-    ``REWARD_PATCH`` for v64, ``COMBAT_START_PATCH`` for v65); its patches
-    apply in order. ``source`` is the checkout holding this script and the patches
+    ``REWARD_PATCH`` for v64, ``COMBAT_START_PATCH`` for v65, ``PARASOL_PATCH`` for
+    v66); its patches apply in order. ``source`` is the checkout holding this script and the patches
     (default ``root``), so the build can run from a checkout of this branch while the
     outputs land in the working tree that plays the games. Patches are recorded by
     path and bytes.
@@ -335,9 +344,15 @@ if __name__ == "__main__":
     # This script's own checkout (src/spireshift/ -> repository root) holds the patch.
     checkout = Path(__file__).resolve().parents[2]
     # ``v63`` builds the event-facts build, ``v64`` the reward-release build, ``v65`` the
-    # combat-start build; otherwise v62 (an optional folder may follow).
+    # combat-start build, ``v66`` the Lord's Parasol build; otherwise v62 (an optional
+    # folder may follow).
     args = sys.argv[1:]
-    named = {"v63": EVENT_PATCH, "v64": REWARD_PATCH, "v65": COMBAT_START_PATCH}
+    named = {
+        "v63": EVENT_PATCH,
+        "v64": REWARD_PATCH,
+        "v65": COMBAT_START_PATCH,
+        "v66": PARASOL_PATCH,
+    }
     chosen = named.get(args[0], PATCH) if args else PATCH
     args = args[1:] if args[:1] and args[0] in named else args
     folder = args[0] if args else SPECS[chosen]["workspace"]
