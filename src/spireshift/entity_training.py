@@ -132,6 +132,9 @@ GAME_BUILD_V65 = "configs/entity-learning/sts2-cli-combat-start-game-build-v65.j
 ADAPTER_V4 = "configs/entity-learning/headless-adapter-repinned-v4.json"
 GAME_BUILD_V66 = "configs/entity-learning/sts2-cli-lords-parasol-game-build-v66.json"
 ADAPTER_V5 = "configs/entity-learning/headless-adapter-repinned-v5.json"
+# Built and checked for main-v30, which is not planned yet: no plan plays them so far.
+GAME_BUILD_V67 = "configs/entity-learning/sts2-cli-queue-lock-game-build-v67.json"
+ADAPTER_V6 = "configs/entity-learning/headless-adapter-repinned-v6.json"
 
 
 # A plateau window no run reaches: the learning rate is held (changed only by hand).

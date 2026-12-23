@@ -56,6 +56,9 @@ COMBAT_START_PATCH = "backend-patches/headless-combat-start-v1/combat-start.patc
 # Game build v66 is v65 plus the Lord's Parasol patch (backend-patches/headless-lords-parasol-v1):
 # the relic's automatic shop purchases finish before the player can act.
 PARASOL_PATCH = "backend-patches/headless-lords-parasol-v1/lords-parasol.patch"
+# Game build v67 is v66 plus the queue-lock patch (backend-patches/headless-queue-lock-v1):
+# two threads can no longer take from the host's queue of waiting game steps at once.
+QUEUE_PATCH = "backend-patches/headless-queue-lock-v1/queue-lock.patch"
 SPECS: dict[str, dict[str, Any]] = {
     PATCH: {
         "patches": (PATCH,),
@@ -87,6 +90,19 @@ SPECS: dict[str, dict[str, Any]] = {
         "status": "lords_parasol_build_built",
         "workspace": "artifacts/entity-learning/game-build-v66",
     },
+    QUEUE_PATCH: {
+        "patches": (
+            PATCH,
+            EVENT_PATCH,
+            REWARD_PATCH,
+            COMBAT_START_PATCH,
+            PARASOL_PATCH,
+            QUEUE_PATCH,
+        ),
+        "report_schema": "entity-queue-lock-game-build-v67",
+        "status": "queue_lock_build_built",
+        "workspace": "artifacts/entity-learning/game-build-v67",
+    },
 }
 
 
@@ -104,10 +120,10 @@ def build(root: Path, out: Path, source: Path | None = None, patch: str = PATCH)
 
     ``patch`` names the build (``PATCH`` for v62, ``EVENT_PATCH`` for v63,
     ``REWARD_PATCH`` for v64, ``COMBAT_START_PATCH`` for v65, ``PARASOL_PATCH`` for
-    v66); its patches apply in order. ``source`` is the checkout holding this script and the patches
-    (default ``root``), so the build can run from a checkout of this branch while the
-    outputs land in the working tree that plays the games. Patches are recorded by
-    path and bytes.
+    v66, ``QUEUE_PATCH`` for v67); its patches apply in order. ``source`` is the checkout
+    holding this script and the patches (default ``root``), so the build can run from a
+    checkout of this branch while the outputs land in the working tree that plays the
+    games. Patches are recorded by path and bytes.
     """
     from spireshift.native_normalization_inputs_v2 import context, load
 
@@ -344,14 +360,15 @@ if __name__ == "__main__":
     # This script's own checkout (src/spireshift/ -> repository root) holds the patch.
     checkout = Path(__file__).resolve().parents[2]
     # ``v63`` builds the event-facts build, ``v64`` the reward-release build, ``v65`` the
-    # combat-start build, ``v66`` the Lord's Parasol build; otherwise v62 (an optional
-    # folder may follow).
+    # combat-start build, ``v66`` the Lord's Parasol build, ``v67`` the queue-lock build;
+    # otherwise v62 (an optional folder may follow).
     args = sys.argv[1:]
     named = {
         "v63": EVENT_PATCH,
         "v64": REWARD_PATCH,
         "v65": COMBAT_START_PATCH,
         "v66": PARASOL_PATCH,
+        "v67": QUEUE_PATCH,
     }
     chosen = named.get(args[0], PATCH) if args else PATCH
     args = args[1:] if args[:1] and args[0] in named else args
