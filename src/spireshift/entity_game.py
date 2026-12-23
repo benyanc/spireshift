@@ -396,7 +396,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         with STARTUP:
             native = (
                 LearningWorker(ctx, target / "worker")
-                if resume is None
+                if resume is None and job.get("reroll") is None
                 else saving_worker(ctx, target / "worker")
             )
             converter = (
@@ -436,6 +436,9 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         if carried is not None:
             inside, here, encounter = carried["inside"], carried["here"], carried["encounter"]
         checkpoint: dict[str, Any] | None = None
+        # The predictor test (entity_predictor_test): from the first move on the map, this
+        # replay meets luck of its own (measurement only; training games never do).
+        reroll = job.get("reroll")
         try:
             t = time.monotonic()
             current = (
@@ -583,6 +586,11 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     if tracer is not None:
                         tracer.add(public, choice, now)
                 binding = frame["actions"][choice["action_index"]]
+                entered = None
+                if reroll is not None and policy.player is not None:
+                    from spireshift.entity_predictor_test import reroll_save
+
+                    entered = reroll_save(native, public, choice["action_index"], reroll)
                 t = time.monotonic()
                 successor = native.request(
                     "step",
@@ -607,6 +615,20 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 converter.commit(choice, receipt, boundary)
                 timing["commit"] += time.monotonic() - t
                 current = successor
+                if entered is not None:
+                    # The same room, entered from the save with new luck, in a fresh game.
+                    reroll = None
+                    if native.close().get("clean_exit") is not True:
+                        raise ValueError("A native worker did not shut down cleanly")
+                    converter.close()
+                    assert ids is not None
+                    ids.clear()
+                    with startup_slot(Path(job["out"]) / "startup-slots"), STARTUP:
+                        native = saving_worker(ctx, target / "worker-rerolled")
+                        converter = EntityConverterBridge(
+                            root, ctx["node"], target / "converter-rerolled.log"
+                        )
+                    current = native.request("load", seed=seed, save_json=entered, timeout=30)
             result["native_cpu_seconds"] = current["usage"]["native_cpu_seconds"]
             shutdown = native.close()
             converter.close()
