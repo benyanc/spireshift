@@ -54,6 +54,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
+from spireshift import entity_direct
 from spireshift.entity_encoder import Encoded, Packed, encode, pack_encoded
 from spireshift.entity_model import (
     LENGTH_STEP,
@@ -215,6 +216,21 @@ class Settings:
     # recorded that it did. Before, a pair with an unfinished side, or with no record of it,
     # was still learned from: it compared something other than its two answers.
     finished_pairs_only: bool = False
+    # main-v30 (docs/entity-learning-v30.md, entity_direct). ``direct_pairs``: a pair pushes
+    # the margin between its two answers toward the one that did better, on one scale for
+    # all pairs, each counting ``pair_weight`` ordinary choices outside fights and never
+    # pushing harder than ``pair_gap_clip`` times that. False: the policy-gradient credit
+    # and the per-type scaling of main-v9 to main-v29.
+    direct_pairs: bool = False
+    pair_weight: float = 8.0
+    pair_gap_clip: float = 3.0
+    # main-v30: outside fights, how hard an answer likelier than ``certainty_cap`` is pushed
+    # back, and how hard an answer that moved by more than a factor exp(``move_limit``) in
+    # one round is (0: off, as before).
+    certainty_weight: float = 0.0
+    certainty_cap: float = 0.99
+    move_weight: float = 0.0
+    move_limit: float = 1.0
 
 
 def reward_id(settings: Settings) -> str:
@@ -250,6 +266,10 @@ class Prepared:
     in_fight: bool = False  # a branch decision made inside a fight (fight entropy)
     episode: int = -1  # main-v17: its episode's index in the round (-1: a branch step)
     pair_type: str = ""  # main-v25 (``type_weights``): the pair's menu, "<menu>:card" for picks
+    # main-v30 (``direct_pairs``): the pair's other answer, on the same menu, and this
+    # answer's result minus the other's.
+    versus: Prepared | None = None
+    gap: float = 0.0
 
 
 # Every this-many shipped encodings, the learner re-encodes the recorded menu and
@@ -1247,7 +1267,10 @@ def branch_credit(
     unweighted = 0
     for steps, episode, next_facts, index in branches:
         weight = episode["branch"].get("weight")
-        if not weight or len(episode["steps"][0]["factors"]) != 1:
+        # main-v30: a direct pair does not use the weight, so one of 0 (an answer the player
+        # had given up) still compares its two answers.
+        drawn = weight is not None if settings.direct_pairs else bool(weight)
+        if not drawn or len(episode["steps"][0]["factors"]) != 1:
             unweighted += 1  # only single-menu answers drawn as a pair are credited
             continue
         rewards = episode_rewards(
@@ -1378,6 +1401,7 @@ def branch_credit(
                 cp, ct = cards[partner], cards[2]
                 w = float(picks[0]["weight"])
                 cp.advantage, ct.advantage = w * (rp - rt), w * (rt - rp)
+                cp.gap = rp - rt
                 card_tied = abs(rp - rt) <= PAIR_TIE
                 card_menu = f"{menu}:card"
                 if not (settings.drop_tied_pairs and card_tied):
@@ -1467,7 +1491,8 @@ def branch_credit(
             # Unbiased credit for two answers drawn without replacement (``pair_weight``).
             a.advantage, b.advantage = wa * (ra - rb), wa * (rb - ra)
         gaps.append(abs(ra - rb))
-        if settings.type_weights:
+        a.gap = ra - rb
+        if settings.type_weights or settings.direct_pairs:
             a.pair_type = b.pair_type = str(ea["branch"].get("menu"))
         if pair_results is not None:
             # main-v17: for the credit check (``credit_check``).
@@ -1529,9 +1554,14 @@ def branch_credit(
             step.target = step.behavior_value
             step.value_mask = 0.0
             step.auxiliary_mask = [0.0] * SIDE_TARGETS
-            if settings.type_weights:
+            if settings.type_weights or settings.direct_pairs:
                 step.pair_type = str(menu)
-        out.extend((a, b, *extra))
+        if settings.direct_pairs:
+            # One entry per pair. A three-way pair's side 2 is already in its partner's result.
+            a.versus = b
+            out.append(a)
+        else:
+            out.extend((a, b, *extra))
     for cp, ct, card_menu in card_pairs:
         for step in (cp, ct):
             step.branch = step.big_picture = True
@@ -1539,9 +1569,13 @@ def branch_credit(
             step.value_mask = 0.0
             step.auxiliary_mask = [0.0] * SIDE_TARGETS
             step.replays = 1
-            if settings.type_weights:
+            if settings.type_weights or settings.direct_pairs:
                 step.pair_type = card_menu
-        out.extend((cp, ct))
+        if settings.direct_pairs:
+            cp.versus = ct
+            out.append(cp)
+        else:
+            out.extend((cp, ct))
     if report is not None:
         report.update(
             pairs=len(sides),
@@ -1858,7 +1892,17 @@ def evaluate_planned(
 def evaluate_split(
     model: EntityPolicy, planned: Planned, device: torch.device
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    """``evaluate_planned`` plus each step's Discard part of its first menu's entropy.
+    """``evaluate_planned`` plus each step's Discard part of its first menu's entropy
+    (``evaluate_menus`` without the answers' log-probabilities)."""
+    joint, spread, values, discard, _ = evaluate_menus(model, planned, device)
+    return joint, spread, values, discard
+
+
+def evaluate_menus(
+    model: EntityPolicy, planned: Planned, device: torch.device
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+    """``evaluate_planned``, each step's Discard part of its first menu's entropy, and the
+    log-probability of every answer of each step's first menu (padding: -inf).
 
     With D the menu's potion Discard answers and P_D their total probability, the
     entropy H splits exactly into H_D = -sum_{i in D} p_i log p_i - (1 - P_D) log(1 - P_D)
@@ -1894,7 +1938,8 @@ def evaluate_split(
         rest = (1 - mass).clamp(min=1e-12)
         part = own - rest * torch.log(rest)
         discard = discard.index_add(0, owner, part)
-    return joint, spread, values[planned.first.to(device)], discard
+    first = planned.first.to(device)
+    return joint, spread, values[first], discard, logs[first]
 
 
 def evaluate(
@@ -2087,17 +2132,30 @@ PROXIMAL_CHUNK = 256
 
 
 def proximal_log_probabilities(
-    model: EntityPolicy, steps: list[Prepared], settings: Settings, device: torch.device
+    model: EntityPolicy,
+    steps: list[Prepared],
+    settings: Settings,
+    device: torch.device,
+    menus: list[np.ndarray | None] | None = None,
 ) -> None:
-    """Record each step's answer probability under the weights at the start of this update."""
+    """Record each step's answer probability under the weights at the start of this update.
+
+    ``menus`` (main-v30) receives, per step, every answer's log-probability at the choices
+    the certainty and movement rules read (``entity_direct.limited``), else None."""
     model.eval()
     with torch.inference_mode():
         # Read in chunks of at most PROXIMAL_CHUNK steps, whatever the minibatch size.
         for lo in range(0, len(steps), PROXIMAL_CHUNK):
             chunk = steps[lo : lo + PROXIMAL_CHUNK]
-            joint, _, _ = evaluate(model, chunk, device)
+            joint, _, _, _, logs = evaluate_menus(model, plan(chunk), device)
             for step, value in zip(chunk, joint.tolist(), strict=True):
                 step.proximal_log_probability = value
+            if menus is not None:
+                table = logs.cpu().numpy()
+                menus.extend(
+                    row[np.isfinite(row)].copy() if entity_direct.limited(step) else None
+                    for step, row in zip(chunk, table, strict=True)
+                )
 
 
 def fit(
@@ -2134,6 +2192,17 @@ def fit(
     two_level = settings.credit == "two_level"
     judged = [s for s in steps if not s.branch]
     paired = [s for s in steps if s.branch]
+    # main-v30: direct pairs learn beside the ordinary choices, not among them.
+    limits = bool(settings.certainty_weight or settings.move_weight)
+    if (settings.direct_pairs or limits) and not (two_level and settings.decoupled):
+        raise ValueError("Direct pairs and the limits need two-level credit and decoupled PPO")
+    versus: list[entity_direct.Duel] = []
+    gap_scale = 0.0
+    if settings.direct_pairs:
+        if settings.type_weights:
+            raise ValueError("Direct pairs share one scale: type_weights must be off")
+        versus, gap_scale = entity_direct.duels(paired, settings)
+        steps, paired = judged, []
     checked = value_check(judged)
     advantages = np.array([s.advantage for s in judged])
     mean, std = float(advantages.mean()), float(advantages.std()) + 1e-8
@@ -2272,8 +2341,12 @@ def fit(
     big = [i for i, s in enumerate(steps) if s.big_picture]
     rest = [i for i, s in enumerate(steps) if not s.big_picture]
     staleness: dict[str, Any] = {}
+    menus: list[np.ndarray | None] | None = [] if limits else None
+    if versus:
+        model.eval()
+        entity_direct.note_starts(model, versus, device)
     if settings.decoupled:
-        proximal_log_probabilities(model, steps, settings, device)
+        proximal_log_probabilities(model, steps, settings, device, menus)
         proximal = [s.proximal_log_probability for s in steps]
         if any(x is None for x in proximal):
             raise ValueError("A step has no proximal probability")
@@ -2297,6 +2370,10 @@ def fit(
     level_entropy: dict[bool, list[Tensor]] = {True: [], False: []}
     waited = 0.0
     device_seen: dict[str, float] = {}
+    # main-v30 (reports only): the pairs' and the two limits' losses, and pushing pairs.
+    extra_losses: dict[str, list[Tensor]] = {"pair": [], "certainty": [], "movement": []}
+    pushing: list[int] = []
+    gradient_norms: list[Tensor] = []
 
     def make(batch: list[int]) -> Minibatch:
         return minibatch([steps[i] for i in batch], settings, scale, two_level, piece_budget)
@@ -2322,6 +2399,8 @@ def fit(
         kls: list[Tensor] = []
         split_kls: dict[bool, list[Tensor]] = {True: [], False: []}
         source = prefetched(make, batches)
+        turns = iter(entity_direct.split(versus, len(batches), rng) if versus else ())
+        done = 0
         while True:
             t = time.monotonic()
             item = next(source, None)
@@ -2330,6 +2409,8 @@ def fit(
                 break
             w = None if item.weights is None else item.weights.to(device)
             count = len(item.chunk)
+            here = batches[done]
+            done += 1
             old_all = item.old.to(device)
             adv_all = item.advantage.to(device)
             proximal_all = None if item.proximal is None else item.proximal.to(device)
@@ -2359,7 +2440,7 @@ def fit(
                     """This piece's part of a whole-minibatch average."""
                     return x.sum() / n if piece_w is None else (x * piece_w).sum()
 
-                joint, entropy, values, discard_part = evaluate_split(model, planned, device)
+                joint, entropy, values, discard_part, logs = evaluate_menus(model, planned, device)
                 if (updates + 1) % DRAIN_EVERY == 0:
                     note_forward(device, device_seen)
                 old, adv = old_all[at], adv_all[at]
@@ -2386,9 +2467,44 @@ def fit(
                 if discard_weight_all is not None:
                     # The Discard part of the entropy keeps the discard weight instead.
                     entropy_term = entropy_term + share(discard_part * discard_weight_all[at])
+                limit_term: Tensor | None = None
+                if menus is not None:
+                    # main-v30: how sure, and how far moved, the choices outside fights are.
+                    mine = [here[i] for i in positions.tolist()]
+                    kept = [j for j, i in enumerate(mine) if menus[i] is not None]
+                    if kept:
+                        rows = torch.tensor(kept, device=device)
+                        start, offered, counted = entity_direct.padded_rows(
+                            [row for j in kept if (row := menus[mine[j]]) is not None],
+                            [steps[mine[j]].discard for j in kept],
+                            logs.shape[1],
+                        )
+                        certain, moved_far = entity_direct.menu_terms(
+                            logs[rows],
+                            start.to(device),
+                            offered.to(device),
+                            counted.to(device),
+                            settings,
+                        )
+                        row_w = None if piece_w is None else piece_w[rows]
+                        certain_mean = share(certain, row_w)
+                        moved_mean = share(moved_far, row_w)
+                        limit_term = (
+                            settings.certainty_weight * certain_mean
+                            + settings.move_weight * moved_mean
+                        )
+                        for name, value in (
+                            ("certainty", certain_mean),
+                            ("movement", moved_mean),
+                        ):
+                            part = value.detach()
+                            terms[name] = part if name not in terms else terms[name] + part
+                    policy_extra = 0.0 if limit_term is None else limit_term
+                else:
+                    policy_extra = 0.0
                 if critic is not None:
                     # The policy network's own terms, then the critic's on the same piece.
-                    own: Tensor = policy_loss - entropy_term
+                    own: Tensor = policy_loss - entropy_term + policy_extra
                     own.backward()  # type: ignore[no-untyped-call]
                     if not train_critic:
                         joint_all[at] = joint.detach()
@@ -2413,7 +2529,9 @@ def fit(
                     + settings.auxiliary_coefficient * aux_loss
                 )
                 loss = (
-                    value_terms if critic is not None else policy_loss + value_terms - entropy_term
+                    value_terms
+                    if critic is not None
+                    else policy_loss + value_terms - entropy_term + policy_extra
                 )
                 loss.backward()
                 joint_all[at] = joint.detach()
@@ -2429,7 +2547,29 @@ def fit(
                 del joint, entropy, values, ratio, surrogate, aux, loss, entropy_term, discard_part
             reference = old_all if proximal_all is None else proximal_all
             joint = joint_all
-            nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)
+            turn = next(turns, [])
+            if turn:
+                # main-v30: this minibatch's pairs, each weighed against one of its ordinary
+                # choices outside fights.
+                ordinary = max(1, len(item.levels.get(True) or ()))
+                still = 0
+                pair_total = torch.zeros((), device=device)
+                for lo in range(0, len(turn), entity_direct.PAIRS_PER_PASS):
+                    term, active = entity_direct.pair_loss(
+                        model,
+                        turn[lo : lo + entity_direct.PAIRS_PER_PASS],
+                        settings,
+                        device,
+                        settings.run_share / ordinary,
+                    )
+                    term.backward()  # type: ignore[no-untyped-call]
+                    pair_total = pair_total + term.detach()
+                    still += active
+                extra_losses["pair"].append(pair_total)
+                pushing.append(still)
+            norm = nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)
+            if settings.direct_pairs or limits:
+                gradient_norms.append(norm.detach())
             optimizer.step()
             if critic is not None and critic_optimizer is not None and train_critic:
                 nn.utils.clip_grad_norm_(critic.parameters(), settings.gradient_clip)
@@ -2446,7 +2586,7 @@ def fit(
                         split_kls[flag].append(moved[mine].mean())
                         level_entropy[flag].append(entropy_all[mine].mean())
             for name, value in terms.items():
-                totals[name].append(value)
+                (extra_losses if name in extra_losses else totals)[name].append(value)
         kl_values = [float(x) for x in kls]
         kl = sum(kl_values) / max(1, len(kl_values))
         if two_level:
@@ -2475,6 +2615,31 @@ def fit(
     model.eval()
     if critic is not None:
         critic.eval()
+    direct: dict[str, Any] = {}
+    if settings.direct_pairs or limits:
+        norms = [float(x) for x in gradient_norms]
+        direct = {
+            "largest_gradient_norm": round(max(norms, default=0.0), 4),
+            "mean_gradient_norm": round(sum(norms) / max(1, len(norms)), 4),
+            **{
+                f"mean_{name}_loss": round(sum(float(x) for x in found) / len(found), 6)
+                for name, found in extra_losses.items()
+                if found
+            },
+        }
+        if menus is not None:
+            direct["certainty_before"] = entity_direct.certainty_report(menus)
+        if versus:
+            ends: list[float] = []
+            with torch.inference_mode():
+                for lo in range(0, len(versus), entity_direct.PAIRS_PER_PASS):
+                    rows_here = versus[lo : lo + entity_direct.PAIRS_PER_PASS]
+                    ends.extend(entity_direct.margins(model, rows_here, device).tolist())
+            direct["pairs"] = {
+                **entity_direct.duel_report(versus, ends, gap_scale),
+                "weight": settings.pair_weight,
+                "still_pushing": sum(pushing[-len(batches) :]),
+            }
     if two_level:
         for flag, name in ((True, "big_picture"), (False, "fight")):
             found = [float(x) for x in level_entropy[flag]]
@@ -2503,6 +2668,7 @@ def fit(
         "value_check": checked,
         **({"value_scale": settings.value_scale} if settings.value_scale != 1.0 else {}),
         **({"branch": branch_stats} if branch_stats else {}),
+        **({"direct": direct} if direct else {}),
         **({"critic": "separate" if train_critic else "own_phase"} if critic is not None else {}),
         **({"fight_entropy": settings.fight_entropy} if settings.fight_entropy is not None else {}),
         **mean_losses,

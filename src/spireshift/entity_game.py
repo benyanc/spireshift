@@ -279,10 +279,9 @@ def packed_episode(job: dict[str, Any]) -> bytes:
 
 def episode(job: dict[str, Any]) -> dict[str, Any]:
     """Play one declared episode in this worker; failures are returned, never retried."""
-    from spireshift.entity_fight import fight_rule
+    from spireshift.entity_fight import fight_rule, hp_rule
     from spireshift.entity_frozen_view import frozen_frame
     from spireshift.entity_save_start import saving_worker
-    from spireshift.native_fight_curriculum_v1 import enemy_hp
     from spireshift.native_lookahead_diagnostic_v1 import HEAD_POLICY, STARTUP
     from spireshift.native_qualified_learning_worker_v1 import LearningWorker
     from spireshift.native_systematic_selectors_v2 import SelectorBridge
@@ -297,6 +296,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
     tracer = Tracer(job.get("trace") == "screens") if job.get("trace") else None
     try:
         fight_step = fight_rule(job.get("fight_rule"))  # main-v29: which choices are in a fight
+        enemy_hp = hp_rule(job.get("enemy_hp_rule"))  # main-v30: a boss's later forms count
         player = load_player(job["model_path"], job.get("greedy", False))
         # Encoder v3 players (main-v12) also see the act map remembered from the map
         # screen (entity_map); older players see the screens as the game sends them.

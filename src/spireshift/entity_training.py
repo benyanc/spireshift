@@ -132,7 +132,7 @@ GAME_BUILD_V65 = "configs/entity-learning/sts2-cli-combat-start-game-build-v65.j
 ADAPTER_V4 = "configs/entity-learning/headless-adapter-repinned-v4.json"
 GAME_BUILD_V66 = "configs/entity-learning/sts2-cli-lords-parasol-game-build-v66.json"
 ADAPTER_V5 = "configs/entity-learning/headless-adapter-repinned-v5.json"
-# Built and checked for main-v30, which is not planned yet: no plan plays them so far.
+# main-v30: the host's queue is safe for two threads (docs/game-build-v67-queue-lock.md).
 GAME_BUILD_V67 = "configs/entity-learning/sts2-cli-queue-lock-game-build-v67.json"
 ADAPTER_V6 = "configs/entity-learning/headless-adapter-repinned-v6.json"
 
@@ -1403,6 +1403,60 @@ PLANS["control-v29"] = {
     "train_prefix": "SP1RESH1FTA8FO",
     "continue_from": V29_START,
     "ppo": {**PLANS["control-v28"]["ppo"], "finished_pairs_only": True},
+}
+# main-v30 (docs/entity-learning-v30.md): main-v29 continued, with the way comparisons teach
+# replaced and limits on how certain, and how fast, choices outside fights become.
+# 1. A pair pushes the margin between its two answers directly, on one scale for every pair
+#    and with a fixed largest size (``direct_pairs``, entity_direct); no per-type scaling.
+# 2. Outside fights, an answer past 99% is pushed back, and so is one that moved by more
+#    than a factor e in one round (``certainty_weight``, ``move_weight``).
+# 3. Test Subject's later forms count as HP still standing (``enemy_hp_rule``).
+# 4. An ordinary card-reward pair's Skip side cannot reopen the reward (``no_reclaim_all``).
+# 5. Game build v67: two threads can no longer break the host's queue.
+# 6. Map, campfire, event and card-menu pairs draw no potion answer (``no_potion_pairs``).
+# 7. Every test's averaged weights are kept (``keep_ema_every``).
+# 8. A test cut off by a stop is played again on restart (``rerun_missing_tests``).
+V30_FLAGS = {
+    "enemy_hp_rule": "all_forms_v1",
+    "no_reclaim_all": True,
+    "no_potion_pairs": True,
+    "game_build": GAME_BUILD_V67,
+    "adapter": ADAPTER_V6,
+    "rerun_missing_tests": True,
+    # The pairs' weight and the two limits are live; the pair share no longer applies.
+    "live_pair_limits": True,
+    "live_branch_share": False,
+}
+V30_PPO = {
+    "direct_pairs": True,
+    "type_weights": False,
+    "pair_weight": 8.0,
+    "pair_gap_clip": 3.0,
+    "certainty_weight": 0.02,
+    "certainty_cap": 0.99,
+    "move_weight": 1.0,
+    "move_limit": 1.0,
+}
+V30_START = {"area": "artifacts/entity-learning/main-v29", "round": "latest"}
+PLANS["main-v30"] = {
+    **PLANS["main-v29"],
+    **V30_FLAGS,
+    "area": "artifacts/entity-learning/main-v30",
+    "train_prefix": "SP1RESH1FTA8FP",
+    "continue_from": V30_START,
+    "replaces": ["main-v28"],
+    "control_run": "control-v30",
+    "keep_ema_every": PLANS["main-v29"]["development_every"],
+    "ppo": {**PLANS["main-v29"]["ppo"], **V30_PPO},
+}
+# Short live check of main-v30: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v30"] = {
+    **PLANS["control-v29"],
+    **V30_FLAGS,
+    "area": "artifacts/entity-learning/control-v30",
+    "train_prefix": "SP1RESH1FTA8FQ",
+    "continue_from": V30_START,
+    "ppo": {**PLANS["control-v29"]["ppo"], **V30_PPO},
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -3056,6 +3110,13 @@ class Trainer:
         ahead: Launched | None = None
         stopped_after: int | None = None
         try:
+            if (cut_off := self.missing_test(progress)) is not None:
+                # The saved state's averaged weights are that round's.
+                print(f"The test of round {cut_off} was cut off; playing it again", flush=True)
+                label = f"dev-ema-r{cut_off:04d}"
+                for folder in sorted((self.out / "probes").glob(f"{label}-*")):
+                    move_cut_off_probe(self.out, label, folder.name)
+                self.run_test(pool, progress, progress_path, ema, cut_off, watch)
             while len(progress["rounds"]) < self.plan["rounds"]:
                 r = len(progress["rounds"]) + 1
                 launched = ahead or self.launch(pool, progress, progress_path, model, pools, r)
@@ -3404,44 +3465,7 @@ class Trainer:
                 else:
                     print(json.dumps(round_line(entry)), flush=True)
                 if r % self.plan["development_every"] == 0:
-                    path = self.out / "weights" / f"ema-r{r:04d}.pt"
-                    save_weights(path, ema)
-                    watch.phase = "development_panel"
-                    development = self.panel(pool, path, self.plan["development_worlds"], "dev")
-                    development["round"] = r
-                    development["finished_at"] = round(time.time(), 1)
-                    if len(self.plan["development_worlds"]) > FIRST_TEST_GAMES:
-                        development["first_128"] = first_games(development)
-                    development["memory_detail"] = watch.report()
-                    development["last_3_tests"] = recent_tests(
-                        [*progress["development"], development]
-                    )
-                    if self.plan.get("console") == "short":
-                        earlier, label = self.previous_test(progress)
-                        development["paired_vs_previous"] = (
-                            None
-                            if earlier is None
-                            else paired_difference(earlier, development, label)
-                        )
-                        if self.plan.get("boss_report") and earlier is not None:
-                            development["paired_bosses"] = paired_bosses(earlier, development)
-                    if self.plan.get("behaviour_alarms"):
-                        # main-v28 (reports only): the test's behaviour against the first test.
-                        first_test = next(
-                            (d["behaviour"] for d in progress["development"] if "behaviour" in d),
-                            None,
-                        )
-                        development["behaviour"] = behaviour_report(development["deck"], first_test)
-                    progress["development"].append(development)
-                    self.prune_ema(progress)
-                    atomic_json(progress_path, progress)
-                    print(f"\n{test_banner(development)}", flush=True)
-                    if self.plan.get("console") == "short":
-                        print(f"{short_test(development)}\n", flush=True)
-                        for alarm in (development.get("behaviour") or {}).get("alarms") or ():
-                            print(f"  ALERT test r{r}: {alarm}\n", flush=True)
-                    else:
-                        print(f"{json.dumps(test_line(development))}\n", flush=True)
+                    self.run_test(pool, progress, progress_path, ema, r, watch)
                 request = self.stop_requested(r)
                 if request is not None and len(progress["rounds"]) < self.plan["rounds"]:
                     stopped_after = r
@@ -3476,6 +3500,62 @@ class Trainer:
         self.check_guards(before, profile, tools)
         finished: dict[str, Any] = progress
         return finished
+
+    def run_test(
+        self,
+        pool: ProcessPoolExecutor,
+        progress: dict[str, Any],
+        progress_path: Path,
+        ema: EntityPolicy,
+        r: int,
+        watch: MemoryWatch,
+    ) -> None:
+        """Round r's test: the averaged weights play the fixed test games."""
+        path = self.out / "weights" / f"ema-r{r:04d}.pt"
+        save_weights(path, ema)
+        watch.phase = "development_panel"
+        development = self.panel(pool, path, self.plan["development_worlds"], "dev")
+        development["round"] = r
+        development["finished_at"] = round(time.time(), 1)
+        if len(self.plan["development_worlds"]) > FIRST_TEST_GAMES:
+            development["first_128"] = first_games(development)
+        development["memory_detail"] = watch.report()
+        development["last_3_tests"] = recent_tests([*progress["development"], development])
+        if self.plan.get("console") == "short":
+            earlier, label = self.previous_test(progress)
+            development["paired_vs_previous"] = (
+                None if earlier is None else paired_difference(earlier, development, label)
+            )
+            if self.plan.get("boss_report") and earlier is not None:
+                development["paired_bosses"] = paired_bosses(earlier, development)
+        if self.plan.get("behaviour_alarms"):
+            # main-v28 (reports only): the test's behaviour against the first test.
+            first_test = next(
+                (d["behaviour"] for d in progress["development"] if "behaviour" in d),
+                None,
+            )
+            development["behaviour"] = behaviour_report(development["deck"], first_test)
+        progress["development"].append(development)
+        self.prune_ema(progress)
+        atomic_json(progress_path, progress)
+        print(f"\n{test_banner(development)}", flush=True)
+        if self.plan.get("console") == "short":
+            print(f"{short_test(development)}\n", flush=True)
+            for alarm in (development.get("behaviour") or {}).get("alarms") or ():
+                print(f"  ALERT test r{r}: {alarm}\n", flush=True)
+        else:
+            print(f"{json.dumps(test_line(development))}\n", flush=True)
+
+    def missing_test(self, progress: dict[str, Any]) -> int | None:
+        """main-v30 (``rerun_missing_tests``): the saved round whose test was cut off, if
+        any. A test runs after its round is saved, so a stop during it left no trace of it
+        and the restart went on to the next round without it."""
+        r = len(progress["rounds"])
+        if not self.plan.get("rerun_missing_tests") or r == 0:
+            return None
+        if r % self.plan["development_every"] != 0:
+            return None
+        return None if any(d["round"] == r for d in progress["development"]) else r
 
     def retire_replaced(self, keep: list[Path]) -> None:
         """Retire the paused runs this plan says it ``replaces`` (entity_retire)."""
@@ -3797,9 +3877,10 @@ class Trainer:
         return {} if not value else {"speedups": value}
 
     def fight_rule(self) -> dict[str, Any]:
-        """main-v29: which choices a job counts as inside a fight (entity_fight)."""
-        value = self.plan.get("fight_rule")
-        return {} if value is None else {"fight_rule": str(value)}
+        """main-v29: which choices a job counts as inside a fight; main-v30: how it counts
+        the enemies' HP (entity_fight)."""
+        names = ("fight_rule", "enemy_hp_rule")
+        return {k: str(self.plan[k]) for k in names if self.plan.get(k) is not None}
 
     def own_jobs(
         self, jobs: list[dict[str, Any]], kinds: list[str], r: int, label: str, play_path: Path
@@ -3943,9 +4024,11 @@ class Trainer:
                                 ),
                                 **(
                                     {"no_reclaim": True}
-                                    if self.plan.get("no_reclaim") and s.get("group") == "skip"
+                                    if self.plan.get("no_reclaim")
+                                    and (s.get("group") == "skip" or s.get("no_reclaim"))
                                     else {}
                                 ),
+                                **({"no_potions": True} if s.get("no_potions") else {}),
                                 **(
                                     {"commit_removal": True}
                                     if self.plan.get("finish_removals")
@@ -5136,6 +5219,42 @@ def v29_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v30_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v30's control checks: pairs taught directly with a bounded push, the certainty
+    and movement limits were measured, and no ordinary map, campfire, event or card-menu
+    pair compared a potion answer."""
+    problems: list[str] = []
+    taught = [((entry.get("fit") or {}).get("direct") or {}).get("pairs") or {} for entry in rounds]
+    if not any(row.get("pairs") for row in taught):
+        problems.append("no pair taught by direct comparison")
+    cap = float(plan["ppo"]["pair_gap_clip"])
+    if any(row.get("largest_push", 0.0) > cap + 1e-6 for row in taught):
+        problems.append("a pair pushed harder than its limit")
+    for entry in rounds:
+        direct = (entry.get("fit") or {}).get("direct") or {}
+        if not (direct.get("certainty_before") or {}).get("menus"):
+            problems.append(f"round {entry.get('round')}: certainty outside fights not measured")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if not all(name in values for name in entity_tuning.V30_FIELDS):
+            problems.append(f"round {entry.get('round')}: the v30 settings are not live")
+    kinds = {"map_navigation", "rest_site", "event_option", "ancient_event"}
+    kinds |= {"card_selection", "pick_remove", "pick_upgrade"}
+    potions = [
+        p
+        for entry in rounds
+        for p in (entry.get("branches") or {}).get("compared_pairs") or []
+        if plan.get("no_potion_pairs")
+        and str(p.get("menu")) in kinds
+        and any(
+            str(label or "").split(" ")[0] in ("Discard", "Use")
+            for label in [p.get("better"), p.get("worse"), *(p.get("answers") or [])]
+        )
+    ]
+    if potions:
+        problems.append(f"{len(potions)} pairs compared a potion answer at another menu")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -5422,6 +5541,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v28_problems(plan, progress, rounds))
     if plan.get("fight_rule"):
         problems.extend(v29_problems(plan, rounds))
+    if (plan.get("ppo") or {}).get("direct_pairs"):
+        problems.extend(v30_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

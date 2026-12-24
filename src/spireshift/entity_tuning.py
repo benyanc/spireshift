@@ -187,6 +187,17 @@ V27_FIELDS = (*V27_NUMBERS, *V27_INTEGERS, *V27_CHOICES)
 # shadow critic's own fields are left out: there is no shadow to switch to).
 V28_PLAN = ("cancel_pairs",)
 V28_KL = ("kl_measure", "big_picture_target_kl")
+# main-v30 (docs/entity-learning-v30.md), live in runs whose plan declares
+# ``live_pair_limits``: how many ordinary choices a directly compared pair counts for, and
+# how hard near-certain and fast-moving answers outside fights are pushed back.
+V30_SETTINGS: dict[str, tuple[float, float]] = {
+    "pair_weight": (0.0, 64.0),
+    "certainty_weight": (0.0, 0.5),
+    "certainty_cap": (0.9, 0.9999),
+    "move_weight": (0.0, 10.0),
+    "move_limit": (0.1, 5.0),
+}
+V30_FIELDS = (*V30_SETTINGS,)
 ALL_FIELDS = (
     *FIELDS,
     *V17_FIELDS,
@@ -197,6 +208,7 @@ ALL_FIELDS = (
     *V24_FIELDS,
     *V27_FIELDS,
     *V28_PLAN,
+    *V30_FIELDS,
 )
 
 
@@ -261,6 +273,9 @@ def defaults(
             out[name] = getattr(settings, name)
     elif plan.get("live_kl_levels"):
         for name in V28_KL:
+            out[name] = getattr(settings, name)
+    if plan.get("live_pair_limits"):
+        for name in V30_SETTINGS:
             out[name] = getattr(settings, name)
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
@@ -330,6 +345,9 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V24_SETTINGS:
         ok = within(value, V24_SETTINGS[name])
         return None if ok else f"must be a number in {V24_SETTINGS[name]}"
+    if name in V30_SETTINGS:
+        ok = within(value, V30_SETTINGS[name])
+        return None if ok else f"must be a number in {V30_SETTINGS[name]}"
     if name in V27_NUMBERS:
         ok = within(value, V27_NUMBERS[name])
         return None if ok else f"must be a number in {V27_NUMBERS[name]}"
@@ -494,6 +512,7 @@ def apply(
                 *V21_SETTINGS,
                 *V24_SETTINGS,
                 *V27_FIELDS,
+                *V30_SETTINGS,
             )
             if name in values
         },
