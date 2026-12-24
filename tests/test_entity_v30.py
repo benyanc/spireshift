@@ -132,7 +132,8 @@ def test_the_v30_settings_are_live_and_checked() -> None:
 
 def slopes(margin: list[float], start: list[float], push: list[float]) -> list[float]:
     m = torch.tensor(margin, requires_grad=True)
-    entity_direct.pair_terms(m, torch.tensor(start), torch.tensor(push), 1.0).sum().backward()
+    loss = entity_direct.pair_terms(m, torch.tensor(start), torch.tensor(push), 1.0).sum()
+    loss.backward()  # type: ignore[no-untyped-call]
     assert m.grad is not None
     return [round(float(x), 4) + 0.0 for x in m.grad]
 
