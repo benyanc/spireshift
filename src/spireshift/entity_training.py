@@ -1436,6 +1436,7 @@ V30_PPO = {
     "certainty_cap": 0.99,
     "move_weight": 1.0,
     "move_limit": 1.0,
+    "ratio_cap": 10.0,
 }
 V30_START = {"area": "artifacts/entity-learning/main-v29", "round": "latest"}
 PLANS["main-v30"] = {

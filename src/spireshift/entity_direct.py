@@ -51,6 +51,19 @@ PAIRS_PER_PASS = 32
 NEAR_CERTAIN = (0.99, 0.9999)  # reported
 
 
+def bounded_ratio(change: Tensor, cap: float | None) -> Tensor:
+    """exp(change), an answer's probability over its probability at the update's start.
+
+    Past ``cap`` times it grows with the change itself, not its exponential, so its push on
+    the answer stays the one it had at ``cap``. main-v29's ratio had no such end: an answer it
+    had given up (1 in 10^40) that became likely again overflowed (main-v30's first trial),
+    and before that taught thousands of times harder than any other."""
+    if cap is None:
+        return torch.exp(change)
+    top = math.log(cap)
+    return torch.exp(change.clamp(max=top)) + cap * (change - top).clamp(min=0.0)
+
+
 @dataclass
 class Duel:
     """One pair: the same menu's two answers and their results' gap (first minus second)."""
@@ -203,21 +216,38 @@ def certainty_report(rows: Sequence[np.ndarray | None]) -> dict[str, Any]:
 
 def duel_report(rows: Sequence[Duel], ends: Sequence[float], scale: float) -> dict[str, Any]:
     """What the pairs did: how many of each kind, and how far their margins went toward the
-    answer that did better."""
+    answer that did better.
+
+    The gains are of the pairs with something to teach: not a tie, and the better answer not
+    yet ``PAIR_ODDS`` times as likely. They are measured from ``MOVE_FLOOR``, like the push."""
     if not rows:
         return {"pairs": 0}
-    gained = [
-        math.copysign(1.0, d.push) * (end - d.start) for d, end in zip(rows, ends, strict=True)
-    ]
-    agreed = [d.push * d.start > 0 for d in rows if d.push]
-    after = [d.push * end > 0 for d, end in zip(rows, ends, strict=True) if d.push]
+    floor, most = math.log(MOVE_FLOOR), math.log(PAIR_ODDS)
+    told = [d for d in rows if d.push]
+    gains: list[tuple[float, float]] = []
+    agreed = after = 0
+    for d, end in zip(rows, ends, strict=True):
+        if not d.push:
+            continue
+        way = math.copysign(1.0, d.push)
+        agreed += way * d.start > 0
+        after += way * end > 0
+        if way * d.start < most:
+            gains.append((abs(d.push), max(way * end, floor) - max(way * d.start, floor)))
+    pushes = np.array([p for p, _ in gains])
+    moves = np.array([g for _, g in gains])
+    strong = moves[pushes >= 0.5] if len(moves) else moves
     return {
         "pairs": len(rows),
         "by_type": dict(sorted(Counter(d.kind or "untyped" for d in rows).items())),
         "gap_scale": round(scale, 4),
         "largest_push": round(max(abs(d.push) for d in rows), 3),
-        "median_gain": round(float(np.median(gained)), 4),
-        "moved_toward_better": round(sum(g > 0 for g in gained) / len(gained), 4),
-        "favourite_was_better": round(sum(agreed) / max(1, len(agreed)), 4),
-        "favourite_is_better_after": round(sum(after) / max(1, len(after)), 4),
+        "ties": len(rows) - len(told),
+        "teaching": len(gains),
+        "mean_gain": round(float((pushes * moves).sum() / pushes.sum()), 4) if gains else 0.0,
+        "moved_toward_better": round(float((moves > 0).mean()), 4) if gains else 0.0,
+        "strong": len(strong),
+        "strong_moved_toward_better": round(float((strong > 0).mean()), 4) if len(strong) else 0.0,
+        "favourite_was_better": round(agreed / max(1, len(told)), 4),
+        "favourite_is_better_after": round(after / max(1, len(told)), 4),
     }

@@ -231,6 +231,10 @@ class Settings:
     certainty_cap: float = 0.99
     move_weight: float = 0.0
     move_limit: float = 1.0
+    # main-v30: an answer more than this many times likelier than at the update's start keeps
+    # the push it had at that point (``entity_direct.bounded_ratio``). None: main-v29's rule,
+    # whose push grows with the ratio without end, and overflows.
+    ratio_cap: float | None = None
 
 
 def reward_id(settings: Settings) -> str:
@@ -2450,7 +2454,9 @@ def fit(
                         ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
                     )
                 else:
-                    ratio = torch.exp(joint - proximal_all[at])
+                    ratio = entity_direct.bounded_ratio(
+                        joint - proximal_all[at], settings.ratio_cap
+                    )
                     behavior = torch.exp(proximal_all[at] - old).clamp(
                         max=settings.stale_weight_cap
                     )
@@ -2570,6 +2576,8 @@ def fit(
             norm = nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)
             if settings.direct_pairs or limits:
                 gradient_norms.append(norm.detach())
+                if not bool(torch.isfinite(norm)):
+                    raise FloatingPointError(f"Update {updates + 1} has no finite gradient")
             optimizer.step()
             if critic is not None and critic_optimizer is not None and train_critic:
                 nn.utils.clip_grad_norm_(critic.parameters(), settings.gradient_clip)
@@ -2580,6 +2588,11 @@ def fit(
                 drain(device, device_seen)
             with torch.no_grad():
                 moved = reference - joint
+                if settings.ratio_cap is not None:
+                    # One explored answer going from 1 in 10^40 to 1 in 100 would outweigh
+                    # a thousand others in the mean that decides when to stop.
+                    top = math.log(settings.ratio_cap)
+                    moved = moved.clamp(-top, top)
                 kls.append(moved.mean() if w is None else (moved * w).sum())
                 for flag, mine in item.levels.items():
                     if mine:

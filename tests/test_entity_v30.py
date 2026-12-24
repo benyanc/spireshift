@@ -101,6 +101,7 @@ def test_main_v30_is_main_v29_with_the_eight_changes() -> None:
         "certainty_cap",
         "move_weight",
         "move_limit",
+        "ratio_cap",
     }
     assert (v30["game_build"], v30["adapter"]) == (GAME_BUILD_V67, ADAPTER_V6)
     assert v30["keep_ema_every"] == v30["development_every"] == 10
@@ -538,3 +539,30 @@ def test_rejected_critic_updates_leave_no_trace_in_a_used_optimizer() -> None:
     for key, held_state in state.items():
         assert set(held_state) == {"step", "exp_avg", "exp_avg_sq"} == set(after[key])
         assert all(torch.equal(held_state[name], after[key][name]) for name in held_state)
+
+
+def test_an_answer_that_comes_back_from_nowhere_pushes_no_harder_than_the_cap() -> None:
+    change = torch.tensor([-3.0, 0.0, 1.0, 2.3, 5.0, 120.0], requires_grad=True)
+    ratio = entity_direct.bounded_ratio(change, 10.0)
+    ratio.sum().backward()  # type: ignore[no-untyped-call]
+    assert change.grad is not None and bool(torch.isfinite(ratio).all())
+    # Up to 10 times it is the plain ratio; past it the push stays at 10.
+    assert torch.allclose(ratio[:4], torch.exp(change[:4]))
+    assert torch.allclose(change.grad, torch.exp(change.detach().clamp(max=math.log(10))))
+    assert not bool(torch.isfinite(entity_direct.bounded_ratio(change, None)).all())
+    assert PLANS["main-v30"]["ppo"]["ratio_cap"] == 10.0
+    assert Settings(**PLANS["main-v29"]["ppo"]).ratio_cap is None
+
+
+def test_the_pair_report_counts_only_pairs_with_something_to_teach() -> None:
+    def duel(push: float, start: float) -> entity_direct.Duel:
+        step = object()
+        return entity_direct.Duel(step, step, push, 8.0, "x", start)  # type: ignore[arg-type]
+
+    # Won by the second answer; a tie; the better answer already far ahead; from nowhere.
+    rows = [duel(-1.0, 0.0), duel(0.0, 0.0), duel(1.0, 9.0), duel(3.0, -80.0)]
+    report = entity_direct.duel_report(rows, [-0.4, 1.0, 5.0, -40.0], 0.25)
+    assert report["pairs"] == 4 and report["ties"] == 1 and report["teaching"] == 2
+    # -80 to -40 is still under one percent: it gained nothing.
+    assert report["mean_gain"] == pytest.approx(0.1)
+    assert report["moved_toward_better"] == 0.5
