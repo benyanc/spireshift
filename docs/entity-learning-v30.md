@@ -25,6 +25,12 @@ player.
    own probability. An answer that moved by more than a factor `exp(move_limit)` in one round
    is pushed back too. Tests play the likeliest answer, so this changes what training tries,
    not how a test picks. Being sure not to discard a potion is left alone.
+   Trying it on the whole of main-v29's round 51 also found the old formula behind the loss
+   blow-ups: the push on an ordinary answer grew with how many times likelier it had become,
+   without end. A few answers are tried on purpose although the player gives them almost no
+   chance (the 5% removal trials); one that became possible again overflowed. Past ten times
+   (`ratio_cap`) the push now stays where it was, and an update without a finite size stops the
+   run instead of reaching the player.
 3. **Test Subject's later forms count** (`enemy_hp_rule`). It comes back twice, with 111, 212
    and 313 HP. A loss is credited by the share of enemy HP removed, and only the form on the
    screen was counted, so reaching the second form looked worse than doing no damage.
@@ -55,6 +61,23 @@ Checked, nothing to change:
   216, exactly the updates that were kept. No other training phase goes back to earlier
   weights (the player, the shadow critic's pair head), and the shadow critic uses the same
   `fit_critic`.
+
+## How the strengths were chosen
+
+One whole update on main-v29's round 51 (1,078 games, 90 updates) from its own starting point,
+with 50 clear comparisons (a gap of at least half the usual one) that still had something to
+teach:
+
+| `pair_weight` | clear comparisons moved the right way | largest update | over 99.99% certain after (0.58 without the limits) |
+|---|---|---|---|
+| 0, no limits | 24% | 0.6 | 58% |
+| 12 | 64% | 16.9 | 50% |
+| 24 | 70% | 33.7 | 49% |
+| 64 | 72% | 89.7 | 49% |
+
+12 is used: the differences above it are within luck, and it moves the rest of the play least.
+`move_weight` is 4, because at 1 about 8% of the choices still moved past the limit (5% at 4).
+This shows the comparisons are learned, not that the player gets stronger; the tests decide.
 
 ## What it is judged against
 

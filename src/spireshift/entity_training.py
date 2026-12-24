@@ -1430,11 +1430,11 @@ V30_FLAGS = {
 V30_PPO = {
     "direct_pairs": True,
     "type_weights": False,
-    "pair_weight": 8.0,
+    "pair_weight": 12.0,
     "pair_gap_clip": 3.0,
     "certainty_weight": 0.02,
     "certainty_cap": 0.99,
-    "move_weight": 1.0,
+    "move_weight": 4.0,
     "move_limit": 1.0,
     "ratio_cap": 10.0,
 }
