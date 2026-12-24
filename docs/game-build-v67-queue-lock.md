@@ -22,7 +22,7 @@ steps still run outside it, because some wait for the player's next answer.
 
 Build v67 compiles twice to the same bytes. The helper add-on is re-pinned in declaration v6
 (`configs/entity-learning/headless-adapter-repinned-v6.json`); every v5 host's add-on
-rebuilds byte for byte. No run plays v67 yet: it is for main-v30.
+rebuilds byte for byte. main-v30 is the first run to play it.
 
 ## Checks
 
