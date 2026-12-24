@@ -47,6 +47,15 @@ taught, how far they moved, how many answers are near certain and the size of th
 Left out on purpose: forcing rarely picked answers, fewer kinds of comparison, more work on
 the predictor, and the Queen.
 
+Checked, nothing to change:
+
+- **The critic's optimizer after a rejected stretch of updates.** main-v29 already goes back
+  to the whole optimizer state of the best check: both running averages and the step count
+  of every parameter (`fit_critic`). Over its rounds 1 to 16 the critic's step count rose by
+  216, exactly the updates that were kept. No other training phase goes back to earlier
+  weights (the player, the shadow critic's pair head), and the shadow critic uses the same
+  `fit_critic`.
+
 ## What it is judged against
 
 main-v29's own tests on the same 256 fixed games (above), and its training blocks of ten
