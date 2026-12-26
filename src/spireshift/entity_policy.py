@@ -203,6 +203,17 @@ class Chooser:
     # restricted draw, so the update weighs those steps by policy / restricted).
     finish_removal: bool = False
     removing: bool = False
+    # main-v31, in place of ``finish_removal``: after a training run takes the shop's card
+    # removal, its card menus draw an answer that does not back out with at least this
+    # probability (the rest of the time the plain policy; the mixture is recorded). Forced
+    # finishing taught that opening a removal pays, while the menu's own Cancel, which the
+    # player always wants, was never drawn and so never learned about: tests opened
+    # removals and backed out of every one. Now both ends are played and both teach.
+    finish_rate: float = 0.0
+    # main-v31 (game speedups v2): a menu with one possible answer is not scored: its
+    # probability is 1 whatever the network says. Its recorded value is 0 (runs with a
+    # separate critic value every menu anew).
+    skip_single: bool = False
     # The current menu's Rest answers at a rest site offering Smith (main-v19).
     rests: tuple[int, ...] = ()
     # The current menu's Skip answer at a card reward offering only cards (main-v20).
@@ -240,10 +251,13 @@ class Chooser:
         if forced or not effective["candidates"]:
             raise ValueError("The entity player owns every unforced, nonempty menu")
         encoded = self.model.encode(effective)
-        logits, values = self.model.score(encoded)
-        top = max(logits)
-        total = math.log(math.fsum(math.exp(v - top) for v in logits)) + top
-        logs = [v - total for v in logits]
+        if self.skip_single and len(effective["candidates"]) == 1:
+            logs, values = [0.0], [0.0]
+        else:
+            logits, values = self.model.score(encoded)
+            top = max(logits)
+            total = math.log(math.fsum(math.exp(v - top) for v in logits)) + top
+            logs = [v - total for v in logits]
         if self.situated:
             where, here = situation(effective)
             seen = self.seen if where == self.seen_where else {}
@@ -272,8 +286,12 @@ class Chooser:
             # main-v23: a branch side committed to finish an answer (``PairChooser``)
             # draws from the policy over the allowed answers; the recorded probability
             # is that of the restricted draw.
-            behavior = restricted_logs(logs, allowed)
-            selected = sample_within(logs, allowed, uniform(key))
+            if self.finish_rate:
+                behavior = removal_mixture(logs, allowed, self.finish_rate)
+                selected = sample(behavior, uniform(key))
+            else:
+                behavior = restricted_logs(logs, allowed)
+                selected = sample_within(logs, allowed, uniform(key))
         else:
             selected = self.select_menu(effective, logs, key)
         self.answered(effective, selected)
@@ -341,9 +359,9 @@ class Chooser:
         """Called with each menu's answer (``PairChooser`` follows a committed Smith;
         main-v25: a training run follows a removal it took to its confirm)."""
         if self.removing:
-            if str(effective["candidates"][selected].get("verb")) == "confirm":
+            if str(effective["candidates"][selected].get("verb")) in ("confirm", "cancel"):
                 self.removing = False
-        elif self.finish_removal and selected in self.removals:
+        elif (self.finish_removal or self.finish_rate) and selected in self.removals:
             self.removing = True
 
     def select(self, logs: list[float], key: str) -> int:

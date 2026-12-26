@@ -1,0 +1,19 @@
+{
+  "schema_version": "entity-game-build-v1",
+  "label": "damage-preview-game-build-v68",
+  "purpose": "Made from host v61 with everything game build v67 adds and then the damage-preview patch: each attack in hand carries the damage number the game itself shows against each enemy it can hit now (Vulnerable and the enemy's other powers included), how often it hits, the HP that enemy would lose behind its block and whether that is all its HP. Information only: no game rule, choice or random draw changes.",
+  "replaces": {
+    "report": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/report.json",
+    "report_id": "sha256:5e00257a0a9321e520f3c359c52319a24354646fff2bebb2b7ecaeae9491a406",
+    "candidate": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/candidate",
+    "artifact_sha256": "52ce0051d785a0b566601dbc7c0c74e3003aad525dacc6ada179d0ed571414f9",
+    "artifact_mvid": "e2db3464-7510-4e10-aefd-768bb7744bce"
+  },
+  "build": {
+    "report": "artifacts/entity-learning/game-build-v68/report.json",
+    "report_id": "sha256:81df3532833b22236c7ef07f41a456df19a83eb71b8b16ec8a32d75ff113d2fd",
+    "patch": "backend-patches/headless-damage-preview-v1/damage-preview.patch",
+    "patch_sha256": "23e3823842cbc0a02cd01afc089a53470ce500b22a9a77f2702b721b41419c98"
+  },
+  "evidence": "docs/game-build-v68-damage-preview.md"
+}

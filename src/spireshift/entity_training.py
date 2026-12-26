@@ -49,7 +49,15 @@ import torch
 
 from spireshift import entity_tuning
 from spireshift.entity_adapter import identity as adapter_identity
-from spireshift.entity_encoder import ENCODER_ID, ENCODER_V2, ENCODER_V3, encoder_for
+from spireshift.entity_choice_fast import SPEEDUPS_V2
+from spireshift.entity_encoder import (
+    ENCODER_ID,
+    ENCODER_V2,
+    ENCODER_V3,
+    FACT_ROWS,
+    TABLE_ROWS,
+    encoder_for,
+)
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_game_build import identity as game_build_identity
 from spireshift.entity_host import handoff_verdict, played
@@ -135,6 +143,10 @@ ADAPTER_V5 = "configs/entity-learning/headless-adapter-repinned-v5.json"
 # main-v30: the host's queue is safe for two threads (docs/game-build-v67-queue-lock.md).
 GAME_BUILD_V67 = "configs/entity-learning/sts2-cli-queue-lock-game-build-v67.json"
 ADAPTER_V6 = "configs/entity-learning/headless-adapter-repinned-v6.json"
+# main-v31: attacks in hand carry the game's own damage number against each enemy
+# (docs/game-build-v68-damage-preview.md).
+GAME_BUILD_V68 = "configs/entity-learning/sts2-cli-damage-preview-game-build-v68.json"
+ADAPTER_V7 = "configs/entity-learning/headless-adapter-repinned-v7.json"
 
 
 # A plateau window no run reaches: the learning rate is held (changed only by hand).
@@ -1459,6 +1471,70 @@ PLANS["control-v30"] = {
     "continue_from": V30_START,
     "ppo": {**PLANS["control-v29"]["ppo"], **V30_PPO},
 }
+# main-v31 (docs/entity-learning-v31.md): the player main-v30 started from, taught by
+# ordinary games alone, credited partly by what happens soon after a choice.
+# 1. Compared pairs only measure (``pairs_teach``): about 40 a round, for the credit check.
+# 2. Half the credit outside fights fades by half about every 22 choices (``near_share``,
+#    ``near_lam``); the other half is the whole-run credit as before. Both live.
+# 3. A removal a training run opens is finished at least half the time, not always
+#    (``finish_rate``), so the menu's own Cancel is played and learned about too.
+# 4. The run stops itself when backing out of campfire upgrades stays high and keeps
+#    climbing (``stop_smith_cancel``, live; 1 turns it off).
+# 5. The screens say what each attack does to its target and what the enemies intend
+#    (``damage_facts``; game build v68, table rows of their own that start at zero).
+# 6. Speedups v2: a faster exact screen conversion, and no scoring of single answers.
+V31_FLAGS = {
+    "speedups": SPEEDUPS_V2,
+    "damage_facts": True,
+    "game_build": GAME_BUILD_V68,
+    "adapter": ADAPTER_V7,
+    "model": {**PLANS["main-v30"]["model"], "fact_rows": FACT_ROWS},
+    "live_near_credit": True,
+    "stop_smith_cancel": 0.2,
+    "finish_rate": 0.5,
+}
+V31_PPO = {
+    "near_share": 0.5,
+    "near_lam": 0.97,
+    "pairs_teach": False,
+    "skip_forced": True,
+}
+PLANS["main-v31"] = {
+    **PLANS["main-v30"],
+    **V31_FLAGS,
+    "area": "artifacts/entity-learning/main-v31",
+    "train_prefix": "SP1RESH1FTA8FR",
+    "continue_from": V30_START,
+    "replaces": [],
+    "control_run": "control-v31",
+    # Measured only: 42 pairs a round where main-v30 taught from about 250.
+    "branch_points": {
+        **PLANS["main-v30"]["branch_points"],
+        "card_reward_selection": 6,
+        "rest_site": 0,
+        "event_option": 2,
+        "card_selection": 2,
+        "map_navigation": 4,
+    },
+    "pick_pairs": {"remove": 2, "upgrade": 3},
+    "potion_pairs": {"drink": 2, "discard": 0, "save": 0},
+    "removal_pairs": 5,
+    "shop_pairs": {"buy": 2, "buy_or_not": 2},
+    "ancient_pairs": 2,
+    "rest_pairs": 4,
+    "skip_pairs": 3,
+    "cancel_pairs": 3,
+    "ppo": {**PLANS["main-v30"]["ppo"], **V31_PPO},
+}
+# Short live check of main-v31: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v31"] = {
+    **PLANS["control-v30"],
+    **V31_FLAGS,
+    "area": "artifacts/entity-learning/control-v31",
+    "train_prefix": "SP1RESH1FTA8FS",
+    "continue_from": V30_START,
+    "ppo": {**PLANS["control-v30"]["ppo"], **V31_PPO},
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -2153,6 +2229,9 @@ HISTORY_KEEP = 12
 # A run stops cleanly between rounds when its disk has less than this many GB free.
 MIN_FREE_GB = 20.0
 LOW_DISK = "low_disk"
+# main-v31: the run stopped itself (``drift_stop``), judged over this many rounds.
+DRIFT = "smith_cancel_drift"
+DRIFT_ROUNDS = 5
 HISTORY_DIR = "critic-history"
 CREDIT_DIR = "credit-check"
 FLOOR_MINIMUM = 20  # choices a floor needs for its own average (else its act's)
@@ -2360,6 +2439,33 @@ def policy_shares(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         for k, (menus, share) in sorted(totals.items())
         if menus
     }
+
+
+def drift_stop(progress: dict[str, Any], limit: float) -> str | None:
+    """main-v31: a run stops itself when its ordinary games back out of the Smith more and
+    more: the share of Smith choices cancelled was above ``limit`` in each of the last
+    ``DRIFT_ROUNDS`` rounds, and on average higher than in the ``DRIFT_ROUNDS`` before them
+    (main-v26 went from 13% to all of them this way in 18 rounds). Rounds from before such
+    a stop are not read again, so a deliberate restart goes on."""
+    after = max(
+        (int(s["after_round"]) for s in progress.get("stops") or () if s["request"] == DRIFT),
+        default=0,
+    )
+    shares = []
+    for entry in progress["rounds"]:
+        deck = (entry.get("runs") or {}).get("deck") or {}
+        chosen = deck.get("smith_chosen") or 0
+        if entry["round"] > after and chosen >= ALARM_MIN_MENUS:
+            shares.append((deck.get("smith_cancelled") or 0) / chosen)
+    last, before = shares[-DRIFT_ROUNDS:], shares[-2 * DRIFT_ROUNDS : -DRIFT_ROUNDS]
+    if limit >= 1 or len(last) < DRIFT_ROUNDS or min(last) <= limit:
+        return None
+    if before and statistics.fmean(last) <= statistics.fmean(before):
+        return None
+    return (
+        f"{statistics.fmean(last):.0%} of campfire upgrades were backed out of over the last "
+        f"{DRIFT_ROUNDS} rounds, and rising"
+    )
 
 
 def behaviour_rates(deck: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -2683,6 +2789,39 @@ def widen_value_head(
     return state, optimizer
 
 
+def grow_facts(saved: dict[str, Any], count: int) -> dict[str, Any]:
+    """main-v31: an earlier run's state with ``count`` table rows for added facts after the
+    hashed ones in every network, all zero with zero optimizer moments: until they are
+    trained, every network answers exactly as it did. Rows it already has are kept."""
+    if not count:
+        return saved
+    out = {**saved, "config": {**saved["config"], "fact_rows": count}}
+    for name in ("model", "ema", "critic", "shadow"):
+        if name not in saved or saved[name] is None:
+            continue
+        table = saved[name]["table.weight"]
+        if table.shape[0] == TABLE_ROWS + count:
+            continue
+        if table.shape[0] != TABLE_ROWS:
+            raise ValueError("The saved network's table is not the declared one")
+        pad = torch.zeros((count, table.shape[1]), dtype=table.dtype, device=table.device)
+        out[name] = {**saved[name], "table.weight": torch.cat([table, pad])}
+        key = "optimizer" if name == "model" else f"{name}_optimizer"
+        if saved.get(key) is None:
+            continue
+        state = {
+            index: {
+                k: torch.cat([v, torch.zeros_like(pad)])
+                if isinstance(v, torch.Tensor) and v.shape == table.shape
+                else v
+                for k, v in moments.items()
+            }
+            for index, moments in saved[key]["state"].items()
+        }
+        out[key] = {**saved[key], "state": state}
+    return out
+
+
 def value_conversion(earlier: dict[str, Any], settings: Settings) -> dict[str, Any] | None:
     """The value-output rescale a continued run applies once (None when units agree)."""
     before = float(earlier.get("value_scale", 1.0))
@@ -2981,6 +3120,7 @@ class Trainer:
                         raise ValueError("The earlier run's state and progress disagree")
                 if saved["round"] != origin["round"] or len(earlier["rounds"]) < origin["round"]:
                     raise ValueError("The earlier run is not at the declared round")
+                saved = grow_facts(saved, self.config.fact_rows)
                 model.load_state_dict(saved["model"])
                 ema.load_state_dict(saved["ema"])
                 if self.settings.separate_critic and "critic" not in saved:
@@ -3468,6 +3608,9 @@ class Trainer:
                 if r % self.plan["development_every"] == 0:
                     self.run_test(pool, progress, progress_path, ema, r, watch)
                 request = self.stop_requested(r)
+                if request is None and (drift := self.drifting(progress)) is not None:
+                    print(f"  ALERT r{r}: {drift}; stopping after this round", flush=True)
+                    request = DRIFT
                 if request is not None and len(progress["rounds"]) < self.plan["rounds"]:
                     stopped_after = r
                     progress.setdefault("stops", []).append(
@@ -3488,11 +3631,10 @@ class Trainer:
                 if ahead is None or ahead.writer is None
                 else (f"; {ahead.writer.saved} games of round {ahead.round} saved for the restart")
             )
-            why = (
-                "because the disk is nearly full (free space, then rerun)"
-                if progress["stops"][-1]["request"] == LOW_DISK
-                else "as asked (tuning.json stop_after_round)"
-            )
+            why = {
+                LOW_DISK: "because the disk is nearly full (free space, then rerun)",
+                DRIFT: "because it backs out of more and more campfire upgrades",
+            }.get(progress["stops"][-1]["request"], "as asked (tuning.json stop_after_round)")
             print(
                 f"Stopped after round {stopped_after} {why}"
                 f"{left}. Rerun the same command to continue.",
@@ -3848,6 +3990,14 @@ class Trainer:
             return request
         return None
 
+    def drifting(self, progress: dict[str, Any]) -> str | None:
+        """main-v31: why the run should stop itself (``drift_stop``), if it should."""
+        if "stop_smith_cancel" not in self.plan:
+            return None
+        applied = (progress.get("live_tuning") or {}).get("applied") or {}
+        limit = float(applied.get("stop_smith_cancel", self.plan["stop_smith_cancel"]))
+        return drift_stop(progress, limit)
+
     def clear_stop_request(self, r: int) -> None:
         """A ``true`` request is used once: set back to false, so the restart goes on."""
         path = self.out / TUNING_FILE
@@ -3867,7 +4017,12 @@ class Trainer:
         live = (progress.get("live_tuning") or {}).get("applied") or {}
         value = float(live.get("explore_removal", self.plan["explore_removal"]))
         # main-v25: a removal a training run takes is finished (Chooser.finish_removal).
-        finish = {"finish_removal": True} if self.plan.get("finish_removals") else {}
+        finish: dict[str, Any] = (
+            {"finish_removal": True} if self.plan.get("finish_removals") else {}
+        )
+        if self.plan.get("finish_rate"):
+            # main-v31: finished at least this often, not always (Chooser.finish_rate).
+            finish = {"finish_rate": float(self.plan["finish_rate"])}
         return {"explore_removal": value, **finish} if value else finish
 
     def speedups(self) -> dict[str, Any]:
@@ -3879,9 +4034,11 @@ class Trainer:
 
     def fight_rule(self) -> dict[str, Any]:
         """main-v29: which choices a job counts as inside a fight; main-v30: how it counts
-        the enemies' HP (entity_fight)."""
+        the enemies' HP (entity_fight); main-v31: whether every screen also says what
+        attacks do and what the enemies intend (entity_damage)."""
         names = ("fight_rule", "enemy_hp_rule")
-        return {k: str(self.plan[k]) for k in names if self.plan.get(k) is not None}
+        facts: dict[str, Any] = {"damage_facts": True} if self.plan.get("damage_facts") else {}
+        return {k: str(self.plan[k]) for k in names if self.plan.get(k) is not None} | facts
 
     def own_jobs(
         self, jobs: list[dict[str, Any]], kinds: list[str], r: int, label: str, play_path: Path
@@ -4373,6 +4530,9 @@ class Trainer:
         progress["schedule"]["learning_rate"] = rates["learning_rate"]
         progress["schedule"]["critic_learning_rate"] = rates["critic_learning_rate"]
         live["applied"] = values
+        if "runs_per_round" in values:
+            # main-v31: from the next round launched.
+            progress["schedule"]["runs_per_round"] = values["runs_per_round"]
         settings, plan = entity_tuning.apply(self.settings, self.plan, values)
         record = {
             "file_sha256": digest,
@@ -5226,8 +5386,11 @@ def v30_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     pair compared a potion answer."""
     problems: list[str] = []
     taught = [((entry.get("fit") or {}).get("direct") or {}).get("pairs") or {} for entry in rounds]
-    if not any(row.get("pairs") for row in taught):
+    teach = plan["ppo"].get("pairs_teach", True)
+    if teach and not any(row.get("pairs") for row in taught):
         problems.append("no pair taught by direct comparison")
+    if not teach and any(row.get("pairs") for row in taught):
+        problems.append("a pair taught in a run that only measures them")
     cap = float(plan["ppo"]["pair_gap_clip"])
     if any(row.get("largest_push", 0.0) > cap + 1e-6 for row in taught):
         problems.append("a pair pushed harder than its limit")
@@ -5253,6 +5416,25 @@ def v30_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     ]
     if potions:
         problems.append(f"{len(potions)} pairs compared a potion answer at another menu")
+    return problems
+
+
+def v31_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v31's control checks: the near-term credit was mixed in and measured, single
+    answers were left out of the update, the new settings were live, and every game used
+    the declared speedups."""
+    problems: list[str] = []
+    for entry in rounds:
+        r = entry.get("round")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if not all(name in values for name in entity_tuning.V31_FIELDS):
+            problems.append(f"round {r}: the v31 settings are not live")
+        if (entry.get("credit") or {}).get("near_share") != plan["ppo"]["near_share"]:
+            problems.append(f"round {r}: the near-term credit was not mixed in")
+        if not (entry.get("fit") or {}).get("forced_steps_left_out"):
+            problems.append(f"round {r}: single answers were not left out of the update")
+        if entry.get("speedups") != plan["speedups"]:
+            problems.append(f"round {r}: the games did not use the declared speedups")
     return problems
 
 
@@ -5544,6 +5726,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v29_problems(plan, rounds))
     if (plan.get("ppo") or {}).get("direct_pairs"):
         problems.extend(v30_problems(plan, rounds))
+    if plan.get("live_near_credit"):
+        problems.extend(v31_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

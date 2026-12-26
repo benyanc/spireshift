@@ -198,6 +198,19 @@ V30_SETTINGS: dict[str, tuple[float, float]] = {
     "move_limit": (0.1, 5.0),
 }
 V30_FIELDS = (*V30_SETTINGS,)
+# main-v31 (docs/entity-learning-v31.md), live in runs whose plan declares
+# ``live_near_credit``: the share of the credit outside fights that comes from what happens
+# soon after a choice and how far that part reaches (entity_ppo.Settings), how many ordinary
+# games a round plays, and the share of Smith choices backed out of above which, for several
+# rounds and rising, the run stops itself (1: never; entity_training.drift_stop).
+V31_SETTINGS: dict[str, tuple[float, float]] = {
+    "near_share": (0.0, 1.0),
+    "near_lam": (0.5, 1.0),
+}
+V31_PLAN = ("runs_per_round", "stop_smith_cancel")
+V31_FIELDS = (*V31_SETTINGS, *V31_PLAN)
+RUNS_BOUNDS = (8, 1536)
+SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
     *FIELDS,
     *V17_FIELDS,
@@ -209,6 +222,7 @@ ALL_FIELDS = (
     *V27_FIELDS,
     *V28_PLAN,
     *V30_FIELDS,
+    *V31_FIELDS,
 )
 
 
@@ -277,6 +291,11 @@ def defaults(
     if plan.get("live_pair_limits"):
         for name in V30_SETTINGS:
             out[name] = getattr(settings, name)
+    if plan.get("live_near_credit"):
+        for name in V31_SETTINGS:
+            out[name] = getattr(settings, name)
+        out["runs_per_round"] = int(plan["runs_per_round"])
+        out["stop_smith_cancel"] = float(plan["stop_smith_cancel"])
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
     problems = check(out, out)[1]
@@ -348,6 +367,14 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V30_SETTINGS:
         ok = within(value, V30_SETTINGS[name])
         return None if ok else f"must be a number in {V30_SETTINGS[name]}"
+    if name in V31_SETTINGS:
+        ok = within(value, V31_SETTINGS[name])
+        return None if ok else f"must be a number in {V31_SETTINGS[name]}"
+    if name == "runs_per_round":
+        ok = isinstance(value, int) and within(value, RUNS_BOUNDS)
+        return None if ok else f"must be a whole number in {RUNS_BOUNDS}"
+    if name == "stop_smith_cancel":
+        return None if within(value, SHARE_BOUNDS) else f"must be a number in {SHARE_BOUNDS}"
     if name in V27_NUMBERS:
         ok = within(value, V27_NUMBERS[name])
         return None if ok else f"must be a number in {V27_NUMBERS[name]}"
@@ -513,6 +540,7 @@ def apply(
                 *V24_SETTINGS,
                 *V27_FIELDS,
                 *V30_SETTINGS,
+                *V31_SETTINGS,
             )
             if name in values
         },
@@ -526,7 +554,7 @@ def apply(
         out["shop_pairs"] = dict(values["shop_pairs"])
     if "ancient_pairs" in values:
         out["ancient_pairs"] = values["ancient_pairs"]
-    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN, *V28_PLAN):
+    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN, *V28_PLAN, *V31_PLAN):
         if name in values:
             out[name] = copy.deepcopy(values[name])
     starts = dict(plan.get("own_fight_starts") or {})

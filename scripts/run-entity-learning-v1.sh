@@ -23,6 +23,7 @@
 #   scripts/run-entity-learning-v1.sh control-check control-v14          # did the check pass (exit 1 if not)
 #   scripts/run-entity-learning-v1.sh train main-v14 --processes 10  # main-v13 + rate restart, card-pick pairs, held drink pairs, loss-weighted boss practice, high-HP rest pairs, endings, short console
 #   (scripts/start-entity-v14.sh runs control-v14, checks it, then starts main-v14)
+#   (scripts/start-entity-v31.sh does the same for the newest run, main-v31)
 #   scripts/run-entity-learning-v1.sh trace main-v5 --checkpoint PATH --games 16 --processes 8   # greedy menu trace
 #   scripts/run-entity-learning-v1.sh screens main-v7 --checkpoint PATH --games 2 --fights 4   # keep every screen, count card numbers, play practice fights
 #   scripts/run-entity-learning-v1.sh handoff main-v7 --checkpoint PATH --games 4   # card-reward hand-off check (host v61)

@@ -235,6 +235,20 @@ class Settings:
     # the push it had at that point (``entity_direct.bounded_ratio``). None: main-v29's rule,
     # whose push grows with the ratio without end, and overflows.
     ratio_cap: float | None = None
+    # main-v31 (docs/entity-learning-v31.md). A share of the policy's credit for each choice
+    # outside fights comes from what happens soon after it: the same credit chain with
+    # ``near_lam`` in place of ``run_lam`` (0.97: half of it within about 22 choices, 4 to 5
+    # floors), the rest from the whole run as before. The critic's targets and the credit
+    # inside fights do not change. 0: the whole-run credit alone (main-v30 and before).
+    near_share: float = 0.0
+    near_lam: float = 0.97
+    # main-v31: False: compared pairs are measured (every report, the credit check) but
+    # nothing is learned from them.
+    pairs_teach: bool = True
+    # main-v31: the policy's update leaves out decisions with a single possible answer.
+    # Their probability is always 1, so they carry no gradient; credit, the critic and
+    # the advantages' scale still read them.
+    skip_forced: bool = False
 
 
 def reward_id(settings: Settings) -> str:
@@ -708,7 +722,9 @@ def prepare(
         # The playing network's value outputs are not trained with a separate critic:
         # every step's value is the critic's, read now on its recorded menu.
         revalue([s for entries in (per_episode, branches) for e in entries for s in e[0]], value_of)
-    prepared.extend(branch_credit(branches, bootstrap, settings, report, marked, pair_results))
+    compared = branch_credit(branches, bootstrap, settings, report, marked, pair_results)
+    if settings.pairs_teach:
+        prepared.extend(compared)
     if settings.critic_lam is not None:
         if settings.credit != "two_level":
             raise ValueError("main-v17 credit needs two-level credit")
@@ -773,11 +789,40 @@ def prepare(
 # original answer is compared with that start's pair results one round later.
 CREDIT_LAMS = (0.8, 0.9, 0.95, 0.98, 0.998)
 CREDIT_BASES = ("critic", "floor")
+BLEND = "blend/critic"  # main-v31: the near-term and whole-run mix the policy learns from
 FALLBACK_MINIMUM = 50  # choices an act needs this round before it may fall back
 
 
 def credit_name(lam: float, base: str) -> str:
     return f"{lam:g}/{base}"
+
+
+def blended_advantages(
+    rewards: Sequence[float],
+    values: Sequence[float],
+    last: float,
+    fighting: Sequence[bool],
+    settings: Settings,
+    big_values: Sequence[float],
+) -> list[float]:
+    """The policy's advantages: the ``run_lam`` credit, and (main-v31) outside fights a
+    share ``near_share`` of the ``near_lam`` credit in its place."""
+    whole = two_level_advantages(rewards, values, last, fighting, settings, big_values=big_values)
+    if not settings.near_share:
+        return whole
+    near = two_level_advantages(
+        rewards,
+        values,
+        last,
+        fighting,
+        replace(settings, run_lam=settings.near_lam),
+        big_values=big_values,
+    )
+    share = settings.near_share
+    return [
+        w if fight else (1 - share) * w + share * n
+        for w, n, fight in zip(whole, near, fighting, strict=True)
+    ]
 
 
 def credit_v17(
@@ -894,6 +939,11 @@ def credit_v17(
             run_lam=settings.run_lam,
             critic_lam=settings.critic_lam,
             floor_fallback=settings.floor_fallback,
+            **(
+                {"near_share": settings.near_share, "near_lam": settings.near_lam}
+                if settings.near_share
+                else {}
+            ),
             acts=acts,
             floor_targets={k: [int(n), round(x, 6)] for k, (n, x) in sorted(totals.items())},
         )
@@ -920,9 +970,7 @@ def credit_v17(
                 else values[t]
                 for t in range(len(steps))
             ]
-        split = two_level_advantages(
-            row["rewards"], values, row["last"], fighting, settings, big_values=chosen
-        )
+        split = blended_advantages(row["rewards"], values, row["last"], fighting, settings, chosen)
         head = row.get("head")
         if head is not None and settings.pair_head_mix > 0.0:
             mix = settings.pair_head_mix
@@ -1160,6 +1208,11 @@ def record_credits(
                 replace(settings, run_lam=lam),
                 big_values=chain,
             )
+    if settings.near_share:
+        # main-v31: the blend the policy learns from.
+        candidates[BLEND] = blended_advantages(
+            row["rewards"], row["values"], row["last"], row["fighting"], settings, row["values"]
+        )
     for t, key in here:
         credits[key] = {
             "answer": [int(action) for _, action in episode["steps"][t]["factors"]],
@@ -2132,6 +2185,11 @@ def prefetched(make: Callable[[list[int]], Minibatch], batches: list[list[int]])
         worker.join(timeout=5)
 
 
+def forced_step(step: Prepared) -> bool:
+    """Whether every menu of a decision had a single answer (main-v31)."""
+    return not step.branch and all(menu.answers == 1 for menu, _ in step.factors)
+
+
 PROXIMAL_CHUNK = 256
 
 
@@ -2340,6 +2398,13 @@ def fit(
             levels[f"{name}_steps"] = len(group)
             levels[f"{name}_advantage_mean"] = scale[flag][0] if len(group) else None
             levels[f"{name}_advantage_std"] = scale[flag][1] if len(group) else None
+    forced = 0
+    if settings.skip_forced:
+        # main-v31: a decision with one possible answer moves nothing (see ``Settings``).
+        learned = [s for s in steps if not forced_step(s)]
+        forced, steps = len(steps) - len(learned), learned
+        if not steps:
+            return {"steps": 0, "updates": 0, "stop_reason": "no_experience", "forced": forced}
     rng = random.Random(seed)
     order = list(range(len(steps)))
     big = [i for i, s in enumerate(steps) if s.big_picture]
@@ -2665,6 +2730,7 @@ def fit(
         mean_losses[f"mean_{name}_loss"] = total / max(1, updates)
     return {
         "steps": len(steps),
+        **({"forced_steps_left_out": forced} if settings.skip_forced else {}),
         "factors": sum(len(s.factors) for s in steps),
         "updates": updates,
         "stop_reason": stop,

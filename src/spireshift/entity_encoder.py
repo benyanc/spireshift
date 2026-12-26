@@ -39,6 +39,12 @@ ENCODER_ID = "entity-public-items-v1"
 TABLE_BITS = 16
 TABLE_ROWS = 1 << TABLE_BITS
 SLOT_ROWS = 1024
+# main-v31: facts added after a player was trained (entity_damage) have table rows of their
+# own after the hashed ones. They start at zero, so the player starts out playing exactly as
+# before, and count ``FACT_WEIGHT`` times, so it can learn them in rounds rather than days.
+FACT_ROWS = 1 << 13
+FACT_PREFIX = "fact:"
+FACT_WEIGHT = 4.0
 MAX_STATE_TOKENS = 384
 MAX_ACTION_TOKENS = 1024  # card-selection menus reach 327 combinations
 MAX_ATTRIBUTES_PER_TOKEN = 96
@@ -51,9 +57,11 @@ TAG_KEYS = ("zone", "kind", "role")
 def rows(text: str) -> tuple[int, int]:
     """Two independent table rows for one attribute string."""
     digest = hashlib.blake2b(text.encode(), digest_size=8).digest()
-    first = int.from_bytes(digest[:4], "little") % TABLE_ROWS
-    second = int.from_bytes(digest[4:], "little") % TABLE_ROWS
-    return first, second
+    first = int.from_bytes(digest[:4], "little")
+    second = int.from_bytes(digest[4:], "little")
+    if text.startswith(FACT_PREFIX):
+        return TABLE_ROWS + first % FACT_ROWS, TABLE_ROWS + second % FACT_ROWS
+    return first % TABLE_ROWS, second % TABLE_ROWS
 
 
 def bucket(value: float) -> str:
@@ -162,6 +170,11 @@ class Packed:
     weight_table: NDArray[np.float32] | None = None
     weight_code: NDArray[np.uint8] | None = None
     small: tuple[NDArray[np.int32], ...] = ()
+
+    @property
+    def answers(self) -> int:
+        """How many answers the menu offers, without rebuilding the encoding."""
+        return self.action_tokens if self.raw is None else self.raw.action_tokens
 
     def encoded(self) -> Encoded:
         if self.raw is not None:

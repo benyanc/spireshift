@@ -229,7 +229,12 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
 
     Returns {map row: {"row": first row after the move, "save": room-entry save,
     "state": replay bookkeeping}}. Runs in a game process (entity_game.init_worker)."""
-    from spireshift.entity_choice_fast import EntityConverterBridge, ScreenIds
+    from spireshift.entity_choice_fast import (
+        CONVERTER_V2,
+        SPEEDUPS_V2,
+        EntityConverterBridge,
+        ScreenIds,
+    )
     from spireshift.entity_encoder import ENCODER_V3
     from spireshift.entity_fight import fight_rule
     from spireshift.entity_game import WORKER, load_player, recorded_source, startup_slot
@@ -243,7 +248,11 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     if not rows or rows[-1] >= len(recorded):
         raise ValueError("Declare map rows inside the recorded prefix")
     player = load_player(job["model_path"], False)
-    memory = MapMemory() if player.module.config.encoder == ENCODER_V3 else None
+    memory = (
+        MapMemory(bool(job.get("damage_facts")))
+        if player.module.config.encoder == ENCODER_V3
+        else None
+    )
     ids = ScreenIds(job.get("verify_screen_ids", False))
     source = recorded_source(player, job, ids)
     target = Path(job["out"]) / "probes" / job["tag"]
@@ -251,7 +260,12 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     saves: dict[int, dict[str, Any]] = {}
     with startup_slot(Path(job["out"]) / "startup-slots"), STARTUP:
         native = saving_worker(ctx, target / "worker")
-        converter = EntityConverterBridge(root, ctx["node"], target / "converter.log")
+        converter = EntityConverterBridge(
+            root,
+            ctx["node"],
+            target / "converter.log",
+            *((CONVERTER_V2, "none") if job.get("speedups") == SPEEDUPS_V2 else ()),
+        )
     boundary = time.monotonic() + job.get("wall_seconds", 900)
     try:
         current = native.request("mount", seed=job["seed"], timeout=25)
@@ -390,6 +404,8 @@ def prefix_jobs(
             and start.get("map_row") is not None
         ):
             groups.setdefault(job["seed"], []).append(index)
+    from spireshift.entity_choice_fast import SPEEDUPS_V2
+
     prefixes: list[dict[str, Any]] = []
     owner: dict[int, int] = {}
     for seed, members in groups.items():
@@ -408,7 +424,9 @@ def prefix_jobs(
                 "map_rows": rows,
                 "model_path": base["model_path"],
                 "cycle_guard": base.get("cycle_guard", "v2"),
-                **({"fight_rule": base["fight_rule"]} if base.get("fight_rule") else {}),
+                # Whatever shapes the screens the source game was recorded with.
+                **{k: base[k] for k in ("fight_rule", "damage_facts") if base.get(k)},
+                **({"speedups": SPEEDUPS_V2} if base["speedups"] == SPEEDUPS_V2 else {}),
                 "out": base["out"],
                 "tag": f"{label}-prefix-{token}-{seed[-6:]}",
             }
@@ -484,8 +502,9 @@ class SaveStartDispatch:
     ) -> None:
         try:
             saves: dict[int, dict[str, Any]] | None = future.result()
-        except Exception:
+        except Exception as error:
             saves = None
+            print(f"A prefix job failed (its side games play in full): {error!r}", flush=True)
         if saves is None:
             with self.lock:
                 self.stats["prefix_failed"] += 1

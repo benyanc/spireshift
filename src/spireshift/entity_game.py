@@ -32,7 +32,9 @@ import torch
 
 from spireshift.core.manifest import manifest_identifier
 from spireshift.entity_choice_fast import (
+    CONVERTER_V2,
     SPEEDUPS,
+    SPEEDUPS_V2,
     EntityConverterBridge,
     FastGuardV3,
     ScreenIds,
@@ -300,20 +302,36 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         player = load_player(job["model_path"], job.get("greedy", False))
         # Encoder v3 players (main-v12) also see the act map remembered from the map
         # screen (entity_map); older players see the screens as the game sends them.
-        memory = MapMemory() if player.module.config.encoder == ENCODER_V3 else None
+        facts = bool(job.get("damage_facts"))
+        if facts and (player.module.config.encoder != ENCODER_V3 or job["kind"] == "fight"):
+            raise ValueError("Damage facts need encoder v3 and the player's own games")
+        memory = MapMemory(facts) if player.module.config.encoder == ENCODER_V3 else None
         # Game speedups (entity_choice_fast, converter v18): exact faster bookkeeping.
         speedups = job.get("speedups")
-        if speedups not in (None, SPEEDUPS):
+        if speedups not in (None, SPEEDUPS, SPEEDUPS_V2):
             raise ValueError("Declare known game speedups")
+        skip_single = speedups == SPEEDUPS_V2
+        if speedups == SPEEDUPS_V2:
+            # One game is too short to repay .NET's profiling of its hot code: about 15%
+            # less processor time in the game host, the same results.
+            os.environ.setdefault("DOTNET_TieredPGO", "0")
         ids = ScreenIds(job.get("verify_screen_ids", False)) if speedups else None
+
+        def entity_bridge(log: Path) -> EntityConverterBridge:
+            if speedups != SPEEDUPS_V2:
+                return EntityConverterBridge(root, ctx["node"], log)
+            # Games that keep their record keep the conversion's evidence digests too.
+            evidence = "digest" if job.get("keep_record") else "none"
+            return EntityConverterBridge(root, ctx["node"], log, CONVERTER_V2, evidence)
 
         def entity(guard: CycleGuard | None) -> EntityAnswer:
             # Runs start with the declared guard; a practice fight keeps the source's copy.
             if ids is not None and guard is None:
-                fresh = new_fast_guard(job.get("cycle_guard", "v2"), ids)
-                return EntityAnswer(fast_core(player, stream, fresh, ids))
+                guard = new_fast_guard(job.get("cycle_guard", "v2"), ids)
             if ids is not None and isinstance(guard, FastGuardV3):
-                return EntityAnswer(fast_core(player, stream, guard, ids))
+                core = fast_core(player, stream, guard, ids)
+                core.chooser.skip_single = skip_single
+                return EntityAnswer(core)
             own = guard if guard is not None else new_guard(job.get("cycle_guard", "v2"))
             return EntityAnswer(Core(player, stream, own))
 
@@ -352,25 +370,32 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
 
             def brancher(guard: CycleGuard | None) -> EntityAnswer:
                 assert guard is not None
-                return branch_answer(player, job, guard, ids)
+                answer = branch_answer(player, job, guard, ids)
+                chooser = answer.core.chooser
+                assert isinstance(chooser, Chooser)
+                chooser.skip_single = skip_single
+                return answer
 
             policy = Switch(recorded_source(player, job, ids), job["start"], brancher)
         elif kind == "run":
             explore = float(job.get("explore_removal") or 0.0)
             finish = bool(job.get("finish_removal"))
+            finish_rate = float(job.get("finish_rate") or 0.0)
 
             def runner(guard: CycleGuard | None) -> EntityAnswer:
                 # main-v19: a training run may draw the shop's card removal more often
                 # (Chooser.explore_removal); its recorded probabilities say so. main-v25:
-                # a removal it takes is finished (Chooser.finish_removal).
+                # a removal it takes is finished (Chooser.finish_removal); main-v31: with
+                # at least this probability (Chooser.finish_rate).
                 answer = entity(guard)
                 chooser = answer.core.chooser
                 assert isinstance(chooser, Chooser)
                 chooser.explore_removal = explore
                 chooser.finish_removal = finish
+                chooser.finish_rate = finish_rate
                 return answer
 
-            policy = Switch(None, None, runner if explore or finish else entity)
+            policy = Switch(None, None, runner if explore or finish or finish_rate else entity)
         else:
             raise ValueError("Declare a full run or a practice fight")
         # Save starts (entity_save_start): a side game loads its source game's room-entry
@@ -400,7 +425,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 else saving_worker(ctx, target / "worker")
             )
             converter = (
-                EntityConverterBridge(root, ctx["node"], target / "converter.log")
+                entity_bridge(target / "converter.log")
                 if speedups
                 else SelectorBridge(
                     root,
@@ -625,9 +650,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     ids.clear()
                     with startup_slot(Path(job["out"]) / "startup-slots"), STARTUP:
                         native = saving_worker(ctx, target / "worker-rerolled")
-                        converter = EntityConverterBridge(
-                            root, ctx["node"], target / "converter-rerolled.log"
-                        )
+                        converter = entity_bridge(target / "converter-rerolled.log")
                     current = native.request("load", seed=seed, save_json=entered, timeout=30)
             result["native_cpu_seconds"] = current["usage"]["native_cpu_seconds"]
             shutdown = native.close()

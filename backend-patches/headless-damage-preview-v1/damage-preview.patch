@@ -1,0 +1,131 @@
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -4,6 +4,7 @@ using System.Reflection.Emit;
+ using System.Runtime.CompilerServices;
+ using System.Diagnostics;
+ using MegaCrit.Sts2.Core.Combat;
++using MegaCrit.Sts2.Core.Combat.History.Entries;
+ using MegaCrit.Sts2.Core.Commands;
+ using MegaCrit.Sts2.Core.Context;
+ using MegaCrit.Sts2.Core.Events;
+@@ -20,8 +21,10 @@ using MegaCrit.Sts2.Core.Hooks;
+ using MegaCrit.Sts2.Core.HoverTips;
+ using MegaCrit.Sts2.Core.Map;
+ using MegaCrit.Sts2.Core.Models;
++using MegaCrit.Sts2.Core.Models.Cards;
+ using MegaCrit.Sts2.Core.Models.Characters;
+ using MegaCrit.Sts2.Core.Models.Monsters;
++using MegaCrit.Sts2.Core.Models.Powers;
+ using MegaCrit.Sts2.Core.Nodes.Combat;
+ using MegaCrit.Sts2.Core.Nodes.Rooms;
+ using MegaCrit.Sts2.Core.Multiplayer;
+@@ -38,9 +41,11 @@ using MegaCrit.Sts2.Core.Modding;
+ using MegaCrit.Sts2.Core.TestSupport;
+ using HarmonyLib;
+ using MegaCrit.Sts2.Core.Localization;
++using MegaCrit.Sts2.Core.Localization.DynamicVars;
+ using MegaCrit.Sts2.Core.Multiplayer.Serialization;
+ using MegaCrit.Sts2.Core.Saves;
+ using MegaCrit.Sts2.Core.Unlocks;
++using MegaCrit.Sts2.Core.ValueProps;
+ 
+ namespace Sts2Headless;
+ 
+@@ -2734,6 +2739,89 @@ public class RunSimulator
+             CombatRoom => "combat", TreasureRoom => "treasure", _ => "unknown" } };
+     }
+ 
++    // What a hand attack would do to each enemy it can hit now: the number the game shows on
++    // the card while it is held over that enemy (Vulnerable and the enemy's other powers
++    // included), how often it hits, the HP lost behind the enemy's block, and the HP left. Read-only arithmetic on public facts; a count the card does not fix before
++    // it is played (random targets, unusual cards, per-hit caps) is left out, never guessed.
++    // Keys: on_<the enemy's place in the enemies list>_hit, _hits, _loss, _left (HP left).
++    private static void AddAttackPreviews(CardModel card, Player player, CombatState? combat,
++        Dictionary<string, object?> stats)
++    {
++        if (combat == null || card.Type != CardType.Attack) return;
++        var added = new Dictionary<string, object?>();
++        try
++        {
++            var name = new[] { "CalculatedDamage", "Damage", "OstyDamage" }.FirstOrDefault(card.DynamicVars.ContainsKey);
++            if (name == null) return;
++            var props = card.DynamicVars[name] switch
++            {
++                CalculatedDamageVar v => v.Props, DamageVar v => v.Props, OstyDamageVar v => v.Props,
++                _ => (ValueProp?)null,
++            };
++            var dealer = name == "OstyDamage" || card.DynamicVars[name] is CalculatedDamageVar { IsFromOsty: true }
++                ? player.Osty : player.Creature;
++            if (props == null || dealer == null || dealer.IsDead) return;
++            var shown = combat.Enemies.Where(e => e != null && e.IsAlive).ToList();
++            var enemies = combat.HittableEnemies.Where(shown.Contains).ToList();
++            if (card.TargetType == TargetType.AnyEnemy) enemies = enemies.Where(card.IsValidTarget).ToList();
++            var aimed = card.TargetType is TargetType.AnyEnemy or TargetType.AllEnemies || enemies.Count == 1;
++            foreach (var enemy in enemies)
++            {
++                card.DynamicVars.ClearPreview();
++                card.UpdateDynamicVarPreview(CardPreviewMode.Normal, enemy, card.DynamicVars);
++                var hit = card.DynamicVars[name].PreviewValue;
++                var key = $"on_{shown.IndexOf(enemy)}";
++                added[$"{key}_hit"] = (int)hit;
++                if (AttackHits(card, enemy, player, combat) is not { } hits) continue;
++                added[$"{key}_hits"] = hits;
++                if (!aimed || hits > 1 && enemy.Powers.Any(p => p is SlipperyPower or BufferPower or HardenedShellPower))
++                    continue;
++                decimal block = enemy.Block;
++                var lost = 0;
++                for (var i = 0; i < Math.Min(hits, 99); i++)
++                {
++                    var blocked = props.Value.HasFlag(ValueProp.Unblockable) ? 0m : Math.Min(block, hit);
++                    block -= (int)blocked;
++                    var loss = Math.Max(hit - blocked, 0m);
++                    foreach (var phase in new[] { HpLossHookPhase.BeforeOsty, HpLossHookPhase.AfterOsty })
++                        loss = Hook.ModifyHpLost(player.RunState, combat, enemy, loss, props.Value, dealer, card, phase, out _);
++                    lost += (int)Math.Max(loss, 0m);
++                }
++                lost = Math.Min(lost, enemy.CurrentHp);
++                added[$"{key}_loss"] = lost;
++                added[$"{key}_left"] = enemy.CurrentHp - lost;
++            }
++        }
++        catch { return; }
++        foreach (var (key, value) in added) stats[key] = value;
++    }
++
++    // How often the attack hits when it is played now, plays repeated by powers included.
++    private static int? AttackHits(CardModel card, Creature enemy, Player player, CombatState combat)
++    {
++        var vars = card.DynamicVars;
++        int EnergyX() => Hook.ModifyXValue(combat, card, player.PlayerCombatState!.Energy);
++        int? once = card switch
++        {
++            MadScience or EchoingSlash or Omnislice => null,
++            TwinStrike or Refract or Uproar or Thrash or RipAndTear or Maul or AstralPulse or DaggerSpray => 2,
++            FightMe or GunkUp or Conflagration or Ricochet or SwordBoomerang or SevenStars or CelestialMight
++                or Peck or Exterminate or SovereignBlade => vars.Repeat.IntValue,
++            Spite => CombatManager.Instance.History.Entries.OfType<DamageReceivedEntry>().Any(e =>
++                e.HappenedThisTurn(combat) && e.Receiver == player.Creature && e.Result.UnblockedDamage > 0)
++                ? vars.Repeat.IntValue : 1,
++            Dismantle => enemy.HasPower<VulnerablePower>() ? 2 : 1,
++            FiendFire => Math.Max(player.PlayerCombatState!.Hand.Cards.Count - 1, 0),
++            HeavenlyDrill => EnergyX() is var x && x >= vars.Energy.IntValue ? 2 * x : x,
++            Stardust => Hook.ModifyXValue(combat, card, player.PlayerCombatState!.Stars),
++            _ when vars.ContainsKey("CalculatedHits") => (int)((CalculatedVar)vars["CalculatedHits"]).Calculate(enemy),
++            _ when card.EnergyCost.CostsX => EnergyX(),
++            _ => 1,
++        };
++        if (once is not { } hits) return null;
++        return hits * Hook.ModifyCardPlayCount(combat, card, card.GetEnchantedReplayCount() + 1, enemy, out _);
++    }
++
+     private Dictionary<string, object?> CombatPlayState(Player player)
+     {
+         var pcs = player.PlayerCombatState;
+@@ -2763,6 +2851,7 @@ public class RunSimulator
+                     stats[dv.Name.ToLowerInvariant()] = (int)dv.PreviewValue;
+                 }
+                 description = StripVisibleText(c.GetDescriptionForPile(PileType.Hand));
++                AddAttackPreviews(c, player, combatState, stats);
+             }
+             finally
+             {

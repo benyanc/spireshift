@@ -48,6 +48,10 @@ from spireshift.native_shared_transport import JsonLines
 
 SPEEDUPS = "entity_game_speedups_v1"
 CONVERTER = "engine-shared-input-v18.mjs"
+# main-v31 (docs/entity-learning-v31.md): the same, and in games that keep no record the
+# converter builds no audit evidence (v19); a menu with one answer is not scored.
+SPEEDUPS_V2 = "entity_game_speedups_v2"
+CONVERTER_V2 = "engine-shared-input-v19.mjs"
 EVIDENCE_FIELDS = ("layout_evidence", "scalar_normalization_evidence")
 
 
@@ -145,6 +149,8 @@ CHOOSER_FIELDS = frozenset(
         "explore_removal",
         "finish_removal",
         "removing",
+        "finish_rate",
+        "skip_single",
         "rests",
         "skips",
         "smiths",
@@ -308,14 +314,27 @@ def fast_pair_core(
 
 class EntityConverterBridge(JsonLines):
     """The shared-input converter v18, asked for answers without their audit evidence
-    (``evidence: "digest"``). The model input, actions and binding are v17's exactly."""
+    (``evidence: "digest"``). The model input, actions and binding are v17's exactly.
 
-    def __init__(self, root: Path, node: str, log: Path) -> None:
-        super().__init__(root, [node, str(root / "scripts" / CONVERTER)], log)
+    ``evidence`` "none" (main-v31, converter v19): the same answers from a conversion that
+    builds no evidence, for games that keep no record."""
+
+    def __init__(
+        self,
+        root: Path,
+        node: str,
+        log: Path,
+        converter: str = CONVERTER,
+        evidence: str = "digest",
+    ) -> None:
+        if evidence not in ("digest", "none") or (evidence == "none") > (converter != CONVERTER):
+            raise ValueError("Only converter v19 answers without evidence")
+        self.evidence = evidence
+        super().__init__(root, [node, str(root / "scripts" / converter)], log)
 
     def send(self, value: dict[str, Any]) -> None:
         if "command" not in value:
-            value = {**value, "evidence": "digest"}
+            value = {**value, "evidence": self.evidence}
         super().send(value)
 
     def project(
@@ -327,6 +346,10 @@ class EntityConverterBridge(JsonLines):
     ) -> dict[str, Any]:
         frame = super().project(snapshot, reads, navigation, deadline)
         digest = frame.get("evidence_digest")
+        if self.evidence == "none":
+            if digest is not None or any(key in frame for key in EVIDENCE_FIELDS):
+                raise ValueError("The converter sent evidence it was not asked for")
+            return frame
         if (
             any(key in frame for key in EVIDENCE_FIELDS)
             or not isinstance(digest, str)
