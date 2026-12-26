@@ -436,6 +436,8 @@ def test_the_v21_settings_are_live_and_checked() -> None:
         *entity_tuning.V24_FIELDS,
         *entity_tuning.V27_FIELDS,
         *entity_tuning.V28_PLAN,
+        *entity_tuning.V30_FIELDS,
+        *entity_tuning.V31_FIELDS,
     }
     assert (values["death_credit"], values["two_point_split"]) == (1.0, 0.5)
     assert values["two_point_pairs"] == sorted(plan["two_point_pairs"])

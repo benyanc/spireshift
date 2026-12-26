@@ -203,6 +203,17 @@ class Chooser:
     # restricted draw, so the update weighs those steps by policy / restricted).
     finish_removal: bool = False
     removing: bool = False
+    # main-v31, in place of ``finish_removal``: after a training run takes the shop's card
+    # removal, its card menus draw an answer that does not back out with at least this
+    # probability (the rest of the time the plain policy; the mixture is recorded). Forced
+    # finishing taught that opening a removal pays, while the menu's own Cancel, which the
+    # player always wants, was never drawn and so never learned about: tests opened
+    # removals and backed out of every one. Now both ends are played and both teach.
+    finish_rate: float = 0.0
+    # main-v31 (game speedups v2): a menu with one possible answer is not scored: its
+    # probability is 1 whatever the network says. Its recorded value is 0 (runs with a
+    # separate critic value every menu anew).
+    skip_single: bool = False
     # The current menu's Rest answers at a rest site offering Smith (main-v19).
     rests: tuple[int, ...] = ()
     # The current menu's Skip answer at a card reward offering only cards (main-v20).
@@ -240,10 +251,13 @@ class Chooser:
         if forced or not effective["candidates"]:
             raise ValueError("The entity player owns every unforced, nonempty menu")
         encoded = self.model.encode(effective)
-        logits, values = self.model.score(encoded)
-        top = max(logits)
-        total = math.log(math.fsum(math.exp(v - top) for v in logits)) + top
-        logs = [v - total for v in logits]
+        if self.skip_single and len(effective["candidates"]) == 1:
+            logs, values = [0.0], [0.0]
+        else:
+            logits, values = self.model.score(encoded)
+            top = max(logits)
+            total = math.log(math.fsum(math.exp(v - top) for v in logits)) + top
+            logs = [v - total for v in logits]
         if self.situated:
             where, here = situation(effective)
             seen = self.seen if where == self.seen_where else {}
@@ -272,8 +286,12 @@ class Chooser:
             # main-v23: a branch side committed to finish an answer (``PairChooser``)
             # draws from the policy over the allowed answers; the recorded probability
             # is that of the restricted draw.
-            behavior = restricted_logs(logs, allowed)
-            selected = sample_within(logs, allowed, uniform(key))
+            if self.finish_rate:
+                behavior = removal_mixture(logs, allowed, self.finish_rate)
+                selected = sample(behavior, uniform(key))
+            else:
+                behavior = restricted_logs(logs, allowed)
+                selected = sample_within(logs, allowed, uniform(key))
         else:
             selected = self.select_menu(effective, logs, key)
         self.answered(effective, selected)
@@ -341,9 +359,9 @@ class Chooser:
         """Called with each menu's answer (``PairChooser`` follows a committed Smith;
         main-v25: a training run follows a removal it took to its confirm)."""
         if self.removing:
-            if str(effective["candidates"][selected].get("verb")) == "confirm":
+            if str(effective["candidates"][selected].get("verb")) in ("confirm", "cancel"):
                 self.removing = False
-        elif self.finish_removal and selected in self.removals:
+        elif (self.finish_removal or self.finish_rate) and selected in self.removals:
             self.removing = True
 
     def select(self, logs: list[float], key: str) -> int:
@@ -586,6 +604,9 @@ class PairChooser(Chooser):
     # ``pair_probs`` (reports): the policy's probabilities of the pair's two first answers
     # (or groups), in side order, so the credit can tell which one the policy preferred.
     pair_probs: tuple[float, float] | None = None
+    # main-v30 (docs/entity-learning-v30.md): both first answers are drawn among the answers
+    # that neither drink nor discard a potion, at a menu about something else.
+    no_potions: bool = False
 
     def restricted(self, effective: dict[str, Any]) -> tuple[int, ...] | None:
         if self.reclaiming:
@@ -637,7 +658,9 @@ class PairChooser(Chooser):
             self.carded = card or carding
             self.must_confirm = opened or carding
             self.pick_pending = opened and self.partner is not None
-            self.reclaiming = self.no_reclaim and self.group == "skip" and selected in self.skips
+            # main-v30: an ordinary card-reward pair's skip side too (sources declare it).
+            skipped = kind == "card_reward_selection" and candidate.get("label") == "Skip"
+            self.reclaiming = self.no_reclaim and (skipped or selected in self.skips)
         elif self.upgrading and verb == "confirm":
             self.upgrading = False
             self.finished = True
@@ -661,6 +684,8 @@ class PairChooser(Chooser):
                 if self.no_cancel
                 else None
             )
+            if self.no_potions:
+                allowed = self.without_potions(effective, allowed)
             if allowed is not None:
                 return self.draw_among(logs, key, allowed)
         return super().select_menu(effective, logs, key)
@@ -688,6 +713,14 @@ class PairChooser(Chooser):
         self.pair_probs = (pc, pk)
         self.pair = None
         return (first, second)[self.side]
+
+    def without_potions(
+        self, effective: dict[str, Any], allowed: Sequence[int] | None
+    ) -> tuple[int, ...]:
+        """main-v30: ``allowed`` (None: the whole menu) without the potion answers."""
+        potions = {*self.potions[0], *self.potions[1]}
+        pool = range(len(effective["candidates"])) if allowed is None else allowed
+        return tuple(i for i in pool if i not in potions)
 
     def own_first_key(self) -> str:
         """The first draw's key: side 0 and 1 draw on their pair streams, side 2 (a
@@ -928,7 +961,10 @@ class PickPairChooser(PairChooser):
         if key != f"{CONTRACT}|{self.pair[self.side]}|0":
             raise ValueError("A branch's first answer must be its stream's first draw")
         cards = [card_identity(c) for c in candidates]
-        if self.no_cancel and (keep := upgrade_answers(effective)) is not None:
+        keep = upgrade_answers(effective) if self.no_cancel else None
+        if self.no_potions:
+            keep = self.without_potions(effective, keep)
+        if keep is not None:
             # main-v25: both cards come from the answers that do not cancel; their
             # probabilities are renormalized over those answers.
             first = sample_within(logs, keep, uniform(f"{CONTRACT}|{self.pair[0]}|0"))
@@ -987,7 +1023,8 @@ def pair_chooser(
     if branch.get("partner") is not None:
         extra = {**extra, "partner": int(branch["partner"])}
     # main-v27: Smith-only campfire pairs and skip sides that cannot reopen the skipped reward.
-    for flag in ("smith_only", "no_reclaim"):
+    # main-v30: pairs that draw no potion answer.
+    for flag in ("smith_only", "no_reclaim", "no_potions"):
         if branch.get(flag):
             extra = {**extra, flag: True}
     return kind(

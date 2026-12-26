@@ -558,6 +558,7 @@ def bridge_with(
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(transport.JsonLines, "send", lambda self, value: sent.append(value))
     bridge = object.__new__(EntityConverterBridge)
+    bridge.evidence = "digest"
     bridge.sequence = 0
     monkeypatch.setattr(
         bridge,

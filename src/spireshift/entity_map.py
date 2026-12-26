@@ -23,6 +23,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from spireshift.entity_damage import damage_view
+
 MAP_READ = "map_memory"
 SUMMARY_READ = "map_summary"
 ROOM_TYPES = ("elite", "restsite", "shop", "treasure", "unknown")
@@ -68,7 +70,11 @@ def reachable(
 class MapMemory:
     """The current act's map and position, from public screens and delivered choices."""
 
-    def __init__(self) -> None:
+    # main-v31: also show what attacks do and what the enemies intend (entity_damage).
+    damage = False
+
+    def __init__(self, damage: bool = False) -> None:
+        self.damage = damage
         self.act: Any = None
         self.nodes: list[dict[str, Any]] | None = None
         self.position: Position | None = None
@@ -152,6 +158,8 @@ class MapMemory:
 
     def frame(self, frame: dict[str, Any], in_fight: bool) -> dict[str, Any]:
         """The frame with this screen's map read added (the frame itself is unchanged)."""
+        if self.damage:
+            frame = damage_view(frame)
         public = frame["public_input"]
         self.observe(public)
         extra = self.read(public, in_fight)

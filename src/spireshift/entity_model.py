@@ -26,7 +26,14 @@ from numpy.typing import NDArray
 from torch import Tensor, nn
 
 from spireshift.core.manifest import manifest_identifier
-from spireshift.entity_encoder import ENCODER_ID, ENCODERS, SLOT_ROWS, TABLE_ROWS, Encoded
+from spireshift.entity_encoder import (
+    ENCODER_ID,
+    ENCODERS,
+    FACT_ROWS,
+    SLOT_ROWS,
+    TABLE_ROWS,
+    Encoded,
+)
 
 MODEL_SCHEMA = "entity-transformer-policy-v1"
 VALUE_HEADS = ("value", "fight_win", "fight_hp", "run_floor", "run_win")
@@ -53,20 +60,27 @@ class ModelConfig:
     # main-v21: side predictions after VALUE_HEADS (EXTRA_HEADS, in order). Kept out of
     # the identity when 0, so every earlier model keeps its recorded id.
     extra_heads: int = 0
+    # main-v31: table rows for facts added after training began (FACT_ROWS, else 0). Kept
+    # out of the identity when 0, so every earlier model keeps its recorded id.
+    fact_rows: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         fields = asdict(self)
         encoder = fields.pop("encoder")
         extra = fields.pop("extra_heads")
+        facts = fields.pop("fact_rows")
         if encoder not in ENCODERS:
             raise ValueError(f"Unknown entity encoder: {encoder}")
         if not 0 <= extra <= len(EXTRA_HEADS):
             raise ValueError(f"At most {len(EXTRA_HEADS)} extra heads")
+        if facts not in (0, FACT_ROWS):
+            raise ValueError(f"A network has {FACT_ROWS} rows for added facts, or none")
         return {
             **fields,
             "encoder_id": encoder,
             "table_rows": TABLE_ROWS,
             **({"extra_heads": extra} if extra else {}),
+            **({"fact_rows": facts} if facts else {}),
         }
 
     @property
@@ -207,8 +221,10 @@ class EntityPolicy(nn.Module):
         super().__init__()
         self.config = config
         d = config.width
-        self.table = nn.EmbeddingBag(TABLE_ROWS, d, mode="sum")
+        self.table = nn.EmbeddingBag(TABLE_ROWS + config.fact_rows, d, mode="sum")
         nn.init.normal_(self.table.weight, std=0.02)
+        if config.fact_rows:
+            nn.init.zeros_(self.table.weight[TABLE_ROWS:])
         generator = torch.Generator().manual_seed(config.slot_seed)
         slots = torch.randn((SLOT_ROWS, d), generator=generator) / math.sqrt(d)
         self.register_buffer("slots", slots, persistent=True)

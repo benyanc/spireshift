@@ -35,6 +35,12 @@ add-on does not hook.
 Declaration v5 (main-v29) adds game build v66 (Lord's Parasol's purchases finish before
 the player acts) to the v4 hosts. Build v66 changes the host's own decision-point, shop and
 map-move checks and adds a hook on that relic; the add-on hooks none of them.
+
+Declaration v6 (for main-v30) adds game build v67 (the host's queue of waiting game steps
+is safe for two threads) to the v5 hosts. The add-on does not hook that queue.
+
+Declaration v7 (for main-v31) adds game build v68 (hand attacks carry the game's damage
+number against each enemy) to the v6 hosts. The add-on does not hook the combat screen.
 """
 
 from __future__ import annotations
@@ -64,6 +70,10 @@ DECLARATION_V4 = "configs/entity-learning/headless-adapter-repinned-v4.json"
 WORKSPACE_V4 = "artifacts/entity-learning/adapter-repinned-v4"
 DECLARATION_V5 = "configs/entity-learning/headless-adapter-repinned-v5.json"
 WORKSPACE_V5 = "artifacts/entity-learning/adapter-repinned-v5"
+DECLARATION_V6 = "configs/entity-learning/headless-adapter-repinned-v6.json"
+DECLARATION_V7 = "configs/entity-learning/headless-adapter-repinned-v7.json"
+WORKSPACE_V6 = "artifacts/entity-learning/adapter-repinned-v6"
+WORKSPACE_V7 = "artifacts/entity-learning/adapter-repinned-v7"
 FROZEN_HOST = "8e0aba9e9c1f0e9eebfcf8238ba01a274a0c7d4920ae345d9efcd281615b1665"
 # The only files that check the host hash, each exactly once.
 PINNED = (
@@ -96,11 +106,14 @@ def host_contexts(
     v64: bool = False,
     v65: bool = False,
     v66: bool = False,
+    v67: bool = False,
+    v68: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """The newer hosts the entity player can run (main-v7, the hand-off check, with
     ``v63`` game build v63 for main-v8, with ``v64`` game build v64 for main-v11, with
-    ``v65`` game build v65 for main-v14 and with ``v66`` game build v66 for main-v29,
-    their declarations read from ``source``)."""
+    ``v65`` game build v65 for main-v14, with ``v66`` game build v66 for main-v29, with
+    ``v67`` game build v67 for main-v30 and with ``v68`` game build v68 for main-v31, their
+    declarations read from ``source``)."""
     from spireshift.entity_game_build import apply as apply_build
     from spireshift.entity_host_build import finished
     from spireshift.entity_training import (
@@ -109,6 +122,8 @@ def host_contexts(
         GAME_BUILD_V64,
         GAME_BUILD_V65,
         GAME_BUILD_V66,
+        GAME_BUILD_V67,
+        GAME_BUILD_V68,
         HOST_V61,
     )
     from spireshift.native_normalization_inputs_v2 import context, load
@@ -135,6 +150,10 @@ def host_contexts(
         hosts["v65"] = apply_build(root, v61, GAME_BUILD_V65, source)
     if v66:
         hosts["v66"] = apply_build(root, v61, GAME_BUILD_V66, source)
+    if v67:
+        hosts["v67"] = apply_build(root, v61, GAME_BUILD_V67, source)
+    if v68:
+        hosts["v68"] = apply_build(root, v61, GAME_BUILD_V68, source)
     return hosts
 
 
@@ -155,6 +174,8 @@ def build(
     v64: bool = False,
     v65: bool = False,
     v66: bool = False,
+    v67: bool = False,
+    v68: bool = False,
 ) -> dict[str, Any]:
     """Re-pin the frozen add-on to each newer host, two agreeing builds each.
 
@@ -164,7 +185,7 @@ def build(
     """
     from spireshift.native_a8_tactical_session import frozen
 
-    hosts = host_contexts(root, v63, source, v64, v65, v66)
+    hosts = host_contexts(root, v63, source, v64, v65, v66, v67, v68)
     base = hosts.pop("frozen")
     if base["native"]["build"]["artifact_sha256"] != FROZEN_HOST:
         raise ValueError("The frozen context does not play host60")
@@ -320,14 +341,22 @@ if __name__ == "__main__":
     checkout = Path(__file__).resolve().parents[2]
     # ``v2`` builds declaration v2 (all v1 hosts plus game build v63), ``v3`` declaration
     # v3 (v2's hosts plus game build v64), ``v4`` declaration v4 (v3's hosts plus game
-    # build v65), ``v5`` declaration v5 (v4's hosts plus game build v66); otherwise v1.
+    # build v65), ``v5`` declaration v5 (v4's hosts plus game build v66), ``v6``
+    # declaration v6 (v5's hosts plus game build v67), ``v7`` declaration v7 (v6's hosts
+    # plus game build v68); otherwise v1.
     named = sys.argv[1:]
-    fifth = named == ["v5"]
+    seventh = named == ["v7"]
+    sixth = seventh or named == ["v6"]
+    fifth = sixth or named == ["v5"]
     fourth = fifth or named == ["v4"]
     third = fourth or named == ["v3"]
     second = third or named == ["v2"]
     folder = (
-        WORKSPACE_V5
+        WORKSPACE_V7
+        if seventh
+        else WORKSPACE_V6
+        if sixth
+        else WORKSPACE_V5
         if fifth
         else WORKSPACE_V4
         if fourth
@@ -337,6 +366,6 @@ if __name__ == "__main__":
         if second
         else WORKSPACE
     )
-    result = build(here, here / folder, second, checkout, third, fourth, fifth)
+    result = build(here, here / folder, second, checkout, third, fourth, fifth, sixth, seventh)
     keys = ("status", "report_id", "unchanged_copy_reproduces_frozen", "hosts")
     print(json.dumps({k: result[k] for k in keys}, indent=1))
