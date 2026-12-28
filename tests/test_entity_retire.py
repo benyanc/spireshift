@@ -231,3 +231,20 @@ def test_low_disk_stops_between_rounds(tmp_path: Path, monkeypatch: Any) -> None
     trainer.out = tmp_path / "elsewhere"
     usage.free = 1.0
     assert stop(trainer, 3) is None  # type: ignore[arg-type]
+
+
+def test_sweep_monomod_helpers_removes_only_old_helper_copies(tmp_path: Path) -> None:
+    from spireshift.entity_retire import HELPER_AGE_SECONDS, sweep_monomod_helpers
+
+    now = time.time()
+    old = tmp_path / "mm-exhelper.dylib.AbC123"
+    fresh = tmp_path / "mm-exhelper.dylib.XyZ789"
+    other = tmp_path / "something-else.dylib"
+    for path in (old, fresh, other):
+        path.write_bytes(b"d" * 7)
+    stale = now - HELPER_AGE_SECONDS - 60
+    os.utime(old, (stale, stale))
+    os.utime(other, (stale, stale))
+    assert sweep_monomod_helpers(tmp_path, now=now) == (1, 7)
+    assert not old.exists() and fresh.exists() and other.exists()
+    assert sweep_monomod_helpers(tmp_path / "absent", now=now) == (0, 0)
