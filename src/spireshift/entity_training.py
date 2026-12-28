@@ -1548,8 +1548,8 @@ PLANS["control-v31"] = {
 #    (``epochs``, ``policy_minibatch``).
 # 3. Of the fight choices the player was over 99% sure of, one in five is read and counts
 #    for five (``sure_share``; 1 reads all).
-# 4. The credit outside fights comes from what happens soon after a choice alone
-#    (``near_share`` 1; 0.5 is main-v31's mix).
+# 4. The credit outside fights is 80% what happens soon after a choice and 20% the whole
+#    run (``near_share`` 0.8; 0.5 is main-v31's mix). Both parts hold the critic's forecast.
 # 5. Training games try any answer outside fights now and then (``explore_any``, 0: off),
 #    and a tried answer counts in full (``tried_weight``, 0: main-v31's rule).
 V32_FLAGS = {
@@ -1562,7 +1562,7 @@ V32_FLAGS = {
 V32_PPO = {
     "epochs": 1,
     "sure_share": 0.2,
-    "near_share": 1.0,
+    "near_share": 0.8,
     "tried_weight": 1.0,
 }
 V32_START = {"area": "artifacts/entity-learning/main-v31", "round": "latest"}

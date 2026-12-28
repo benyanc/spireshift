@@ -1,6 +1,6 @@
 """main-v32 (docs/entity-learning-v32.md): one game program kept from game to game (game
 build v69), each round's choices read once with most very sure fight choices left out,
-near-term credit alone, and every answer outside fights tried now and then."""
+mostly near-term credit, and every answer outside fights tried now and then."""
 
 from __future__ import annotations
 
@@ -343,7 +343,7 @@ def test_the_control_check_reads_the_v32_changes() -> None:
     entry: dict[str, Any] = {
         "round": 1,
         "speedups": SPEEDUPS_V3,
-        "credit": {"near_share": 1.0},
+        "credit": {"near_share": 0.8},
         "fit": {
             "forced_steps_left_out": 9,
             "sure_steps_left_out": 4,

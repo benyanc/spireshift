@@ -18,10 +18,14 @@ choice for the player. Changes 2 to 5 are live in `tuning.json`, each with its o
    the fight choices with more than one answer were over 99% sure. One in five of those is
    read and counts for five, which is the same update on average. A rare answer to such a
    menu is always read. The critic still learns from all of them.
-4. **Credit outside fights is near-term only** (`near_share` 1; off: 0.5). main-v31's own
-   check compares each kind of credit with replayed comparisons: over 3,142 starts the
-   near-term credits agree best (correlation 0.06 to 0.08), the mix gives 0.04 and the
-   whole-game credit 0.02. All are weak.
+4. **Credit outside fights is 80% near-term, 20% whole-run** (`near_share` 0.8; main-v31: 0.5).
+   Both parts are the same formula and both include the critic's forecast of the rest of the
+   run; the near part fades by half about every 22 choices, the whole-run part about every 230.
+   main-v31's own check compares each kind of credit with replayed comparisons: over 3,692
+   starts the near-term credits agree best (correlation 0.08 to 0.09), the even mix gives 0.06
+   and the whole-run credit 0.04. All are weak, and the check leans toward the near term: half
+   of most comparisons' score is taken just after the next elite or boss fight. The forecast is
+   only 7 to 14% better than each floor's average, so some whole-run credit is kept.
 5. **Training games try any answer outside fights now and then** (`explore_any` 0.025; off:
    0). At card rewards, card menus, events, the map, campfires and shops, one draw in forty is
    an even pick among the menu's answers, potions left out. That is one or two choices a game.
