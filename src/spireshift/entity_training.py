@@ -81,6 +81,7 @@ from spireshift.entity_retire import (
     compact_earlier_runs,
     retire,
     retirement,
+    sweep_monomod_helpers,
     tidy_probes,
 )
 from spireshift.entity_round_games import FOLDER as ROUND_GAMES_FOLDER
@@ -2854,6 +2855,9 @@ class Trainer:
                     f"compacted {len(compacted)} earlier runs, freed {freed / 1e9:.1f} GB",
                     flush=True,
                 )
+            files, freed = sweep_monomod_helpers()
+            if files:
+                print(f"removed {files} leftover game helper files, {freed / 1e9:.1f} GB")
             free = shutil.disk_usage(self.out).free
             if free < float(self.plan.get("min_free_gb", MIN_FREE_GB)) * 1e9:
                 raise ValueError(f"Only {free / 1e9:.1f} GB free on disk; free space first")
@@ -3377,6 +3381,9 @@ class Trainer:
                     head_optimizer,
                 )
                 self.prune(r)
+                if self.out.parent.name == "entity-learning":
+                    # The game processes' leftover /tmp helper copies (entity_retire).
+                    sweep_monomod_helpers()
                 if self.plan.get("tidy_save_failures"):
                     # main-v26: earlier rounds' save-start failure game logs (the reasons stay).
                     tidy_failures(self.out, r)

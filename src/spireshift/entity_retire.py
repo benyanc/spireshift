@@ -23,6 +23,7 @@ module cannot read is left alone.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import time
@@ -223,3 +224,44 @@ def tidy_probes(out: Path, through_round: int) -> int:
                     path.unlink()
             tidied += bool(rest)
     return tidied
+
+
+# The game host's Harmony patches go through MonoMod, which on macOS writes a copy of its
+# exception helper library to /tmp (``mm-exhelper.dylib.XXXXXX``; TMPDIR is not used) in
+# every game process and never deletes it. With ten workers that was about 40,000 copies a
+# day, some 7 GB; macOS only empties /tmp of files older than three days, so 30+ GB stood.
+MONOMOD_TMP = Path("/private/tmp") if Path("/private/tmp").is_dir() else Path("/tmp")
+MONOMOD_HELPER = "mm-exhelper.dylib."
+HELPER_AGE_SECONDS = 3600
+
+
+def sweep_monomod_helpers(
+    folder: Path = MONOMOD_TMP, older_than: float = HELPER_AGE_SECONDS, now: float | None = None
+) -> tuple[int, int]:
+    """Delete this user's MonoMod helper copies older than an hour; returns (files, bytes).
+
+    A game process loads its copy when it starts, so an hour-old copy is either unused or
+    already mapped (deleting a mapped library on macOS does not affect the process)."""
+    if not folder.is_dir():
+        return 0, 0
+    clock = time.time() if now is None else now
+    uid = os.getuid()
+    files = freed = 0
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if not entry.name.startswith(MONOMOD_HELPER):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if (
+                    not entry.is_file(follow_symlinks=False)
+                    or info.st_uid != uid
+                    or clock - info.st_mtime < older_than
+                ):
+                    continue
+                os.unlink(entry.path)
+            except OSError:
+                continue  # gone already, or not ours to delete
+            files += 1
+            freed += info.st_size
+    return files, freed
