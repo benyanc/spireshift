@@ -17,6 +17,10 @@ A plan with the second speedups (main-v31) is compared with the first ones, whic
 checked against the original path the same way. There a menu with a single answer is not
 scored, so its recorded value, which nothing reads with a separate critic, is 0: that one
 field of those steps is left out of the comparison.
+
+A plan with the third speedups (main-v32) is compared with the second in the same way: one
+game program per game process plays the new side's games one after another, whatever kind of
+game came before, and side games also start from saves on both sides, as in training.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from spireshift.entity_choice_fast import SPEEDUPS, SPEEDUPS_V2
+from spireshift.entity_choice_fast import SPEEDUPS, SPEEDUPS_V2, SPEEDUPS_V3
 from spireshift.entity_sources import save_sources, select_sources
 
 # Fields that differ between the two plays of one game by construction.
@@ -42,6 +46,11 @@ def worlds(first: int, count: int) -> list[str]:
 def paired(job: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The same game on the new path (speedups, verified ids) and the path before it: the
     original one, or the first speedups for a job that declares the second."""
+    if job.get("speedups") == SPEEDUPS_V3:
+        return (
+            {**job, "tag": f"{job['tag']}-new"},
+            {**job, "speedups": SPEEDUPS_V2, "tag": f"{job['tag']}-old"},
+        )
     if job.get("speedups") == SPEEDUPS_V2:
         return (
             {**job, "verify_screen_ids": True, "tag": f"{job['tag']}-new"},
@@ -85,7 +94,9 @@ def without_single_values(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def compare(fast: dict[str, Any], old: dict[str, Any], v2: bool = False) -> dict[str, Any]:
+def compare(
+    fast: dict[str, Any], old: dict[str, Any], v2: bool = False, v3: bool = False
+) -> dict[str, Any]:
     a = {k: v for k, v in fast.items() if k not in VOLATILE}
     b = {k: v for k, v in old.items() if k not in VOLATILE}
     if v2:
@@ -102,7 +113,9 @@ def compare(fast: dict[str, Any], old: dict[str, Any], v2: bool = False) -> dict
     if not same:
         row["difference"] = first_difference(a, b) or "pickled bytes differ"
         row["errors"] = [fast.get("error"), old.get("error")]
-    declared = (SPEEDUPS_V2, SPEEDUPS) if v2 else (SPEEDUPS, None)
+    declared: tuple[str, str | None] = (SPEEDUPS_V2, SPEEDUPS) if v2 else (SPEEDUPS, None)
+    if v3:
+        declared = (SPEEDUPS_V3, SPEEDUPS_V2)
     if (fast.get("speedups"), old.get("speedups")) != declared:
         row["identical"] = False
         row["difference"] = "a game did not use its declared path"
@@ -150,11 +163,45 @@ def run_pairs(pool: Any, jobs: list[dict[str, Any]], episode: Any) -> list[dict[
             {
                 "tag": job["tag"],
                 "family": family(job),
-                **compare(fast, old, job.get("speedups") == SPEEDUPS_V2),
+                **compare(
+                    fast,
+                    old,
+                    job.get("speedups") == SPEEDUPS_V2,
+                    job.get("speedups") == SPEEDUPS_V3,
+                ),
             }
         )
         rows[-1]["timing"] = [fast.get("timing"), old.get("timing")]
         rows[-1]["_fast"] = fast
+    return rows
+
+
+def run_saved_pairs(pool: Any, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Side games from their source games' saves, on the new path and the path before it
+    (entity_save_start), each side with its own prefix jobs."""
+    from spireshift.entity_game import packed_episode
+    from spireshift.entity_round_games import unpack
+    from spireshift.entity_save_start import SaveStartDispatch, episode_from_save, prefix_saves
+
+    sides = [
+        [{**game, "tag": f"{game['tag']}-saved"} for game in side]
+        for side in zip(*(paired(job) for job in jobs), strict=True)
+    ]
+    rows: list[dict[str, Any]] = []
+    played = []
+    for name, side in zip(("new", "old"), sides, strict=True):
+        dispatch = SaveStartDispatch(pool, packed_episode, prefix_saves, episode_from_save)
+        futures = dispatch.submit(dict(enumerate(side)), f"saved-{name}")
+        results = [unpack(futures[i].result()) for i in range(len(side))]
+        played.append((results, dict(dispatch.stats), dispatch.fell_back()))
+    for i, job in enumerate(jobs):
+        fast, old = played[0][0][i], played[1][0][i]
+        rows.append(
+            {"tag": job["tag"], "family": f"saved_{family(job)}", **compare(fast, old, v3=True)}
+        )
+        rows[-1]["timing"] = [fast.get("timing"), old.get("timing")]
+    for name, (_, stats, fell) in zip(("new", "old"), played, strict=True):
+        rows[0].setdefault("save_starts", {})[name] = {**stats, "fell_back": fell}
     return rows
 
 
@@ -163,9 +210,11 @@ def speed_check(trainer: Any, checkpoint: Path, runs: int) -> dict[str, Any]:
     from spireshift.entity_training import atomic_json
 
     speedups = trainer.plan.get("speedups")
-    if speedups not in (SPEEDUPS, SPEEDUPS_V2):
+    if speedups not in (SPEEDUPS, SPEEDUPS_V2, SPEEDUPS_V3):
         raise ValueError("This plan does not declare the game speedups")
-    area = "speed-check-v2" if speedups == SPEEDUPS_V2 else "speed-check-v1"
+    area = {SPEEDUPS_V3: "speed-check-v3", SPEEDUPS_V2: "speed-check-v2"}.get(
+        speedups, "speed-check-v1"
+    )
     target = trainer.root / "artifacts" / "entity-learning" / area / checkpoint.stem
     if target.exists():
         raise ValueError("These weights already have a speed check; preserved")
@@ -236,6 +285,8 @@ def speed_check(trainer: Any, checkpoint: Path, runs: int) -> dict[str, Any]:
         }
         second = limited(jobs, limits)
         rows += run_pairs(pool, second, episode)
+        if speedups == SPEEDUPS_V3:
+            rows += run_saved_pairs(pool, second)
         for r in rows:
             r.pop("_fast", None)
     finally:

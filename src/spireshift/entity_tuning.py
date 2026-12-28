@@ -209,6 +209,18 @@ V31_SETTINGS: dict[str, tuple[float, float]] = {
 }
 V31_PLAN = ("runs_per_round", "stop_smith_cancel")
 V31_FIELDS = (*V31_SETTINGS, *V31_PLAN)
+# main-v32 (docs/entity-learning-v32.md), live in runs whose plan declares
+# ``live_faster_learning``: passes over each round's choices, the share of very sure fight
+# choices read, how much a tried answer counts at least (entity_ppo.Settings), and how often
+# training games try any answer outside fights (entity_policy.Chooser.explore_any).
+V32_SETTINGS: dict[str, tuple[float, float]] = {
+    "sure_share": (0.05, 1.0),
+    "tried_weight": (0.0, 1.0),
+}
+V32_INTEGERS: dict[str, tuple[int, int]] = {"epochs": (1, 4), "policy_minibatch": (512, 8192)}
+V32_PLAN = ("explore_any",)
+V32_FIELDS = (*V32_SETTINGS, *V32_INTEGERS, *V32_PLAN)
+TRY_BOUNDS = (0.0, 0.1)
 RUNS_BOUNDS = (8, 1536)
 SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
@@ -223,6 +235,7 @@ ALL_FIELDS = (
     *V28_PLAN,
     *V30_FIELDS,
     *V31_FIELDS,
+    *V32_FIELDS,
 )
 
 
@@ -296,6 +309,10 @@ def defaults(
             out[name] = getattr(settings, name)
         out["runs_per_round"] = int(plan["runs_per_round"])
         out["stop_smith_cancel"] = float(plan["stop_smith_cancel"])
+    if plan.get("live_faster_learning"):
+        for name in (*V32_SETTINGS, *V32_INTEGERS):
+            out[name] = getattr(settings, name)
+        out["explore_any"] = float(plan["explore_any"])
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
     problems = check(out, out)[1]
@@ -370,6 +387,14 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V31_SETTINGS:
         ok = within(value, V31_SETTINGS[name])
         return None if ok else f"must be a number in {V31_SETTINGS[name]}"
+    if name in V32_SETTINGS:
+        ok = within(value, V32_SETTINGS[name])
+        return None if ok else f"must be a number in {V32_SETTINGS[name]}"
+    if name in V32_INTEGERS:
+        ok = isinstance(value, int) and within(value, V32_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V32_INTEGERS[name]}"
+    if name == "explore_any":
+        return None if within(value, TRY_BOUNDS) else f"must be a number in {TRY_BOUNDS}"
     if name == "runs_per_round":
         ok = isinstance(value, int) and within(value, RUNS_BOUNDS)
         return None if ok else f"must be a whole number in {RUNS_BOUNDS}"
@@ -541,6 +566,8 @@ def apply(
                 *V27_FIELDS,
                 *V30_SETTINGS,
                 *V31_SETTINGS,
+                *V32_SETTINGS,
+                *V32_INTEGERS,
             )
             if name in values
         },
@@ -554,7 +581,7 @@ def apply(
         out["shop_pairs"] = dict(values["shop_pairs"])
     if "ancient_pairs" in values:
         out["ancient_pairs"] = values["ancient_pairs"]
-    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN, *V28_PLAN, *V31_PLAN):
+    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN, *V28_PLAN, *V31_PLAN, *V32_PLAN):
         if name in values:
             out[name] = copy.deepcopy(values[name])
     starts = dict(plan.get("own_fight_starts") or {})

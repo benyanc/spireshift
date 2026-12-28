@@ -62,6 +62,10 @@ QUEUE_PATCH = "backend-patches/headless-queue-lock-v1/queue-lock.patch"
 # Game build v68 is v67 plus the damage-preview patch (backend-patches/headless-damage-preview-v1):
 # hand attacks carry the game's own damage number against each enemy they can hit now.
 DAMAGE_PATCH = "backend-patches/headless-damage-preview-v1/damage-preview.patch"
+# Game build v69 is v68 plus the load-reset patch (backend-patches/headless-load-reset-v1):
+# a save can be loaded in a program that already played a game (entity_pooled_game).
+LOAD_RESET_PATCH = "backend-patches/headless-load-reset-v1/load-reset.patch"
+PROGRAM_FILE = "Sts2Headless/Program.cs"
 SPECS: dict[str, dict[str, Any]] = {
     PATCH: {
         "patches": (PATCH,),
@@ -120,7 +124,28 @@ SPECS: dict[str, dict[str, Any]] = {
         "status": "damage_preview_build_built",
         "workspace": "artifacts/entity-learning/game-build-v68",
     },
+    LOAD_RESET_PATCH: {
+        "patches": (
+            PATCH,
+            EVENT_PATCH,
+            REWARD_PATCH,
+            COMBAT_START_PATCH,
+            PARASOL_PATCH,
+            QUEUE_PATCH,
+            DAMAGE_PATCH,
+            LOAD_RESET_PATCH,
+        ),
+        "report_schema": "entity-load-reset-game-build-v69",
+        "status": "load_reset_build_built",
+        "workspace": "artifacts/entity-learning/game-build-v69",
+        "changed": [PROGRAM_FILE, CHANGED_FILE],
+    },
 }
+
+
+def changed_files(spec: dict[str, Any]) -> list[str]:
+    """The source files a build may change (sorted): one, unless it declares more."""
+    return list(spec.get("changed") or [CHANGED_FILE])
 
 
 def parent_build(root: Path) -> tuple[dict[str, Any], Path]:
@@ -137,7 +162,8 @@ def build(root: Path, out: Path, source: Path | None = None, patch: str = PATCH)
 
     ``patch`` names the build (``PATCH`` for v62, ``EVENT_PATCH`` for v63,
     ``REWARD_PATCH`` for v64, ``COMBAT_START_PATCH`` for v65, ``PARASOL_PATCH`` for
-    v66, ``QUEUE_PATCH`` for v67, ``DAMAGE_PATCH`` for v68); its patches apply in order.
+    v66, ``QUEUE_PATCH`` for v67, ``DAMAGE_PATCH`` for v68, ``LOAD_RESET_PATCH`` for v69);
+    its patches apply in order.
     ``source`` is the checkout holding this script and the patches (default ``root``), so the
     build can run from a checkout of this branch while the outputs land in the working tree
     that plays the games. Patches are recorded by path and bytes.
@@ -220,7 +246,7 @@ def build(root: Path, out: Path, source: Path | None = None, patch: str = PATCH)
             for k in original_sources.keys() | sources.keys()
             if original_sources.get(k) != sources.get(k)
         )
-        if changed != [CHANGED_FILE]:
+        if changed != changed_files(spec):
             raise ValueError("The game patch changed an undeclared source file")
         # Reuse the parent's Godot reference and runtime DLLs, as v60 and v61 did.
         for part in ("bin/Release/net9.0", "obj/Release/net9.0/ref"):
@@ -272,7 +298,7 @@ def build(root: Path, out: Path, source: Path | None = None, patch: str = PATCH)
             "parent_candidate": first["candidate"],
             "builds": builds,
             "candidate_inventory": _inventory(root / builds[0]["candidate"]),
-            "changed_production_source_files": [CHANGED_FILE],
+            "changed_production_source_files": changed_files(spec),
             "sources": {
                 **{p: _sha_file(source / p) for p in spec["patches"]},
                 PROJECT: _sha_file(root / PROJECT),
@@ -318,7 +344,7 @@ def built(root: Path, doc: dict[str, Any]) -> dict[str, Any]:
         or report["schema_version"] != spec["report_schema"]
         or report["status"] != spec["status"]
         or report["parent_report_id"] != old["report_id"]
-        or report["changed_production_source_files"] != [CHANGED_FILE]
+        or report["changed_production_source_files"] != changed_files(spec)
         or report["sources"].get(new["patch"]) != new["patch_sha256"]
         or any(p not in report["sources"] for p in spec["patches"])
         or len(report["builds"]) != 2
@@ -378,7 +404,7 @@ if __name__ == "__main__":
     checkout = Path(__file__).resolve().parents[2]
     # ``v63`` builds the event-facts build, ``v64`` the reward-release build, ``v65`` the
     # combat-start build, ``v66`` the Lord's Parasol build, ``v67`` the queue-lock build,
-    # ``v68`` the damage-preview build;
+    # ``v68`` the damage-preview build, ``v69`` the load-reset build;
     # otherwise v62 (an optional folder may follow).
     args = sys.argv[1:]
     named = {
@@ -388,6 +414,7 @@ if __name__ == "__main__":
         "v66": PARASOL_PATCH,
         "v67": QUEUE_PATCH,
         "v68": DAMAGE_PATCH,
+        "v69": LOAD_RESET_PATCH,
     }
     chosen = named.get(args[0], PATCH) if args else PATCH
     args = args[1:] if args[:1] and args[0] in named else args

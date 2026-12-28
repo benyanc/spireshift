@@ -35,6 +35,7 @@ from spireshift.entity_choice_fast import (
     CONVERTER_V2,
     SPEEDUPS,
     SPEEDUPS_V2,
+    SPEEDUPS_V3,
     EntityConverterBridge,
     FastGuardV3,
     ScreenIds,
@@ -61,6 +62,7 @@ from spireshift.entity_policy import (
     potion_answers,
     replay_core,
 )
+from spireshift.entity_pooled_game import PooledGame
 from spireshift.native_cycle_guard_v2 import CycleGuard, using_cycle_guard
 from spireshift.native_cycle_guard_v3 import new_guard
 from spireshift.native_win4_plan import AnswerPolicy
@@ -307,18 +309,26 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Damage facts need encoder v3 and the player's own games")
         memory = MapMemory(facts) if player.module.config.encoder == ENCODER_V3 else None
         # Game speedups (entity_choice_fast, converter v18): exact faster bookkeeping.
+        # main-v32: how often a training run tries any answer outside fights.
+        explore_any = float(job.get("explore_any") or 0.0) if kind == "run" else 0.0
         speedups = job.get("speedups")
-        if speedups not in (None, SPEEDUPS, SPEEDUPS_V2):
+        if speedups not in (None, SPEEDUPS, SPEEDUPS_V2, SPEEDUPS_V3):
             raise ValueError("Declare known game speedups")
-        skip_single = speedups == SPEEDUPS_V2
-        if speedups == SPEEDUPS_V2:
+        skip_single = speedups in (SPEEDUPS_V2, SPEEDUPS_V3)
+        # Speedup v3 (entity_pooled_game): this process's game program is kept for its next
+        # game. Games that keep their whole record, or start over in a second program, play
+        # on the v2 path.
+        pooled = (
+            speedups == SPEEDUPS_V3 and not job.get("keep_record") and job.get("reroll") is None
+        )
+        if skip_single and not pooled:
             # One game is too short to repay .NET's profiling of its hot code: about 15%
             # less processor time in the game host, the same results.
             os.environ.setdefault("DOTNET_TieredPGO", "0")
         ids = ScreenIds(job.get("verify_screen_ids", False)) if speedups else None
 
         def entity_bridge(log: Path) -> EntityConverterBridge:
-            if speedups != SPEEDUPS_V2:
+            if not skip_single:
                 return EntityConverterBridge(root, ctx["node"], log)
             # Games that keep their record keep the conversion's evidence digests too.
             evidence = "digest" if job.get("keep_record") else "none"
@@ -386,16 +396,19 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 # main-v19: a training run may draw the shop's card removal more often
                 # (Chooser.explore_removal); its recorded probabilities say so. main-v25:
                 # a removal it takes is finished (Chooser.finish_removal); main-v31: with
-                # at least this probability (Chooser.finish_rate).
+                # at least this probability (Chooser.finish_rate); main-v32: every answer
+                # of a menu outside fights is tried now and then (Chooser.explore_any).
                 answer = entity(guard)
                 chooser = answer.core.chooser
                 assert isinstance(chooser, Chooser)
                 chooser.explore_removal = explore
                 chooser.finish_removal = finish
                 chooser.finish_rate = finish_rate
+                chooser.explore_any = explore_any
                 return answer
 
-            policy = Switch(None, None, runner if explore or finish or finish_rate else entity)
+            explores = explore or finish or finish_rate or explore_any
+            policy = Switch(None, None, runner if explores else entity)
         else:
             raise ValueError("Declare a full run or a practice fight")
         # Save starts (entity_save_start): a side game loads its source game's room-entry
@@ -417,22 +430,29 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         target.mkdir(parents=True)
         created = True
         limits = ctx["config"]["plan"]
-        gate.enter_context(startup_slot(Path(job["out"]) / "startup-slots"))
+        native: Any
+        converter: Any
+        held: PooledGame | None = None
+        if not pooled or PooledGame.needs_start(Path(job["out"])):
+            gate.enter_context(startup_slot(Path(job["out"]) / "startup-slots"))
         with STARTUP:
-            native = (
-                LearningWorker(ctx, target / "worker")
-                if resume is None and job.get("reroll") is None
-                else saving_worker(ctx, target / "worker")
-            )
-            converter = (
-                entity_bridge(target / "converter.log")
-                if speedups
-                else SelectorBridge(
-                    root,
-                    [ctx["node"], str(root / "scripts/engine-shared-input-v16.mjs")],
-                    target / "converter.log",
+            if pooled:
+                native = converter = held = PooledGame(ctx, Path(job["out"]), target / "worker")
+            else:
+                native = (
+                    LearningWorker(ctx, target / "worker")
+                    if resume is None and job.get("reroll") is None
+                    else saving_worker(ctx, target / "worker")
                 )
-            )
+                converter = (
+                    entity_bridge(target / "converter.log")
+                    if speedups
+                    else SelectorBridge(
+                        root,
+                        [ctx["node"], str(root / "scripts/engine-shared-input-v16.mjs")],
+                        target / "converter.log",
+                    )
+                )
         wall = {"fight": FIGHT_WALL_SECONDS, "own_fight": OWN_FIGHT_WALL_SECONDS}.get(
             kind, RUN_WALL_SECONDS
         )
@@ -585,6 +605,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     result.update(status="capped", final_in_fight=now)
                     break
                 t = time.monotonic()
+                if explore_any and policy.player is not None:
+                    drawing = policy.player.core.chooser
+                    assert isinstance(drawing, Chooser)
+                    drawing.fighting = now
                 choice = policy.choose(frame)
                 timing["model"] += time.monotonic() - t
                 if memory is not None:
@@ -652,11 +676,14 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                         native = saving_worker(ctx, target / "worker-rerolled")
                         converter = entity_bridge(target / "converter-rerolled.log")
                     current = native.request("load", seed=seed, save_json=entered, timeout=30)
-            result["native_cpu_seconds"] = current["usage"]["native_cpu_seconds"]
-            shutdown = native.close()
-            converter.close()
-            if shutdown.get("clean_exit") is not True or shutdown.get("runtime_errors"):
-                raise ValueError("A native worker did not shut down cleanly; preserve it")
+            if held is not None:
+                result["native_cpu_seconds"] = held.finish()
+            else:
+                result["native_cpu_seconds"] = current["usage"]["native_cpu_seconds"]
+                shutdown = native.close()
+                converter.close()
+                if shutdown.get("clean_exit") is not True or shutdown.get("runtime_errors"):
+                    raise ValueError("A native worker did not shut down cleanly; preserve it")
         finally:
             converter.stop()
             native.stop()

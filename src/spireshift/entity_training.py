@@ -49,7 +49,7 @@ import torch
 
 from spireshift import entity_tuning
 from spireshift.entity_adapter import identity as adapter_identity
-from spireshift.entity_choice_fast import SPEEDUPS_V2
+from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3
 from spireshift.entity_encoder import (
     ENCODER_ID,
     ENCODER_V2,
@@ -70,6 +70,7 @@ from spireshift.entity_model import (
     model_identity,
     new_model,
 )
+from spireshift.entity_pooled_game import tidy as tidy_programs
 from spireshift.entity_ppo import (
     Prepared,
     Settings,
@@ -147,6 +148,10 @@ ADAPTER_V6 = "configs/entity-learning/headless-adapter-repinned-v6.json"
 # (docs/game-build-v68-damage-preview.md).
 GAME_BUILD_V68 = "configs/entity-learning/sts2-cli-damage-preview-game-build-v68.json"
 ADAPTER_V7 = "configs/entity-learning/headless-adapter-repinned-v7.json"
+# main-v32: a save can be loaded in a program that already played a game
+# (backend-patches/headless-load-reset-v1).
+GAME_BUILD_V69 = "configs/entity-learning/sts2-cli-load-reset-game-build-v69.json"
+ADAPTER_V8 = "configs/entity-learning/headless-adapter-repinned-v8.json"
 
 
 # A plateau window no run reaches: the learning rate is held (changed only by hand).
@@ -1534,6 +1539,50 @@ PLANS["control-v31"] = {
     "train_prefix": "SP1RESH1FTA8FS",
     "continue_from": V30_START,
     "ppo": {**PLANS["control-v30"]["ppo"], **V31_PPO},
+}
+# main-v32 (docs/entity-learning-v32.md): main-v31's player and rules, faster, with two
+# learning changes. Each has its own live switch.
+# 1. Speedups v3: one game program and one lighter helper per game process, kept from game
+#    to game (entity_pooled_game; game build v69 lets it load saves too). Same games.
+# 2. Each round's choices are read once, in updates half as big, instead of twice
+#    (``epochs``, ``policy_minibatch``).
+# 3. Of the fight choices the player was over 99% sure of, one in five is read and counts
+#    for five (``sure_share``; 1 reads all).
+# 4. The credit outside fights comes from what happens soon after a choice alone
+#    (``near_share`` 1; 0.5 is main-v31's mix).
+# 5. Training games try any answer outside fights now and then (``explore_any``, 0: off),
+#    and a tried answer counts in full (``tried_weight``, 0: main-v31's rule).
+V32_FLAGS = {
+    "speedups": SPEEDUPS_V3,
+    "game_build": GAME_BUILD_V69,
+    "adapter": ADAPTER_V8,
+    "live_faster_learning": True,
+    "explore_any": 0.025,
+}
+V32_PPO = {
+    "epochs": 1,
+    "sure_share": 0.2,
+    "near_share": 1.0,
+    "tried_weight": 1.0,
+}
+V32_START = {"area": "artifacts/entity-learning/main-v31", "round": "latest"}
+PLANS["main-v32"] = {
+    **PLANS["main-v31"],
+    **V32_FLAGS,
+    "area": "artifacts/entity-learning/main-v32",
+    "train_prefix": "SP1RESH1FTA8FT",
+    "continue_from": V32_START,
+    "control_run": "control-v32",
+    "ppo": {**PLANS["main-v31"]["ppo"], **V32_PPO, "policy_minibatch": 2048},
+}
+# Short live check of main-v32: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v32"] = {
+    **PLANS["control-v31"],
+    **V32_FLAGS,
+    "area": "artifacts/entity-learning/control-v32",
+    "train_prefix": "SP1RESH1FTA8FU",
+    "continue_from": V32_START,
+    "ppo": {**PLANS["control-v31"]["ppo"], **V32_PPO, "policy_minibatch": 512},
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -3032,6 +3081,8 @@ class Trainer:
         pools = {k: [s for s in starts if s["type"] == k] for k in ("boss", "elite")}
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "weights").mkdir(exist_ok=True)
+        # main-v32: folders of game programs whose processes a stop or crash ended.
+        tidy_programs(self.out)
         if self.out.parent.name == "entity-learning":
             # Earlier runs that are finished or retired drop their optimizer state, critic
             # history, game saves and failed-game logs (records and weights stay); a paused
@@ -4023,6 +4074,10 @@ class Trainer:
         if self.plan.get("finish_rate"):
             # main-v31: finished at least this often, not always (Chooser.finish_rate).
             finish = {"finish_rate": float(self.plan["finish_rate"])}
+        if self.plan.get("explore_any") is not None:
+            # main-v32: every answer outside fights now and then (Chooser.explore_any).
+            tried = float(live.get("explore_any", self.plan["explore_any"]))
+            finish = {**finish, **({"explore_any": tried} if tried else {})}
         return {"explore_removal": value, **finish} if value else finish
 
     def speedups(self) -> dict[str, Any]:
@@ -5438,6 +5493,22 @@ def v31_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v32_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v32's control checks: its settings were live, very sure fight choices were left
+    out of the update, and the choices were read once."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, fitted = entry.get("round"), entry.get("fit") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if not all(name in values for name in entity_tuning.V32_FIELDS):
+            problems.append(f"round {r}: the v32 settings are not live")
+        if not fitted.get("sure_steps_left_out"):
+            problems.append(f"round {r}: no sure fight choice was left out of the update")
+        if len(fitted.get("level_kls_by_pass") or ()) != plan["ppo"]["epochs"]:
+            problems.append(f"round {r}: the choices were not read {plan['ppo']['epochs']} time")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -5728,6 +5799,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v30_problems(plan, rounds))
     if plan.get("live_near_credit"):
         problems.extend(v31_problems(plan, rounds))
+    if plan.get("live_faster_learning"):
+        problems.extend(v32_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

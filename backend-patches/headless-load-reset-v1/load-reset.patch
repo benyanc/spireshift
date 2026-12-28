@@ -1,0 +1,53 @@
+--- a/src/Sts2Headless/Program.cs
++++ b/src/Sts2Headless/Program.cs
+@@ -224,6 +224,16 @@
+                 if (saveJson == null)
+                     return new Dictionary<string, object?> { ["type"] = "error", ["message"] = "Provide 'path' or 'json' for load_save" };
+                 var loadLang = cmd.TryGetProperty("lang", out var le) ? (le.GetString() ?? "en") : "en";
++                // Game build v69: a load may follow another run in the same program. That run
++                // ends exactly as "reset_run" ends it, and the benchmark progress starts afresh
++                // as at every benchmark start: the native progress counts visits and wins across
++                // runs, and events read them. Without "reset" nothing changes.
++                if (cmd.TryGetProperty("reset", out var loadReset) && loadReset.GetBoolean())
++                {
++                    sim.CleanUp();
++                    sim = new RunSimulator();
++                    RunSimulator.NativeBenchmarkProfile.Install();
++                }
+                 return sim.LoadSave(saveJson, loadLang);
+             }
+             case "get_map":
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -1910,9 +1910,11 @@
+         var choiceId = RunManager.Instance.PlayerChoiceSynchronizer.ReserveChoiceId(player);
+         _pendingBundlePlayer = player;
+         _pendingBundleChoiceId = choiceId;
++        // Game build v69: the main loop looks for the bundles, and may answer at once.
++        var completion = new TaskCompletionSource<IEnumerable<CardModel>>();
++        _pendingBundleTcs = completion;
+         _pendingBundles = bundles;
+-        _pendingBundleTcs = new TaskCompletionSource<IEnumerable<CardModel>>();
+-        return _pendingBundleTcs.Task;
++        return completion.Task;
+     }
+ 
+     private Dictionary<string, object?> DoSelectCards(Player player, Dictionary<string, object?>? args)
+@@ -5240,12 +5242,14 @@
+             var prefs = SelectionPreferenceCapture.Current;
+             PendingPreferences = prefs.HasValue && prefs.Value.MinSelect == minSelect && prefs.Value.MaxSelect == maxSelect
+                 ? prefs : null;
+-            _pendingTcs = new TaskCompletionSource<IEnumerable<CardModel>>();
++            Console.Error.WriteLine($"[SIM] Card selection pending: {optList.Count} options, select {minSelect}-{maxSelect}");
+ 
+-            Console.Error.WriteLine($"[SIM] Card selection pending: {optList.Count} options, select {minSelect}-{maxSelect}");
++            // Game build v69: the main loop may answer, and clear the field, as soon as it is set.
++            var completion = new TaskCompletionSource<IEnumerable<CardModel>>();
++            _pendingTcs = completion;
+ 
+             // Return the task — the main loop will complete it
+-            return _pendingTcs.Task;
++            return completion.Task;
+         }
+ 
+         public void ResolvePending(IEnumerable<CardModel> selected)

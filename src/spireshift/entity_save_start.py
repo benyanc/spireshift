@@ -38,6 +38,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import CancelledError, Future, ProcessPoolExecutor
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -232,6 +233,7 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     from spireshift.entity_choice_fast import (
         CONVERTER_V2,
         SPEEDUPS_V2,
+        SPEEDUPS_V3,
         EntityConverterBridge,
         ScreenIds,
     )
@@ -239,6 +241,7 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     from spireshift.entity_fight import fight_rule
     from spireshift.entity_game import WORKER, load_player, recorded_source, startup_slot
     from spireshift.entity_map import MapMemory
+    from spireshift.entity_pooled_game import PooledGame
     from spireshift.native_lookahead_diagnostic_v1 import STARTUP
 
     ctx, root = WORKER["ctx"], WORKER["root"]
@@ -258,14 +261,23 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     target = Path(job["out"]) / "probes" / job["tag"]
     target.mkdir(parents=True)
     saves: dict[int, dict[str, Any]] = {}
-    with startup_slot(Path(job["out"]) / "startup-slots"), STARTUP:
-        native = saving_worker(ctx, target / "worker")
-        converter = EntityConverterBridge(
-            root,
-            ctx["node"],
-            target / "converter.log",
-            *((CONVERTER_V2, "none") if job.get("speedups") == SPEEDUPS_V2 else ()),
-        )
+    out = Path(job["out"])
+    pooled = job.get("speedups") == SPEEDUPS_V3
+    native: Any
+    converter: Any
+    held: PooledGame | None = None
+    waits = not pooled or PooledGame.needs_start(out)
+    with startup_slot(out / "startup-slots") if waits else nullcontext(), STARTUP:
+        if pooled:
+            native = converter = held = PooledGame(ctx, out, target / "worker")
+        else:
+            native = saving_worker(ctx, target / "worker")
+            converter = EntityConverterBridge(
+                root,
+                ctx["node"],
+                target / "converter.log",
+                *((CONVERTER_V2, "none") if job.get("speedups") == SPEEDUPS_V2 else ()),
+            )
     boundary = time.monotonic() + job.get("wall_seconds", 900)
     try:
         current = native.request("mount", seed=job["seed"], timeout=25)
@@ -329,10 +341,13 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
                     "save": save,
                     "state": pack_state(state, player, ids),
                 }
-        shutdown = native.close()
-        converter.close()
-        if shutdown.get("clean_exit") is not True or shutdown.get("runtime_errors"):
-            raise ValueError("A native worker did not shut down cleanly; preserve it")
+        if held is not None:
+            held.finish()
+        else:
+            shutdown = native.close()
+            converter.close()
+            if shutdown.get("clean_exit") is not True or shutdown.get("runtime_errors"):
+                raise ValueError("A native worker did not shut down cleanly; preserve it")
     finally:
         converter.stop()
         native.stop()
@@ -404,8 +419,9 @@ def prefix_jobs(
             and start.get("map_row") is not None
         ):
             groups.setdefault(job["seed"], []).append(index)
-    from spireshift.entity_choice_fast import SPEEDUPS_V2
+    from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3
 
+    newer = (SPEEDUPS_V2, SPEEDUPS_V3)
     prefixes: list[dict[str, Any]] = []
     owner: dict[int, int] = {}
     for seed, members in groups.items():
@@ -426,7 +442,7 @@ def prefix_jobs(
                 "cycle_guard": base.get("cycle_guard", "v2"),
                 # Whatever shapes the screens the source game was recorded with.
                 **{k: base[k] for k in ("fight_rule", "damage_facts") if base.get(k)},
-                **({"speedups": SPEEDUPS_V2} if base["speedups"] == SPEEDUPS_V2 else {}),
+                **({"speedups": base["speedups"]} if base["speedups"] in newer else {}),
                 "out": base["out"],
                 "tag": f"{label}-prefix-{token}-{seed[-6:]}",
             }

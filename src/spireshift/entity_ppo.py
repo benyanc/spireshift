@@ -249,6 +249,22 @@ class Settings:
     # Their probability is always 1, so they carry no gradient; credit, the critic and
     # the advantages' scale still read them.
     skip_forced: bool = False
+    # main-v32 (docs/entity-learning-v32.md). Of the fight choices the player was more than
+    # ``sure_cap`` certain of when it made them, the policy's update reads only this share,
+    # drawn at random, and counts each for 1 / share: the same update on average, for less
+    # work. A rare answer to such a menu was not likely itself, so it is always read.
+    # 1: every choice (main-v31 and before). Credit and the critic read all of them.
+    sure_share: float = 1.0
+    sure_cap: float = 0.99
+    # main-v32: outside fights, a choice counts for at least this much when it was drawn more
+    # often than the player itself would have (the removal and ``explore_any`` mixtures).
+    # Without it a tried answer counts for its small policy probability over the mixture's,
+    # so trying an answer the player has given up taught it next to nothing. 0: off.
+    tried_weight: float = 0.0
+    # main-v32: the choices in one update of the policy (0: ``minibatch_steps``, which the
+    # critic's own phase keeps). One pass in halves teaches each choice as much as two
+    # passes in wholes, for half the work.
+    policy_minibatch: int = 0
 
 
 def reward_id(settings: Settings) -> str:
@@ -2063,6 +2079,8 @@ class Minibatch:
     entropy_weight: Tensor | None = None  # per-step entropy weight (None: ``entropy``)
     # Per-step extra weight on the Discard part of the entropy (None: no split).
     discard_weight: Tensor | None = None
+    # main-v32 (``tried_weight``): the least each step counts for. None: no floor.
+    least: Tensor | None = None
 
 
 def grouped_step(step: Prepared) -> bool:
@@ -2138,6 +2156,11 @@ def minibatch(
                 for s in chunk
             ]
         ),
+        None
+        if not settings.tried_weight
+        else torch.tensor(
+            [settings.tried_weight if s.big_picture and not s.in_fight else 0.0 for s in chunk]
+        ),
     )
 
 
@@ -2188,6 +2211,25 @@ def prefetched(make: Callable[[list[int]], Minibatch], batches: list[list[int]])
 def forced_step(step: Prepared) -> bool:
     """Whether every menu of a decision had a single answer (main-v31)."""
     return not step.branch and all(menu.answers == 1 for menu, _ in step.factors)
+
+
+def without_most_sure(
+    steps: list[Prepared], settings: Settings, rng: random.Random
+) -> tuple[list[Prepared], int]:
+    """main-v32 (``Settings.sure_share``): the steps the policy's update reads, and how many
+    sure fight choices it leaves out. A kept one is a copy that counts for all it stands for,
+    so the critic's own phase, which shares the steps, sees them unchanged."""
+    line = math.log(settings.sure_cap)
+    out: list[Prepared] = []
+    left_out = 0
+    for s in steps:
+        if s.big_picture or s.branch or s.old_log_probability <= line:
+            out.append(s)
+        elif rng.random() < settings.sure_share:
+            out.append(replace(s, weight=s.weight / settings.sure_share))
+        else:
+            left_out += 1
+    return out, left_out
 
 
 PROXIMAL_CHUNK = 256
@@ -2405,6 +2447,10 @@ def fit(
         forced, steps = len(steps) - len(learned), learned
         if not steps:
             return {"steps": 0, "updates": 0, "stop_reason": "no_experience", "forced": forced}
+    size = settings.policy_minibatch or settings.minibatch_steps
+    sure = 0
+    if settings.sure_share < 1.0:
+        steps, sure = without_most_sure(steps, settings, random.Random(f"sure-{seed}"))
     rng = random.Random(seed)
     order = list(range(len(steps)))
     big = [i for i, s in enumerate(steps) if s.big_picture]
@@ -2452,7 +2498,7 @@ def fit(
             # Same mix of the two levels in every minibatch.
             rng.shuffle(big)
             rng.shuffle(rest)
-            count = max(1, math.ceil(len(steps) / settings.minibatch_steps))
+            count = max(1, math.ceil(len(steps) / size))
             batches = [
                 big[b * len(big) // count : (b + 1) * len(big) // count]
                 + rest[b * len(rest) // count : (b + 1) * len(rest) // count]
@@ -2460,10 +2506,7 @@ def fit(
             ]
         else:
             rng.shuffle(order)
-            batches = [
-                order[lo : lo + settings.minibatch_steps]
-                for lo in range(0, len(order), settings.minibatch_steps)
-            ]
+            batches = [order[lo : lo + size] for lo in range(0, len(order), size)]
         # Read back once per epoch, in update order, so the arithmetic matches a per-update read.
         kls: list[Tensor] = []
         split_kls: dict[bool, list[Tensor]] = {True: [], False: []}
@@ -2498,6 +2541,7 @@ def fit(
             discard_weight_all = (
                 None if item.discard_weight is None else item.discard_weight.to(device)
             )
+            least_all = None if item.least is None else item.least.to(device)
             joint_all = torch.zeros(count, device=device)
             entropy_all = torch.zeros(count, device=device)
             terms: dict[str, Tensor] = {}
@@ -2525,6 +2569,8 @@ def fit(
                     behavior = torch.exp(proximal_all[at] - old).clamp(
                         max=settings.stale_weight_cap
                     )
+                    if least_all is not None:
+                        behavior = torch.maximum(behavior, least_all[at])
                     surrogate = behavior * torch.min(
                         ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
                     )
@@ -2731,6 +2777,7 @@ def fit(
     return {
         "steps": len(steps),
         **({"forced_steps_left_out": forced} if settings.skip_forced else {}),
+        **({"sure_steps_left_out": sure} if settings.sure_share < 1.0 else {}),
         "factors": sum(len(s.factors) for s in steps),
         "updates": updates,
         "stop_reason": stop,

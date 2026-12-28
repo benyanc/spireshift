@@ -179,6 +179,21 @@ def packed_digest(effective: dict[str, Any]) -> str:
     return effective_digest(pack(effective))
 
 
+# main-v32: the menus ``Chooser.explore_any`` tries every answer of: the ones that decide the
+# path and the deck. Collecting a fight's rewards and opening a chest are left out: leaving
+# one behind teaches nothing.
+EXPLORED = frozenset(
+    {
+        "card_reward_selection",
+        "card_selection",
+        "event_option",
+        "map_navigation",
+        "rest_site",
+        "shop_inventory",
+    }
+)
+
+
 @dataclass
 class Chooser:
     model: Player
@@ -214,6 +229,12 @@ class Chooser:
     # probability is 1 whatever the network says. Its recorded value is 0 (runs with a
     # separate critic value every menu anew).
     skip_single: bool = False
+    # main-v32: outside fights (``fighting``, set by the game loop), at the menus named in
+    # ``EXPLORED``, a training run's draw is with this probability an even pick among the
+    # menu's answers other than using or discarding a potion, whatever the policy thinks of
+    # them. The mixture is recorded. 0: off.
+    explore_any: float = 0.0
+    fighting: bool = True
     # The current menu's Rest answers at a rest site offering Smith (main-v19).
     rests: tuple[int, ...] = ()
     # The current menu's Skip answer at a card reward offering only cards (main-v20).
@@ -278,6 +299,8 @@ class Chooser:
         behavior = logs
         if self.explore_removal and self.removals and not self.model.greedy:
             behavior = removal_mixture(logs, self.removals, self.explore_removal)
+            if tried := self.tried(effective):
+                behavior = even_mixture(behavior, tried, self.explore_any)
             selected = sample(behavior, uniform(key))
         elif self.temperature != 1.0 and not self.model.greedy:
             behavior = tempered(logs, self.temperature)
@@ -292,6 +315,9 @@ class Chooser:
             else:
                 behavior = restricted_logs(logs, allowed)
                 selected = sample_within(logs, allowed, uniform(key))
+        elif tried := self.tried(effective):
+            behavior = even_mixture(logs, tried, self.explore_any)
+            selected = sample(behavior, uniform(key))
         else:
             selected = self.select_menu(effective, logs, key)
         self.answered(effective, selected)
@@ -322,6 +348,16 @@ class Chooser:
             "draw_key": key,
             "optimizer_updates": 0,
         }
+
+    def tried(self, effective: dict[str, Any]) -> tuple[int, ...]:
+        """main-v32: the answers ``explore_any`` picks among at this menu (none: off)."""
+        if not self.explore_any or self.fighting or self.model.greedy:
+            return ()
+        if effective["context"]["interaction"].get("kind") not in EXPLORED:
+            return ()
+        potions = {*self.potions[0], *self.potions[1]}
+        group = tuple(i for i in range(len(effective["candidates"])) if i not in potions)
+        return group if len(group) > 1 else ()
 
     def watched(self, effective: dict[str, Any], logs: list[float]) -> dict[str, tuple[int, float]]:
         """``shares`` with this menu's watched answer groups added."""
@@ -384,6 +420,17 @@ def removal_mixture(logs: list[float], group: Sequence[int], floor: float) -> li
     for i, p in enumerate(probs):
         share = (p / inside if inside > 0.0 else 1.0 / len(members)) if i in members else 0.0
         q = (1 - floor) * p + floor * share
+        out.append(math.log(q) if q > 0.0 else -math.inf)
+    return out
+
+
+def even_mixture(logs: list[float], group: Sequence[int], share: float) -> list[float]:
+    """main-v32: log-probabilities of an even pick among ``group`` with probability
+    ``share`` and a draw from ``logs`` the rest of the time."""
+    members = set(group)
+    out: list[float] = []
+    for i, v in enumerate(logs):
+        q = (1 - share) * math.exp(v) + (share / len(members) if i in members else 0.0)
         out.append(math.log(q) if q > 0.0 else -math.inf)
     return out
 

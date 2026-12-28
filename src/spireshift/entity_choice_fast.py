@@ -52,6 +52,9 @@ CONVERTER = "engine-shared-input-v18.mjs"
 # converter builds no audit evidence (v19); a menu with one answer is not scored.
 SPEEDUPS_V2 = "entity_game_speedups_v2"
 CONVERTER_V2 = "engine-shared-input-v19.mjs"
+# main-v32 (docs/entity-learning-v32.md): v2, and each game process keeps one game program
+# for all its games, with one exchange per choice (entity_pooled_game).
+SPEEDUPS_V3 = "entity_game_speedups_v3"
 EVIDENCE_FIELDS = ("layout_evidence", "scalar_normalization_evidence")
 
 
@@ -150,6 +153,8 @@ CHOOSER_FIELDS = frozenset(
         "finish_removal",
         "removing",
         "finish_rate",
+        "explore_any",
+        "fighting",
         "skip_single",
         "rests",
         "skips",
