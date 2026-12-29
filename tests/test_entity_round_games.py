@@ -266,3 +266,32 @@ def test_plans() -> None:
     assert control["continue_from"]["area"] == PLANS["main-v21"]["area"]
     prefixes = [p["train_prefix"] for n, p in PLANS.items() if n != "control-journal-v1"]
     assert control["train_prefix"] not in prefixes
+
+
+def test_a_game_damaged_in_memory_is_read_from_its_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    declared = jobs(3)
+    games = rg.RoundGames.create(tmp_path, "r0002", 2, PLAY, declared, ["run"] * 3, None)
+    packed = [rg.pack(game(job)) for job in declared]
+    for index, data in enumerate(packed):
+        games.save(index, data)
+    broken = bytearray(packed[1])
+    broken[40] ^= 1
+    packed[1] = bytes(broken)
+
+    def launched() -> entity_training.Launched:
+        futures: list[Future[Any]] = [Future() for _ in packed]
+        for future, data in zip(futures, packed, strict=True):
+            future.set_result(data)
+        return entity_training.Launched(
+            2, "r0002", PLAY, 1, 3, ["run"] * 3, futures, 0.0, games=games
+        )
+
+    assert launched().results() == [game(job) for job in declared]
+    said = capsys.readouterr().out
+    assert "game 1 was damaged in memory" in said and "1 bytes and 1 bits differ" in said
+    # Neither copy whole: the run still stops, and nothing damaged is learned from.
+    (games.folder / rg.game_name(1)).write_bytes(packed[1])
+    with pytest.raises(ValueError, match="checksum"):
+        launched().results()

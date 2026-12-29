@@ -98,6 +98,7 @@ from spireshift.entity_round_games import SCHEMA as ROUND_GAMES_SCHEMA
 from spireshift.entity_round_games import (
     GameWriter,
     RoundGames,
+    difference,
     move_cut_off_probe,
     set_aside,
     unpack,
@@ -3003,10 +3004,29 @@ class Launched:
         # Games return compressed (entity_game.packed_episode); saved games read back on
         # a restart are already whole.
         results = [
-            unpack(r) if isinstance(r, bytes) else r for r in (f.result() for f in self.futures)
+            self.whole_game(i, r) if isinstance(r, bytes) else r
+            for i, r in enumerate(f.result() for f in self.futures)
         ]
         self.finish_writing()
         return results
+
+    def whole_game(self, index: int, held: bytes) -> dict[str, Any]:
+        """The game ``held`` in memory; when that copy no longer matches its checksum, the
+        same game's saved file, which must match its own. Neither whole: the run stops."""
+        try:
+            return unpack(held)
+        except ValueError:
+            if self.games is None:
+                raise
+            self.finish_writing()
+            saved = self.games.packed(index)
+            result = unpack(saved)
+            print(
+                f"ALERT {self.label}: game {index} was damaged in memory, its saved file is "
+                f"whole and was used instead ({difference(held, saved)})",
+                flush=True,
+            )
+            return result
 
     def finish_writing(self) -> None:
         """Wait until every returned game is on disk (or recorded as not saved)."""

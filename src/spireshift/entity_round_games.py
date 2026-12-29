@@ -76,6 +76,21 @@ def unpack(data: bytes) -> dict[str, Any]:
     return result
 
 
+def difference(held: bytes, saved: bytes) -> str:
+    """How a damaged copy differs from the whole one, to tell a flipped bit from an
+    overwritten stretch of memory."""
+    if len(held) != len(saved):
+        return f"{len(held)} bytes instead of {len(saved)}"
+    places = [i for i, (a, b) in enumerate(zip(held, saved, strict=True)) if a != b]
+    if not places:
+        return "the same bytes: the check itself failed once"
+    bits = sum((held[i] ^ saved[i]).bit_count() for i in places)
+    return (
+        f"{len(places)} bytes and {bits} bits differ, "
+        f"places {places[0]} to {places[-1]} of {len(saved)}"
+    )
+
+
 def write_atomic(path: Path, data: bytes) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     with open(tmp, "wb") as handle:
@@ -134,6 +149,10 @@ class RoundGames:
         """A game's result, or the same already packed (``entity_game.packed_episode``)."""
         data = result if isinstance(result, bytes) else pack(result)
         write_atomic(self.folder / game_name(index), data)
+
+    def packed(self, index: int) -> bytes:
+        """A saved game's file as it is; ``unpack`` checks it."""
+        return (self.folder / game_name(index)).read_bytes()
 
     def load(self, declaration: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], list[str]]:
         """Every whole, matching saved game by job index, and what was set aside unread."""
