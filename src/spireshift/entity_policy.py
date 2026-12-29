@@ -234,6 +234,9 @@ class Chooser:
     # menu's answers other than using or discarding a potion, whatever the policy thinks of
     # them. The mixture is recorded. 0: off.
     explore_any: float = 0.0
+    # main-v33: that probability at single menus of ``EXPLORED``, in place of
+    # ``explore_any`` there (menu kind to share). Never changed in place. Empty: off.
+    explore_menus: dict[str, float] = field(default_factory=dict)
     fighting: bool = True
     # The current menu's Rest answers at a rest site offering Smith (main-v19).
     rests: tuple[int, ...] = ()
@@ -300,7 +303,7 @@ class Chooser:
         if self.explore_removal and self.removals and not self.model.greedy:
             behavior = removal_mixture(logs, self.removals, self.explore_removal)
             if tried := self.tried(effective):
-                behavior = even_mixture(behavior, tried, self.explore_any)
+                behavior = even_mixture(behavior, tried, self.try_share(effective))
             selected = sample(behavior, uniform(key))
         elif self.temperature != 1.0 and not self.model.greedy:
             behavior = tempered(logs, self.temperature)
@@ -316,7 +319,7 @@ class Chooser:
                 behavior = restricted_logs(logs, allowed)
                 selected = sample_within(logs, allowed, uniform(key))
         elif tried := self.tried(effective):
-            behavior = even_mixture(logs, tried, self.explore_any)
+            behavior = even_mixture(logs, tried, self.try_share(effective))
             selected = sample(behavior, uniform(key))
         else:
             selected = self.select_menu(effective, logs, key)
@@ -351,13 +354,17 @@ class Chooser:
 
     def tried(self, effective: dict[str, Any]) -> tuple[int, ...]:
         """main-v32: the answers ``explore_any`` picks among at this menu (none: off)."""
-        if not self.explore_any or self.fighting or self.model.greedy:
-            return ()
-        if effective["context"]["interaction"].get("kind") not in EXPLORED:
+        if self.fighting or self.model.greedy or not self.try_share(effective):
             return ()
         potions = {*self.potions[0], *self.potions[1]}
         group = tuple(i for i in range(len(effective["candidates"])) if i not in potions)
         return group if len(group) > 1 else ()
+
+    def try_share(self, effective: dict[str, Any]) -> float:
+        """How often this menu's draw is an even pick: ``explore_any``, or the menu's own
+        share where ``explore_menus`` names it (main-v33); 0 at menus not explored."""
+        kind = str(effective["context"]["interaction"].get("kind"))
+        return self.explore_menus.get(kind, self.explore_any) if kind in EXPLORED else 0.0
 
     def watched(self, effective: dict[str, Any], logs: list[float]) -> dict[str, tuple[int, float]]:
         """``shares`` with this menu's watched answer groups added."""

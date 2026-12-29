@@ -90,6 +90,7 @@ from spireshift.entity_retire import (
     compact_earlier_runs,
     retire,
     retirement,
+    sweep_monomod_helpers,
     tidy_probes,
 )
 from spireshift.entity_round_games import FOLDER as ROUND_GAMES_FOLDER
@@ -1583,6 +1584,28 @@ PLANS["control-v32"] = {
     "train_prefix": "SP1RESH1FTA8FU",
     "continue_from": V32_START,
     "ppo": {**PLANS["control-v31"]["ppo"], **V32_PPO, "policy_minibatch": 512},
+}
+# main-v33 (docs/entity-learning-v33.md): main-v32 with more variety where decks are made.
+# In training games the draw is an even pick among the answers at one card reward in 20 and
+# one campfire in 10 (``explore_menus``); every other menu keeps main-v32's one in 40. Both
+# are live; {} gives main-v32 back. Tests never do this.
+V33_FLAGS = {"explore_menus": {"card_reward_selection": 0.05, "rest_site": 0.1}}
+V33_START = {"area": "artifacts/entity-learning/main-v32", "round": "latest"}
+PLANS["main-v33"] = {
+    **PLANS["main-v32"],
+    **V33_FLAGS,
+    "area": "artifacts/entity-learning/main-v33",
+    "train_prefix": "SP1RESH1FTA8FV",
+    "continue_from": V33_START,
+    "control_run": "control-v33",
+}
+# Short live check of main-v33: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v33"] = {
+    **PLANS["control-v32"],
+    **V33_FLAGS,
+    "area": "artifacts/entity-learning/control-v33",
+    "train_prefix": "SP1RESH1FTA8FW",
+    "continue_from": V33_START,
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -3102,6 +3125,9 @@ class Trainer:
                     f"compacted {len(compacted)} earlier runs, freed {freed / 1e9:.1f} GB",
                     flush=True,
                 )
+            files, freed = sweep_monomod_helpers()
+            if files:
+                print(f"removed {files} leftover game helper files, {freed / 1e9:.1f} GB")
             free = shutil.disk_usage(self.out).free
             if free < float(self.plan.get("min_free_gb", MIN_FREE_GB)) * 1e9:
                 raise ValueError(f"Only {free / 1e9:.1f} GB free on disk; free space first")
@@ -3633,6 +3659,9 @@ class Trainer:
                     head_optimizer,
                 )
                 self.prune(r)
+                if self.out.parent.name == "entity-learning":
+                    # The game processes' leftover /tmp helper copies (entity_retire).
+                    sweep_monomod_helpers()
                 if self.plan.get("tidy_save_failures"):
                     # main-v26: earlier rounds' save-start failure game logs (the reasons stay).
                     tidy_failures(self.out, r)
@@ -4078,6 +4107,10 @@ class Trainer:
             # main-v32: every answer outside fights now and then (Chooser.explore_any).
             tried = float(live.get("explore_any", self.plan["explore_any"]))
             finish = {**finish, **({"explore_any": tried} if tried else {})}
+        if self.plan.get("explore_menus") is not None:
+            # main-v33: more often at some menus (Chooser.explore_menus).
+            menus = dict(live.get("explore_menus", self.plan["explore_menus"]))
+            finish = {**finish, **({"explore_menus": menus} if menus else {})}
         return {"explore_removal": value, **finish} if value else finish
 
     def speedups(self) -> dict[str, Any]:
@@ -5509,6 +5542,16 @@ def v32_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v33_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v33's control checks: every round used the declared shares of tried answers."""
+    problems: list[str] = []
+    for entry in rounds:
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if values.get("explore_menus") != plan["explore_menus"]:
+            problems.append(f"round {entry.get('round')}: the v33 setting is not live")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -5801,6 +5844,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v31_problems(plan, rounds))
     if plan.get("live_faster_learning"):
         problems.extend(v32_problems(plan, rounds))
+    if "explore_menus" in plan:
+        problems.extend(v33_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

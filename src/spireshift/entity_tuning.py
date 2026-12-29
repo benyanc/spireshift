@@ -38,6 +38,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from spireshift.entity_policy import EXPLORED
 from spireshift.entity_ppo import Settings
 
 TUNING_SCHEMA = "entity-live-tuning-v1"
@@ -221,6 +222,11 @@ V32_INTEGERS: dict[str, tuple[int, int]] = {"epochs": (1, 4), "policy_minibatch"
 V32_PLAN = ("explore_any",)
 V32_FIELDS = (*V32_SETTINGS, *V32_INTEGERS, *V32_PLAN)
 TRY_BOUNDS = (0.0, 0.1)
+# main-v33 (docs/entity-learning-v33.md), live in runs whose plan declares it: how often
+# training games try any answer at single menus, in place of ``explore_any`` there
+# (entity_policy.Chooser.explore_menus).
+V33_PLAN = ("explore_menus",)
+MENU_TRY_BOUNDS = (0.0, 0.25)
 RUNS_BOUNDS = (8, 1536)
 SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
@@ -236,6 +242,7 @@ ALL_FIELDS = (
     *V30_FIELDS,
     *V31_FIELDS,
     *V32_FIELDS,
+    *V33_PLAN,
 )
 
 
@@ -313,6 +320,8 @@ def defaults(
         for name in (*V32_SETTINGS, *V32_INTEGERS):
             out[name] = getattr(settings, name)
         out["explore_any"] = float(plan["explore_any"])
+    if "explore_menus" in plan:
+        out["explore_menus"] = dict(plan["explore_menus"])
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
     problems = check(out, out)[1]
@@ -395,6 +404,11 @@ def check_field(name: str, value: Any) -> str | None:
         return None if ok else f"must be a whole number in {V32_INTEGERS[name]}"
     if name == "explore_any":
         return None if within(value, TRY_BOUNDS) else f"must be a number in {TRY_BOUNDS}"
+    if name == "explore_menus":
+        if not isinstance(value, dict) or set(value) - EXPLORED:
+            return f"must map menus {sorted(EXPLORED)} to shares"
+        ok = all(within(v, MENU_TRY_BOUNDS) for v in value.values())
+        return None if ok else f"shares must be numbers in {MENU_TRY_BOUNDS}"
     if name == "runs_per_round":
         ok = isinstance(value, int) and within(value, RUNS_BOUNDS)
         return None if ok else f"must be a whole number in {RUNS_BOUNDS}"
@@ -581,7 +595,7 @@ def apply(
         out["shop_pairs"] = dict(values["shop_pairs"])
     if "ancient_pairs" in values:
         out["ancient_pairs"] = values["ancient_pairs"]
-    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN, *V28_PLAN, *V31_PLAN, *V32_PLAN):
+    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN, *V28_PLAN, *V31_PLAN, *V32_PLAN, *V33_PLAN):
         if name in values:
             out[name] = copy.deepcopy(values[name])
     starts = dict(plan.get("own_fight_starts") or {})

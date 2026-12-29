@@ -311,6 +311,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         # Game speedups (entity_choice_fast, converter v18): exact faster bookkeeping.
         # main-v32: how often a training run tries any answer outside fights.
         explore_any = float(job.get("explore_any") or 0.0) if kind == "run" else 0.0
+        # main-v33: the same at single menus, in place of ``explore_any`` there.
+        explore_menus: dict[str, float] = (
+            dict(job.get("explore_menus") or {}) if kind == "run" else {}
+        )
         speedups = job.get("speedups")
         if speedups not in (None, SPEEDUPS, SPEEDUPS_V2, SPEEDUPS_V3):
             raise ValueError("Declare known game speedups")
@@ -397,7 +401,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 # (Chooser.explore_removal); its recorded probabilities say so. main-v25:
                 # a removal it takes is finished (Chooser.finish_removal); main-v31: with
                 # at least this probability (Chooser.finish_rate); main-v32: every answer
-                # of a menu outside fights is tried now and then (Chooser.explore_any).
+                # of a menu outside fights is tried now and then (Chooser.explore_any);
+                # main-v33: more often at some menus (Chooser.explore_menus).
                 answer = entity(guard)
                 chooser = answer.core.chooser
                 assert isinstance(chooser, Chooser)
@@ -405,9 +410,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 chooser.finish_removal = finish
                 chooser.finish_rate = finish_rate
                 chooser.explore_any = explore_any
+                chooser.explore_menus = explore_menus
                 return answer
 
-            explores = explore or finish or finish_rate or explore_any
+            explores = explore or finish or finish_rate or explore_any or explore_menus
             policy = Switch(None, None, runner if explores else entity)
         else:
             raise ValueError("Declare a full run or a practice fight")
@@ -605,7 +611,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     result.update(status="capped", final_in_fight=now)
                     break
                 t = time.monotonic()
-                if explore_any and policy.player is not None:
+                if (explore_any or explore_menus) and policy.player is not None:
                     drawing = policy.player.core.chooser
                     assert isinstance(drawing, Chooser)
                     drawing.fighting = now

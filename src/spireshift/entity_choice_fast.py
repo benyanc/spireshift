@@ -154,6 +154,7 @@ CHOOSER_FIELDS = frozenset(
         "removing",
         "finish_rate",
         "explore_any",
+        "explore_menus",
         "fighting",
         "skip_single",
         "rests",
