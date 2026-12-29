@@ -1609,6 +1609,31 @@ PLANS["control-v33"] = {
     "train_prefix": "SP1RESH1FTA8FW",
     "continue_from": V33_START,
 }
+# main-v34 (docs/entity-learning-v34.md): main-v33 with a floor under the odds of answers
+# outside fights (``odds_floor``, ``lift_weight``; both live, 0: main-v33). Below 1 in 1,000
+# a bad try no longer pushes an answer down in full, and the answer is lifted back. While
+# many answers are far under it, fight choices are held near their odds (``hold_fights``).
+V34_FLAGS = {"live_odds_floor": True}
+V34_PPO = {"odds_floor": 0.001, "lift_weight": 0.02, "hold_fights": 1.0}
+V34_START = {"area": "artifacts/entity-learning/main-v33", "round": "latest"}
+PLANS["main-v34"] = {
+    **PLANS["main-v33"],
+    **V34_FLAGS,
+    "area": "artifacts/entity-learning/main-v34",
+    "train_prefix": "SP1RESH1FTA8FX",
+    "continue_from": V34_START,
+    "control_run": "control-v34",
+    "ppo": {**PLANS["main-v33"]["ppo"], **V34_PPO},
+}
+# Short live check of main-v34: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v34"] = {
+    **PLANS["control-v33"],
+    **V34_FLAGS,
+    "area": "artifacts/entity-learning/control-v34",
+    "train_prefix": "SP1RESH1FTA8FY",
+    "continue_from": V34_START,
+    "ppo": {**PLANS["control-v33"]["ppo"], **V34_PPO},
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -2615,6 +2640,23 @@ def behaviour_report(deck: dict[str, Any], first: dict[str, Any] | None) -> dict
     rates = behaviour_rates(deck)
     alarms = named_alarms(rates, None if first is None else first.get("rates"))
     return {"rates": rates, "alarms": list(alarms.values()), "alarm_names": list(alarms)}
+
+
+def odds_alarm(report: dict[str, Any], fitted: dict[str, Any]) -> dict[str, Any]:
+    """main-v34: a round's behaviour report, with an alarm when the answers the player likes
+    least are losing all their odds (what main-v33 did unnoticed for 30 rounds)."""
+    from spireshift.entity_direct import collapsed
+
+    odds = (fitted.get("direct") or {}).get("odds_before") or {}
+    if not collapsed(odds):
+        return report
+    share = f"{odds['under_1_in_a_million']:.0%}"
+    text = f"{share} of the menus outside fights have an answer under 1 in a million"
+    return {
+        **report,
+        "alarms": [*report["alarms"], text],
+        "alarm_names": [*report["alarm_names"], "odds:collapsing"],
+    }
 
 
 ALARM_REPEAT = 10
@@ -3660,8 +3702,9 @@ class Trainer:
                     first_rates = next(
                         (x["behaviour"] for x in progress["rounds"] if "behaviour" in x), None
                     )
-                    entry["behaviour"] = behaviour_report(
-                        (entry.get("runs") or {}).get("deck") or {}, first_rates
+                    entry["behaviour"] = odds_alarm(
+                        behaviour_report((entry.get("runs") or {}).get("deck") or {}, first_rates),
+                        entry.get("fit") or {},
                     )
                 progress["rounds"].append(entry)
                 progress.pop("round_in_progress", None)
@@ -5577,6 +5620,19 @@ def v33_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v34_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v34's control checks: the odds floor was live, and answers under it were lifted."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, direct = entry.get("round"), (entry.get("fit") or {}).get("direct") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(values.get(name) != plan["ppo"][name] for name in entity_tuning.V34_SETTINGS):
+            problems.append(f"round {r}: the odds floor is not live")
+        if "mean_lift_loss" not in direct or not (direct.get("odds_before") or {}).get("menus"):
+            problems.append(f"round {r}: no menu was read for the odds floor")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -5871,6 +5927,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v32_problems(plan, rounds))
     if "explore_menus" in plan:
         problems.extend(v33_problems(plan, rounds))
+    if plan.get("live_odds_floor"):
+        problems.extend(v34_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

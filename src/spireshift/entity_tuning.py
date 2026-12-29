@@ -227,6 +227,14 @@ TRY_BOUNDS = (0.0, 0.1)
 # (entity_policy.Chooser.explore_menus).
 V33_PLAN = ("explore_menus",)
 MENU_TRY_BOUNDS = (0.0, 0.25)
+# main-v34 (docs/entity-learning-v34.md), live in runs whose plan declares
+# ``live_odds_floor``: the odds under which an answer outside fights is no longer pushed
+# down for a bad try, and how strongly it is lifted back (entity_ppo.Settings).
+V34_SETTINGS: dict[str, tuple[float, float]] = {
+    "odds_floor": (0.0, 0.01),
+    "lift_weight": (0.0, 1.0),
+    "hold_fights": (0.0, 10.0),
+}
 RUNS_BOUNDS = (8, 1536)
 SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
@@ -243,6 +251,7 @@ ALL_FIELDS = (
     *V31_FIELDS,
     *V32_FIELDS,
     *V33_PLAN,
+    *V34_SETTINGS,
 )
 
 
@@ -322,6 +331,9 @@ def defaults(
         out["explore_any"] = float(plan["explore_any"])
     if "explore_menus" in plan:
         out["explore_menus"] = dict(plan["explore_menus"])
+    if plan.get("live_odds_floor"):
+        for name in V34_SETTINGS:
+            out[name] = getattr(settings, name)
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
     problems = check(out, out)[1]
@@ -399,6 +411,9 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V32_SETTINGS:
         ok = within(value, V32_SETTINGS[name])
         return None if ok else f"must be a number in {V32_SETTINGS[name]}"
+    if name in V34_SETTINGS:
+        ok = within(value, V34_SETTINGS[name])
+        return None if ok else f"must be a number in {V34_SETTINGS[name]}"
     if name in V32_INTEGERS:
         ok = isinstance(value, int) and within(value, V32_INTEGERS[name])
         return None if ok else f"must be a whole number in {V32_INTEGERS[name]}"
@@ -582,6 +597,7 @@ def apply(
                 *V31_SETTINGS,
                 *V32_SETTINGS,
                 *V32_INTEGERS,
+                *V34_SETTINGS,
             )
             if name in values
         },

@@ -261,6 +261,15 @@ class Settings:
     # Without it a tried answer counts for its small policy probability over the mixture's,
     # so trying an answer the player has given up taught it next to nothing. 0: off.
     tried_weight: float = 0.0
+    # main-v34 (docs/entity-learning-v34.md): outside fights, an answer less likely than
+    # this is not pushed down in full for a bad try (``tried_weight``), and is lifted back
+    # toward it with strength ``lift_weight`` (entity_direct.lift_terms). 0: off.
+    odds_floor: float = 0.0
+    lift_weight: float = 0.0
+    # The lift moves the network a long way while many answers are far under the floor, and
+    # fights share that network. In a round that starts so (entity_direct.collapsed), a
+    # fight choice's drift from its odds at the round's start costs this much. 0: off.
+    hold_fights: float = 0.0
     # main-v32: the choices in one update of the policy (0: ``minibatch_steps``, which the
     # critic's own phase keeps). One pass in halves teaches each choice as much as two
     # passes in wholes, for half the work.
@@ -2297,7 +2306,8 @@ def fit(
     judged = [s for s in steps if not s.branch]
     paired = [s for s in steps if s.branch]
     # main-v30: direct pairs learn beside the ordinary choices, not among them.
-    limits = bool(settings.certainty_weight or settings.move_weight)
+    lifts = bool(settings.odds_floor and settings.lift_weight)
+    limits = bool(settings.certainty_weight or settings.move_weight or lifts)
     if (settings.direct_pairs or limits) and not (two_level and settings.decoupled):
         raise ValueError("Direct pairs and the limits need two-level credit and decoupled PPO")
     versus: list[entity_direct.Duel] = []
@@ -2486,13 +2496,21 @@ def fit(
     waited = 0.0
     device_seen: dict[str, float] = {}
     # main-v30 (reports only): the pairs' and the two limits' losses, and pushing pairs.
-    extra_losses: dict[str, list[Tensor]] = {"pair": [], "certainty": [], "movement": []}
+    extra_losses: dict[str, list[Tensor]] = {
+        "pair": [],
+        "certainty": [],
+        "movement": [],
+        "lift": [],
+        "hold": [],
+    }
     pushing: list[int] = []
     gradient_norms: list[Tensor] = []
 
     def make(batch: list[int]) -> Minibatch:
         return minibatch([steps[i] for i in batch], settings, scale, two_level, piece_budget)
 
+    odds = entity_direct.odds_report(menus, [s.discard for s in steps]) if menus is not None else {}
+    holding = lifts and settings.hold_fights > 0 and entity_direct.collapsed(odds)
     for epoch in range(settings.epochs):
         if two_level:
             # Same mix of the two levels in every minibatch.
@@ -2570,7 +2588,12 @@ def fit(
                         max=settings.stale_weight_cap
                     )
                     if least_all is not None:
-                        behavior = torch.maximum(behavior, least_all[at])
+                        least = least_all[at]
+                        if settings.odds_floor:
+                            least = entity_direct.least_counted(
+                                least, adv, joint, settings.odds_floor
+                            )
+                        behavior = torch.maximum(behavior, least)
                     surrogate = behavior * torch.min(
                         ratio * adv, ratio.clamp(1 - settings.clip, 1 + settings.clip) * adv
                     )
@@ -2610,15 +2633,32 @@ def fit(
                             settings.certainty_weight * certain_mean
                             + settings.move_weight * moved_mean
                         )
-                        for name, value in (
-                            ("certainty", certain_mean),
-                            ("movement", moved_mean),
-                        ):
+                        found_limits = [("certainty", certain_mean), ("movement", moved_mean)]
+                        if lifts:
+                            # main-v34: answers the player has all but ruled out come back
+                            # to the floor.
+                            under = entity_direct.lift_terms(
+                                logs[rows], counted.to(device), settings.odds_floor
+                            )
+                            lift_mean = share(under, row_w)
+                            limit_term = limit_term + settings.lift_weight * lift_mean
+                            found_limits.append(("lift", lift_mean))
+                        for name, value in found_limits:
                             part = value.detach()
                             terms[name] = part if name not in terms else terms[name] + part
                     policy_extra = 0.0 if limit_term is None else limit_term
                 else:
                     policy_extra = 0.0
+                if holding and proximal_all is not None:
+                    fights = torch.tensor(
+                        [not steps[here[i]].big_picture for i in positions.tolist()],
+                        device=device,
+                    )
+                    drift = 0.5 * (joint - proximal_all[at]) ** 2
+                    held = share(torch.where(fights, drift, torch.zeros_like(drift)))
+                    policy_extra = policy_extra + settings.hold_fights * held
+                    part = held.detach()
+                    terms["hold"] = part if "hold" not in terms else terms["hold"] + part
                 if critic is not None:
                     # The policy network's own terms, then the critic's on the same piece.
                     own: Tensor = policy_loss - entropy_term + policy_extra
@@ -2753,6 +2793,7 @@ def fit(
         }
         if menus is not None:
             direct["certainty_before"] = entity_direct.certainty_report(menus)
+            direct["odds_before"] = odds
         if versus:
             ends: list[float] = []
             with torch.inference_mode():

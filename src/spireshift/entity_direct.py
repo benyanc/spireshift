@@ -24,8 +24,16 @@ a factor ``exp(move_limit)`` since the round's update began is pushed back. Prob
 under ``MOVE_FLOOR`` count as ``MOVE_FLOOR``: an answer the player had all but given up can
 come back to a few percent in one round, and no further.
 
+**Odds floor (main-v34, docs/entity-learning-v34.md).** Since main-v32 an answer tried in a
+training game counts in full however unlikely the player itself was to give it. So a bad
+result kept pushing its odds down at full strength, where the ordinary push fades with the
+odds, and the movement rule sees nothing under ``MOVE_FLOOR``: in main-v33 the least likely
+card fell from 1 in 10^4 to 1 in 10^69, from where no good result brings it back. An answer
+under ``odds_floor`` is no longer pushed down in full, and is lifted toward the floor with a
+constant strength (``lift_weight``), however far below it is.
+
 A potion's Discard is left out of the certainty rule, as in the entropy (main-v12): being
-sure not to discard is not a habit to undo."""
+sure not to discard is not a habit to undo. It is left out of the odds floor too."""
 
 from __future__ import annotations
 
@@ -171,6 +179,20 @@ def menu_terms(
     return certain, moved
 
 
+def lift_terms(logs: Tensor, counted: Tensor, floor: float) -> Tensor:
+    """Per menu: how far (in log-probability) its answers are under ``floor``, summed. Each
+    answer under it is lifted with the same strength, whatever its distance."""
+    line = math.log(floor)
+    return torch.relu(line - torch.where(counted, logs, torch.full_like(logs, line))).sum(-1)
+
+
+def least_counted(least: Tensor, advantage: Tensor, joint: Tensor, floor: float) -> Tensor:
+    """What each step counts for at least (main-v32's ``tried_weight``): nothing for a bad
+    result of an answer already under ``floor``, whose ordinary push down is next to none."""
+    under = joint.detach() < math.log(floor)
+    return torch.where(under & (advantage < 0), torch.zeros_like(least), least)
+
+
 def limited(step: Prepared) -> bool:
     """Whether the certainty and movement rules read a step: an ordinary choice outside
     fights, answered in one menu."""
@@ -212,6 +234,31 @@ def certainty_report(rows: Sequence[np.ndarray | None]) -> dict[str, Any]:
         "menus": len(tops),
         **{f"above_{100 * p:g}%": round(float((tops > p).mean()), 4) for p in NEAR_CERTAIN},
     }
+
+
+def odds_report(rows: Sequence[np.ndarray | None], discards: Sequence[tuple[int, ...]]) -> Any:
+    """How unlikely the least likely answer outside fights was when the update began: the
+    median over menus as a power of ten, and the share of menus with one under 1 in a
+    million. Potion Discards are left out."""
+    least = []
+    for row, gone in zip(rows, discards, strict=True):
+        if row is not None and len(kept := np.delete(row, [i for i in gone if i < len(row)])) > 1:
+            least.append(float(kept.min()) / math.log(10))
+    if not least:
+        return {"menus": 0}
+    return {
+        "menus": len(least),
+        "least_likely_power_of_ten": round(float(np.median(least)), 2),
+        "under_1_in_a_million": round(float((np.array(least) < -6).mean()), 4),
+    }
+
+
+COLLAPSED = 0.1  # the share of menus with an answer under 1 in a million
+
+
+def collapsed(odds: dict[str, Any]) -> bool:
+    """Whether many menus outside fights hold an answer the player has all but ruled out."""
+    return bool(odds.get("under_1_in_a_million", 0.0) > COLLAPSED)
 
 
 def duel_report(rows: Sequence[Duel], ends: Sequence[float], scale: float) -> dict[str, Any]:
