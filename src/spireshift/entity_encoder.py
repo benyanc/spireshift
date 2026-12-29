@@ -156,10 +156,11 @@ class Packed:
     """One decision's encoding stored in about a third of the memory, exactly recoverable.
 
     Rows are grouped by token, so ``token_index`` is kept as a row count per token;
-    table rows fit 16 bits (``TABLE_ROWS`` is 2**16); a decision uses few distinct
-    weights, so each is kept as an 8-bit code into its own float32 table. ``encoded``
-    rebuilds the identical arrays. A decision that does not fit this layout is kept
-    whole in ``raw``.
+    the hashed table rows fit 16 bits (``TABLE_ROWS`` is 2**16) and the few rows past them
+    (main-v31's added facts, ``FACT_ROWS``) are kept as 16-bit offsets with their places in
+    ``high``; a decision uses few distinct weights, so each is kept as an 8-bit code into
+    its own float32 table. ``encoded`` rebuilds the identical arrays. A
+    decision that does not fit this layout is kept whole in ``raw``.
     """
 
     raw: Encoded | None
@@ -170,6 +171,7 @@ class Packed:
     weight_table: NDArray[np.float32] | None = None
     weight_code: NDArray[np.uint8] | None = None
     small: tuple[NDArray[np.int32], ...] = ()
+    high: NDArray[np.int32] | None = None  # places in ``table_row`` that count from TABLE_ROWS
 
     @property
     def answers(self) -> int:
@@ -183,11 +185,14 @@ class Packed:
         assert self.weight_table is not None and self.weight_code is not None
         tokens = self.state_tokens + self.action_tokens
         own, owner, reference_token, reference_slot = self.small
+        table_row = self.table_row.astype(np.int32)
+        if self.high is not None:
+            table_row[self.high] += TABLE_ROWS
         return Encoded(
             self.state_tokens,
             self.action_tokens,
             np.repeat(np.arange(tokens, dtype=np.int32), self.rows_per_token.astype(np.int64)),
-            self.table_row.astype(np.int32),
+            table_row,
             self.weight_table[self.weight_code],
             own,
             owner,
@@ -201,10 +206,16 @@ class Packed:
 
 
 def pack_encoded(encoded: Encoded | Packed) -> Packed:
-    """The compact form of one decision's encoding; checked to rebuild exactly."""
+    """The compact form of one decision's encoding; checked to rebuild exactly.
+
+    main-v31 and main-v32 kept about two decisions in three whole, because their added facts
+    use rows past 16 bits; one saved that way is made compact here too."""
     if isinstance(encoded, Packed):
-        return encoded
-    whole = Packed(encoded)
+        if encoded.raw is None:
+            return encoded
+        whole, encoded = encoded, encoded.raw
+    else:
+        whole = Packed(encoded)
     tokens = encoded.state_tokens + encoded.action_tokens
     index = encoded.token_index
     if (
@@ -215,7 +226,7 @@ def pack_encoded(encoded: Encoded | Packed) -> Packed:
         or (index.size > 1 and bool(np.any(np.diff(index) < 0)))
         or (
             encoded.table_row.size
-            and (encoded.table_row.min() < 0 or encoded.table_row.max() > 0xFFFF)
+            and (encoded.table_row.min() < 0 or encoded.table_row.max() >= 2 * TABLE_ROWS)
         )
     ):
         return whole
@@ -223,15 +234,17 @@ def pack_encoded(encoded: Encoded | Packed) -> Packed:
     table, code = np.unique(encoded.weight, return_inverse=True)
     if counts.size and counts.max() > 0xFFFF or table.size > 256:
         return whole
+    high = np.flatnonzero(encoded.table_row >= TABLE_ROWS).astype(np.int32)
     packed = Packed(
         None,
         encoded.state_tokens,
         encoded.action_tokens,
         counts.astype(np.uint16),
-        encoded.table_row.astype(np.uint16),
+        (encoded.table_row % TABLE_ROWS).astype(np.uint16),
         table.astype(np.float32),
         code.reshape(-1).astype(np.uint8),
         (encoded.own_slot, encoded.owner_slot, encoded.reference_token, encoded.reference_slot),
+        high if high.size else None,
     )
     rebuilt = packed.encoded()
     for name in ENCODED_ARRAYS:

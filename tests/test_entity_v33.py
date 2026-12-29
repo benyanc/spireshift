@@ -3,6 +3,8 @@ rewards and campfires than at the other menus outside fights."""
 
 from __future__ import annotations
 
+import dataclasses
+import pickle
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,13 +15,19 @@ torch = pytest.importorskip("torch")
 
 from spireshift import entity_tuning  # noqa: E402
 from spireshift.entity_choice_fast import CHOOSER_FIELDS  # noqa: E402
+from spireshift.entity_encoder import (  # noqa: E402
+    FACT_ROWS,
+    TABLE_ROWS,
+    Packed,
+    pack_encoded,
+)
 from spireshift.entity_model import new_model  # noqa: E402
 from spireshift.entity_policy import Chooser, Player  # noqa: E402
 from spireshift.entity_ppo import Settings  # noqa: E402
 from spireshift.entity_training import PLANS, Trainer, v33_problems  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_entity_learning import SMALL  # noqa: E402
+from test_entity_learning import SMALL, play  # noqa: E402
 
 MENUS = {"card_reward_selection": 0.05, "rest_site": 0.1}
 
@@ -94,3 +102,25 @@ def test_the_control_check_reads_the_live_shares() -> None:
     entry: dict[str, Any] = {"round": 1, "tuning": {"values": {"explore_menus": MENUS}}}
     assert v33_problems(plan, [entry]) == []
     assert len(v33_problems(plan, [{"round": 1}])) == 1
+
+
+def test_added_facts_no_longer_keep_an_encoding_whole() -> None:
+    """main-v31's facts use table rows past 16 bits; the compact form holds them too."""
+    answers = play(Player(new_model(SMALL, 7)), 5, seed="0")
+    e = next(e for s in answers.steps for e in s.encoded if e.table_row.size > 8)
+    table_row = e.table_row.copy()
+    table_row[[1, 5, -1]] = TABLE_ROWS, TABLE_ROWS + 7, TABLE_ROWS + FACT_ROWS - 1
+    facts = dataclasses.replace(e, table_row=table_row)
+    packed = pack_encoded(facts)
+    assert packed.raw is None and packed.high is not None and packed.high.size == 3
+    assert packed.same(facts) and pickle.loads(pickle.dumps(packed)).same(facts)
+    assert pack_encoded(packed) is packed
+    # One kept whole by an earlier version becomes compact, and is still the same.
+    again = pack_encoded(Packed(facts))
+    assert again.raw is None and again.same(facts)
+    # Rows that fit take no extra field, and rows past the layout are kept whole.
+    assert pack_encoded(e).high is None
+    table_row = table_row.copy()
+    table_row[0] = 2 * TABLE_ROWS
+    past = dataclasses.replace(e, table_row=table_row)
+    assert pack_encoded(past).raw is past
