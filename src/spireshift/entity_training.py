@@ -98,6 +98,7 @@ from spireshift.entity_round_games import SCHEMA as ROUND_GAMES_SCHEMA
 from spireshift.entity_round_games import (
     GameWriter,
     RoundGames,
+    SavedGame,
     difference,
     move_cut_off_probe,
     set_aside,
@@ -3004,15 +3005,19 @@ class Launched:
         # Games return compressed (entity_game.packed_episode); saved games read back on
         # a restart are already whole.
         results = [
-            self.whole_game(i, r) if isinstance(r, bytes) else r
+            self.whole_game(i, r) if isinstance(r, bytes | SavedGame) else r
             for i, r in enumerate(f.result() for f in self.futures)
         ]
         self.finish_writing()
         return results
 
-    def whole_game(self, index: int, held: bytes) -> dict[str, Any]:
+    def whole_game(self, index: int, held: bytes | SavedGame) -> dict[str, Any]:
         """The game ``held`` in memory; when that copy no longer matches its checksum, the
         same game's saved file, which must match its own. Neither whole: the run stops."""
+        if isinstance(held, SavedGame):
+            if self.games is None:
+                raise ValueError("a saved game without its round's folder")
+            return self.games.whole(held.index)
         try:
             return unpack(held)
         except ValueError:
@@ -3896,7 +3901,7 @@ class Trainer:
         futures = [submitted[i] for i in range(len(jobs))]
         writer = None
         if games is not None:
-            writer = GameWriter(games, {f: i for i, f in enumerate(futures)})
+            writer = GameWriter(games, {f: i for i, f in enumerate(futures)}, futures)
             writer.start()
         return Launched(
             r, label, play_id, first, count, kinds, futures, began, played, games, writer
@@ -3982,7 +3987,7 @@ class Trainer:
         record.setdefault("resumes", []).append(resumed)
         progress[key] = record
         atomic_json(progress_path, progress)
-        writer = GameWriter(games, fresh)
+        writer = GameWriter(games, fresh, futures)
         writer.start()
         first, last = record["worlds"]
         print(
