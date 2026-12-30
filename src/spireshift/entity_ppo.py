@@ -54,7 +54,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from spireshift import entity_direct
+from spireshift import entity_direct, entity_scores
 from spireshift.entity_encoder import Encoded, Packed, encode, pack_encoded
 from spireshift.entity_model import (
     LENGTH_STEP,
@@ -275,6 +275,14 @@ class Settings:
     # ``near_share``; the rest is the whole run's. The critic does not see matching cards, so
     # near-term credit, which leans on its forecast, would miss what they are worth.
     theme_near_share: float = 0.0
+    # main-v36 (docs/entity-learning-v36.md, entity_scores): at a card reward up to act
+    # ``score_last_act`` the critic forecasts the run after every offered answer, and the
+    # update pulls the player's odds toward the answers it prefers, with this weight against
+    # an ordinary choice. ``score_temperature``: the forecast gap (0.01: one floor) worth a
+    # factor e in the odds. The choice keeps its usual credit too. 0: off (main-v35).
+    score_weight: float = 0.0
+    score_temperature: float = 0.05
+    score_last_act: int = 2
     # main-v32: the choices in one update of the policy (0: ``minibatch_steps``, which the
     # critic's own phase keeps). One pass in halves teaches each choice as much as two
     # passes in wholes, for half the work.
@@ -319,6 +327,8 @@ class Prepared:
     versus: Prepared | None = None
     gap: float = 0.0
     themed: bool = False  # main-v35: a themed game's card reward showing its theme
+    # main-v36: the critic's forecast after each Take or Skip answer (answer, value).
+    scores: tuple[tuple[int, float], ...] = ()
 
 
 # Every this-many shipped encodings, the learner re-encodes the recorded menu and
@@ -687,6 +697,7 @@ def prepare(
     pair_results: list[dict[str, Any]] | None = None,
     shadow: Scorer | None = None,
     policy_scores: Scorer | None = None,
+    library: dict[str, Any] | None = None,
 ) -> list[Prepared]:
     """Take each recorded menu's exact encoding, then compute GAE advantages and returns.
 
@@ -694,6 +705,10 @@ def prepare(
     floor's average result over recent rounds, ``starts`` names this round's pair starts
     (seed and frame index) whose candidate credits go to ``credits``, ``credit_report``
     receives the fallback decision per act and ``pair_results`` every compared pair.
+
+    main-v36 (``settings.score_weight``): card rewards get the critic's forecast for each of
+    their answers (``entity_scores.score_rewards``). ``library`` holds the cards' texts as
+    decks show them, by name; this round's decks are added to it.
 
     ``accuracy`` (main-v16, reports only) receives, for every choice outside fights of
     an ordinary game, its act, floor, menu kind, target and the critic's value read
@@ -756,6 +771,18 @@ def prepare(
     compared = branch_credit(branches, bootstrap, settings, report, marked, pair_results)
     if settings.pairs_teach:
         prepared.extend(compared)
+    if settings.score_weight:
+        from spireshift.entity_scores import score_rewards
+
+        scored = score_rewards(
+            [(steps, e) for steps, e, _, _ in per_episode if e.get("kind") == "run"],
+            value_of,
+            encoder,
+            {} if library is None else library,
+            settings.score_last_act,
+        )
+        if credit_report is not None:
+            credit_report["scores"] = scored
     if settings.critic_lam is not None:
         if settings.credit != "two_level":
             raise ValueError("main-v17 credit needs two-level credit")
@@ -2608,6 +2635,7 @@ def fit(
         "movement": [],
         "lift": [],
         "hold": [],
+        "score": [],
     }
     pushing: list[int] = []
     gradient_norms: list[Tensor] = []
@@ -2616,6 +2644,12 @@ def fit(
         return minibatch([steps[i] for i in batch], settings, scale, two_level, piece_budget)
 
     odds = entity_direct.odds_report(menus, [s.discard for s in steps]) if menus is not None else {}
+    if settings.score_weight and menus is None:
+        raise ValueError("Scored card rewards need the limits' menus (main-v30)")
+    # main-v36: what the scored card rewards' odds are pulled toward.
+    aims = entity_scores.targets_of(steps, menus, settings) if menus is not None else []
+    aimed_at = any(aim is not None for aim in aims)
+    asked = entity_scores.score_report(menus, steps) if menus is not None and aimed_at else {}
     holding = lifts and settings.hold_fights > 0 and entity_direct.collapsed(odds)
     for epoch in range(settings.epochs):
         if two_level:
@@ -2752,6 +2786,21 @@ def fit(
                             lift_mean = share(under, row_w)
                             limit_term = limit_term + settings.lift_weight * lift_mean
                             found_limits.append(("lift", lift_mean))
+                        aimed = [k for k, j in enumerate(kept) if aims[mine[j]] is not None]
+                        if aimed:
+                            # main-v36: card rewards' odds go toward the critic's favourites.
+                            table = np.zeros((len(aimed), logs.shape[1]), dtype=np.float32)
+                            for k, row_at in enumerate(aimed):
+                                aim = aims[mine[kept[row_at]]]
+                                assert aim is not None
+                                table[k, : len(aim)] = aim
+                            spots = rows[torch.tensor(aimed, device=device)]
+                            apart = entity_scores.score_terms(
+                                logs[spots], torch.from_numpy(table).to(device)
+                            )
+                            score_mean = share(apart, None if piece_w is None else piece_w[spots])
+                            limit_term = limit_term + settings.score_weight * score_mean
+                            found_limits.append(("score", score_mean))
                         for name, value in found_limits:
                             part = value.detach()
                             terms[name] = part if name not in terms else terms[name] + part
@@ -2903,6 +2952,8 @@ def fit(
         if menus is not None:
             direct["certainty_before"] = entity_direct.certainty_report(menus)
             direct["odds_before"] = odds
+        if asked:
+            direct["scores_before"] = asked
         if versus:
             ends: list[float] = []
             with torch.inference_mode():

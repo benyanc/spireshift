@@ -853,6 +853,8 @@ def test_only_main_v6_to_v9_declare_cycle_guard_v3() -> None:
         "control-v33",
         "control-v34",
         "control-v35",
+        "main-v36",
+        "control-v36",
     }
     assert all(PLANS[n]["cycle_guard"] == "v3" for n in later)
     assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n not in later)
@@ -930,6 +932,8 @@ def test_main_v7_is_main_v6_with_projection_v4_host_v61_and_game_build_v62() -> 
                 "control-v33",
                 "control-v34",
                 "control-v35",
+                "main-v36",
+                "control-v36",
             )
         )
     assert v7["continue_from"] == {**v6["continue_from"], "area": v6["area"]}

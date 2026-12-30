@@ -48,7 +48,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from spireshift import entity_themes, entity_tuning
+from spireshift import entity_scores, entity_themes, entity_tuning
 from spireshift.entity_adapter import identity as adapter_identity
 from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3
 from spireshift.entity_encoder import (
@@ -1666,6 +1666,32 @@ PLANS["control-v35"] = {
     "continue_from": V35_START,
     "ppo": {**PLANS["control-v34"]["ppo"], **V35_PPO},
 }
+# main-v36 (docs/entity-learning-v36.md): main-v35 with card rewards in Acts 1 and 2 also
+# taught by the critic's forecast for every offered answer (entity_scores), not only by how
+# the game went after the one taken. All live; score_weight 0 gives main-v35 back.
+# The weight is large because these are one choice in a hundred and the pull is gentle: on
+# saved games 1 did nothing, and 30 or 100 moved the odds little further than 10.
+V36_FLAGS = {"card_scores": True}
+V36_PPO = {"score_weight": 10.0, "score_temperature": 0.05, "score_last_act": 2}
+V36_START = {"area": "artifacts/entity-learning/main-v35", "round": "latest"}
+PLANS["main-v36"] = {
+    **PLANS["main-v35"],
+    **V36_FLAGS,
+    "area": "artifacts/entity-learning/main-v36",
+    "train_prefix": "SP1RESH1FTA8GB",
+    "continue_from": V36_START,
+    "control_run": "control-v36",
+    "ppo": {**PLANS["main-v35"]["ppo"], **V36_PPO},
+}
+# Short live check of main-v36: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v36"] = {
+    **PLANS["control-v35"],
+    **V36_FLAGS,
+    "area": "artifacts/entity-learning/control-v36",
+    "train_prefix": "SP1RESH1FTA8GC",
+    "continue_from": V36_START,
+    "ppo": {**PLANS["control-v35"]["ppo"], **V36_PPO},
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -2382,6 +2408,7 @@ def save_themes(folder: Path, r: int, episodes: Sequence[dict[str, Any]]) -> Non
 
 
 CREDIT_DIR = "credit-check"
+CARD_TEXTS = "card-texts.json"  # main-v36 (entity_scores)
 FLOOR_MINIMUM = 20  # choices a floor needs for its own average (else its act's)
 
 
@@ -3572,6 +3599,12 @@ class Trainer:
                 credits: dict[str, Any] = {}
                 credit_report: dict[str, Any] = {}
                 pair_results: list[dict[str, Any]] = []
+                # main-v36: every card's text as decks show it, kept from round to round.
+                library = (
+                    entity_scores.load_library(self.out / CARD_TEXTS)
+                    if self.plan.get("card_scores")
+                    else None
+                )
                 steps = prepare(
                     clean,
                     value_function(model if critic is None else critic, device),
@@ -3590,7 +3623,10 @@ class Trainer:
                     policy_scores=scores(model, device)
                     if shadow is not None and settings.pair_head_mix > 0.0
                     else None,
+                    library=library,
                 )
+                if library:
+                    atomic_json(self.out / CARD_TEXTS, library)
                 holdout: set[int] = set()
                 if own_phase and self.plan.get("themes"):
                     save_themes(self.out / HISTORY_DIR, r, clean)
@@ -5746,6 +5782,25 @@ def v35_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v36_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v36's control checks: the settings were live, most card rewards of the first acts
+    were scored, and the update read them."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, direct = entry.get("round"), (entry.get("fit") or {}).get("direct") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(values.get(name) != plan["ppo"][name] for name in entity_tuning.V36_FIELDS):
+            problems.append(f"round {r}: the card scores are not live")
+        made = (entry.get("credit") or {}).get("scores") or {}
+        if not made.get("scored") or not made.get("mean_spread"):
+            problems.append(f"round {r}: no card reward was scored")
+        if "mean_score_loss" not in direct or not (direct.get("scores_before") or {}).get(
+            "rewards"
+        ):
+            problems.append(f"round {r}: the update read no scored card reward")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -6044,6 +6099,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v34_problems(plan, rounds))
     if plan.get("themes"):
         problems.extend(v35_problems(plan, rounds))
+    if plan.get("card_scores"):
+        problems.extend(v36_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

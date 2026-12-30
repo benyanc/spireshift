@@ -241,6 +241,15 @@ V34_SETTINGS: dict[str, tuple[float, float]] = {
 V35_PLAN: dict[str, tuple[float, float]] = {"theme_share": (0.0, 0.5), "theme_rate": (0.0, 0.75)}
 V35_SETTINGS: dict[str, tuple[float, float]] = {"theme_near_share": (0.0, 1.0)}
 V35_FIELDS = (*V35_PLAN, *V35_SETTINGS)
+# main-v36 (docs/entity-learning-v36.md), live in runs whose plan declares ``card_scores``:
+# how strongly card rewards are pulled toward the critic's favourites (0: off), the forecast
+# gap worth a factor e in the odds, and the last act it is done in (entity_ppo.Settings).
+V36_SETTINGS: dict[str, tuple[float, float]] = {
+    "score_weight": (0.0, 100.0),
+    "score_temperature": (0.005, 1.0),
+}
+V36_INTEGERS: dict[str, tuple[int, int]] = {"score_last_act": (1, 3)}
+V36_FIELDS = (*V36_SETTINGS, *V36_INTEGERS)
 RUNS_BOUNDS = (8, 1536)
 SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
@@ -259,6 +268,7 @@ ALL_FIELDS = (
     *V33_PLAN,
     *V34_SETTINGS,
     *V35_FIELDS,
+    *V36_FIELDS,
 )
 
 
@@ -346,6 +356,9 @@ def defaults(
             out[name] = float(plan[name])
         for name in V35_SETTINGS:
             out[name] = getattr(settings, name)
+    if plan.get("card_scores"):
+        for name in V36_FIELDS:
+            out[name] = getattr(settings, name)
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
     problems = check(out, out)[1]
@@ -429,6 +442,12 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V35_FIELDS:
         bounds = {**V35_PLAN, **V35_SETTINGS}[name]
         return None if within(value, bounds) else f"must be a number in {bounds}"
+    if name in V36_SETTINGS:
+        ok = within(value, V36_SETTINGS[name])
+        return None if ok else f"must be a number in {V36_SETTINGS[name]}"
+    if name in V36_INTEGERS:
+        ok = isinstance(value, int) and within(value, V36_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V36_INTEGERS[name]}"
     if name in V32_INTEGERS:
         ok = isinstance(value, int) and within(value, V32_INTEGERS[name])
         return None if ok else f"must be a whole number in {V32_INTEGERS[name]}"
@@ -614,6 +633,7 @@ def apply(
                 *V32_INTEGERS,
                 *V34_SETTINGS,
                 *V35_SETTINGS,
+                *V36_FIELDS,
             )
             if name in values
         },
