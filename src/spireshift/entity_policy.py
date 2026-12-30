@@ -27,6 +27,7 @@ from spireshift.core.manifest import manifest_identifier
 from spireshift.engine_neural import validate_public_input
 from spireshift.entity_encoder import Encoded, encoder_for
 from spireshift.entity_model import EntityPolicy, collate, model_identity
+from spireshift.entity_themes import FORCED, OWN, reward_key, theme_answers
 from spireshift.native_cycle_guard_v2 import CycleGuard
 from spireshift.native_win4_plan import AnswerPolicy
 
@@ -237,6 +238,15 @@ class Chooser:
     # main-v33: that probability at single menus of ``EXPLORED``, in place of
     # ``explore_any`` there (menu kind to share). Never changed in place. Empty: off.
     explore_menus: dict[str, float] = field(default_factory=dict)
+    # main-v35 (entity_themes): this training game's card theme ("": none). At a card reward
+    # outside fights showing cards of the theme, a coin with chance ``theme_rate`` decides
+    # whether the game takes one of them (an even pick) or the player answers as always. One
+    # toss per reward (``theme_seen``, replaced, never changed in place); the probability of
+    # the whole mixture is recorded. ``theme_pick``: how this menu was answered ("": no toss).
+    theme: str = ""
+    theme_rate: float = 0.0
+    theme_seen: frozenset[str] = frozenset()
+    theme_pick: str = ""
     fighting: bool = True
     # The current menu's Rest answers at a rest site offering Smith (main-v19).
     rests: tuple[int, ...] = ()
@@ -299,6 +309,7 @@ class Chooser:
         self.skips = skip_answers(effective)
         self.smiths = smith_answers(effective)
         self.shares = self.watched(effective, logs)
+        self.theme_pick = ""
         behavior = logs
         if self.explore_removal and self.removals and not self.model.greedy:
             behavior = removal_mixture(logs, self.removals, self.explore_removal)
@@ -318,6 +329,17 @@ class Chooser:
             else:
                 behavior = restricted_logs(logs, allowed)
                 selected = sample_within(logs, allowed, uniform(key))
+        elif themed := self.theme_offers(effective):
+            if tried := self.tried(effective):
+                behavior = even_mixture(logs, tried, self.try_share(effective))
+            own = behavior
+            behavior = even_mixture(own, themed, self.theme_rate)
+            if uniform(f"{key}|theme") < self.theme_rate:
+                selected = themed[int(uniform(f"{key}|theme-card") * len(themed))]
+                self.theme_pick = FORCED
+            else:
+                selected = sample(own, uniform(key))
+                self.theme_pick = OWN
         elif tried := self.tried(effective):
             behavior = even_mixture(logs, tried, self.try_share(effective))
             selected = sample(behavior, uniform(key))
@@ -351,6 +373,17 @@ class Chooser:
             "draw_key": key,
             "optimizer_updates": 0,
         }
+
+    def theme_offers(self, effective: dict[str, Any]) -> tuple[int, ...]:
+        """main-v35: the answers taking a card of this game's theme, at a card reward whose
+        coin has not been tossed yet; none anywhere else, in fights or in tests."""
+        if not self.theme or not self.theme_rate or self.fighting or self.model.greedy:
+            return ()
+        found = theme_answers(effective, self.theme)
+        if not found or (reward := reward_key(effective)) in self.theme_seen:
+            return ()
+        self.theme_seen = self.theme_seen | {reward}
+        return found
 
     def tried(self, effective: dict[str, Any]) -> tuple[int, ...]:
         """main-v32: the answers ``explore_any`` picks among at this menu (none: off)."""
@@ -1283,6 +1316,10 @@ class EntityAnswer(AnswerPolicy):
             if last.draw:
                 # main-v26: the situation this step's draw was keyed by (reports only).
                 self.facts["draw"] = last.draw
+            if themed := self.scored().theme_pick:
+                # main-v35: a themed game's card reward showing its theme, and who answered
+                # it: the coin ("forced") or the player ("own").
+                self.facts["theme"] = themed
         self.last = last
         return choice
 

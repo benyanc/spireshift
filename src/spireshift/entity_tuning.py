@@ -235,6 +235,12 @@ V34_SETTINGS: dict[str, tuple[float, float]] = {
     "lift_weight": (0.0, 1.0),
     "hold_fights": (0.0, 10.0),
 }
+# main-v35 (docs/entity-learning-v35.md), live in runs whose plan declares ``themes``: the
+# share of training games with a card theme, the coin's chance at a card reward showing it
+# (entity_themes), and the near-term share of those rewards' credit (entity_ppo.Settings).
+V35_PLAN: dict[str, tuple[float, float]] = {"theme_share": (0.0, 0.5), "theme_rate": (0.0, 0.75)}
+V35_SETTINGS: dict[str, tuple[float, float]] = {"theme_near_share": (0.0, 1.0)}
+V35_FIELDS = (*V35_PLAN, *V35_SETTINGS)
 RUNS_BOUNDS = (8, 1536)
 SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
@@ -252,6 +258,7 @@ ALL_FIELDS = (
     *V32_FIELDS,
     *V33_PLAN,
     *V34_SETTINGS,
+    *V35_FIELDS,
 )
 
 
@@ -334,6 +341,11 @@ def defaults(
     if plan.get("live_odds_floor"):
         for name in V34_SETTINGS:
             out[name] = getattr(settings, name)
+    if plan.get("themes"):
+        for name in V35_PLAN:
+            out[name] = float(plan[name])
+        for name in V35_SETTINGS:
+            out[name] = getattr(settings, name)
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
     problems = check(out, out)[1]
@@ -414,6 +426,9 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V34_SETTINGS:
         ok = within(value, V34_SETTINGS[name])
         return None if ok else f"must be a number in {V34_SETTINGS[name]}"
+    if name in V35_FIELDS:
+        bounds = {**V35_PLAN, **V35_SETTINGS}[name]
+        return None if within(value, bounds) else f"must be a number in {bounds}"
     if name in V32_INTEGERS:
         ok = isinstance(value, int) and within(value, V32_INTEGERS[name])
         return None if ok else f"must be a whole number in {V32_INTEGERS[name]}"
@@ -598,6 +613,7 @@ def apply(
                 *V32_SETTINGS,
                 *V32_INTEGERS,
                 *V34_SETTINGS,
+                *V35_SETTINGS,
             )
             if name in values
         },
@@ -611,7 +627,16 @@ def apply(
         out["shop_pairs"] = dict(values["shop_pairs"])
     if "ancient_pairs" in values:
         out["ancient_pairs"] = values["ancient_pairs"]
-    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN, *V28_PLAN, *V31_PLAN, *V32_PLAN, *V33_PLAN):
+    for name in (
+        *V19_PLAN,
+        *V20_PLAN,
+        *V21_PLAN,
+        *V28_PLAN,
+        *V31_PLAN,
+        *V32_PLAN,
+        *V33_PLAN,
+        *V35_PLAN,
+    ):
         if name in values:
             out[name] = copy.deepcopy(values[name])
     starts = dict(plan.get("own_fight_starts") or {})

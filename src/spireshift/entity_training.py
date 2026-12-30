@@ -39,6 +39,7 @@ import shutil
 import statistics
 import time
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -47,7 +48,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from spireshift import entity_tuning
+from spireshift import entity_themes, entity_tuning
 from spireshift.entity_adapter import identity as adapter_identity
 from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3
 from spireshift.entity_encoder import (
@@ -1634,6 +1635,37 @@ PLANS["control-v34"] = {
     "continue_from": V34_START,
     "ppo": {**PLANS["control-v33"]["ppo"], **V34_PPO},
 }
+# main-v35 (docs/entity-learning-v35.md): main-v34 with training games built around a card
+# theme (entity_themes): a quarter of a round's games have one of three themes, and at a card
+# reward showing it a coin takes one of its cards half the time. Those rewards are judged by
+# the whole run (``theme_near_share`` 0). All live; theme_share 0 gives main-v34 back.
+V35_FLAGS = {
+    "themes": ["self-damage", "block", "exhaust"],
+    "theme_share": 0.25,
+    "theme_rate": 0.5,
+}
+V35_PPO = {"theme_near_share": 0.0}
+V35_START = {"area": "artifacts/entity-learning/main-v34", "round": "latest"}
+PLANS["main-v35"] = {
+    **PLANS["main-v34"],
+    **V35_FLAGS,
+    "area": "artifacts/entity-learning/main-v35",
+    "train_prefix": "SP1RESH1FTA8FZ",
+    "continue_from": V35_START,
+    "control_run": "control-v35",
+    "ppo": {**PLANS["main-v34"]["ppo"], **V35_PPO},
+}
+# Short live check of main-v35: the same start, two tiny rounds. Nothing is promoted. Half of
+# its few games have a theme, so that every theme is played.
+PLANS["control-v35"] = {
+    **PLANS["control-v34"],
+    **V35_FLAGS,
+    "theme_share": 0.5,
+    "area": "artifacts/entity-learning/control-v35",
+    "train_prefix": "SP1RESH1FTA8GA",
+    "continue_from": V35_START,
+    "ppo": {**PLANS["control-v34"]["ppo"], **V35_PPO},
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1674,6 +1706,9 @@ def write_choice_log(path: Path, games: list[dict[str, Any]]) -> None:
             "completed_acts": g.get("completed_acts"),
             "ending": ending_fight(g),
             "choices": g.get("choice_log"),
+            # main-v35: a themed training game's theme, and the deck at the game's end.
+            **({"theme": g["theme"]} if g.get("theme") else {}),
+            **({"final_deck": g["final_deck"]} if g.get("final_deck") else {}),
             # main-v20: every fight's act, floor, type, potions held at its start and at
             # its end (or its last turn), and whether it was won (reports only).
             "fight_potions": [
@@ -2332,6 +2367,20 @@ LOW_DISK = "low_disk"
 DRIFT = "smith_cancel_drift"
 DRIFT_ROUNDS = 5
 HISTORY_DIR = "critic-history"
+
+
+def save_themes(folder: Path, r: int, episodes: Sequence[dict[str, Any]]) -> None:
+    """main-v35 (reports only): beside a round's kept critic examples, which name their game by
+    its number in the round, each full run's seed and card theme ("": none). Kept as long."""
+    rows = {
+        str(i): {"seed": e.get("seed"), "theme": e.get("theme") or ""}
+        for i, e in enumerate(episodes)
+        if e.get("kind") == "run"
+    }
+    folder.mkdir(exist_ok=True)
+    atomic_json(folder / f"r{r:04d}.themes.json", rows)
+
+
 CREDIT_DIR = "credit-check"
 FLOOR_MINIMUM = 20  # choices a floor needs for its own average (else its act's)
 
@@ -3484,11 +3533,14 @@ class Trainer:
                 # prepared rather than being held through the update.
                 runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
                 fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
+                # main-v35: the headline is the ordinary games'; themed games have their own.
                 summaries: dict[str, Any] = {
-                    "runs": run_summary(runs),
+                    "runs": run_summary([x for x in runs if not x.get("theme")]),
                     "fights": fight_summary([x for x, _ in fights], [k for _, k in fights]),
                     "timing": timing(results),
                 }
+                if self.plan.get("themes"):
+                    summaries["themes"] = entity_themes.theme_report(runs, self.plan["themes"])
                 if self.plan.get("choice_log"):
                     write_choice_log(self.out / "choice-log" / f"{launched.label}.json.gz", runs)
                 if self.plan.get("practice_log"):
@@ -3540,6 +3592,8 @@ class Trainer:
                     else None,
                 )
                 holdout: set[int] = set()
+                if own_phase and self.plan.get("themes"):
+                    save_themes(self.out / HISTORY_DIR, r, clean)
                 if own_phase:
                     runs_here = [i for i, e in enumerate(clean) if e.get("kind") == "run"]
                     held = max(1, round(settings.critic_holdout * len(runs_here)))
@@ -3639,6 +3693,7 @@ class Trainer:
                     "label": launched.label,
                     "worlds": [first, first + count - 1],
                     "runs": summaries["runs"],
+                    **({"themes": summaries["themes"]} if "themes" in summaries else {}),
                     "fights": summaries["fights"],
                     "fit": work,
                     "timing": summaries["timing"],
@@ -3742,6 +3797,8 @@ class Trainer:
                     launched.games.remove()  # the update that used them is saved
                 if self.plan.get("console") == "short":
                     print(short_round(entry), flush=True)
+                    if any(row["games"] for row in (entry.get("themes") or {}).values()):
+                        print(entity_themes.theme_line(entry["themes"]), flush=True)
                     for alarm in shown_alarms(progress["rounds"]):
                         print(f"  ALERT r{r}: {alarm}", flush=True)
                     if tuned is not None and (tuned["changed"] or tuned["problems"]):
@@ -3889,6 +3946,7 @@ class Trainer:
         progress[key]["label"] = label
         atomic_json(progress_path, progress)
         rng = random.Random(f"entity-{self.name}-round-{label}")
+        themed = self.themed_games(progress, count, label)
         jobs: list[dict[str, Any]] = []
         kinds: list[str] = []
         for i, seed in enumerate(train_worlds):
@@ -3906,6 +3964,7 @@ class Trainer:
                     **self.fight_rule(),
                     "choice_log": bool(self.plan.get("choice_log")),
                     **self.exploration(progress),
+                    **themed[i],
                     # main-v12: the first few runs of a round keep their whole record.
                     "keep_record": i < self.plan.get("kept_records", 0),
                 }
@@ -4156,6 +4215,24 @@ class Trainer:
         if isinstance(raw, dict) and raw.get(entity_tuning.STOP_FIELD) is True:
             raw[entity_tuning.STOP_FIELD] = False
             atomic_json(path, raw)
+
+    def themed_games(
+        self, progress: dict[str, Any], count: int, label: str
+    ) -> list[dict[str, Any]]:
+        """main-v35: what each of a round's training games plays by (entity_themes): most
+        play as always, ``theme_share`` of them have a card theme."""
+        if not self.plan.get("themes"):
+            return [{} for _ in range(count)]
+        live = (progress.get("live_tuning") or {}).get("applied") or {}
+        share = float(live.get("theme_share", self.plan["theme_share"]))
+        rate = float(live.get("theme_rate", self.plan["theme_rate"]))
+        given = entity_themes.assign(
+            self.plan["themes"], share if rate else 0.0, count, f"{self.name}-{label}"
+        )
+        return [
+            {"final_deck": True, **({"theme": name, "theme_rate": rate} if name else {})}
+            for name in given
+        ]
 
     def exploration(self, progress: dict[str, Any]) -> dict[str, Any]:
         """main-v19: a training run's removal exploration (Chooser.explore_removal), the
@@ -4423,6 +4500,7 @@ class Trainer:
                 **self.fight_rule(),
                 "choice_log": bool(self.plan.get("choice_log")),
                 "keep_record": i <= self.plan.get("kept_test_records", 0),
+                **({"final_deck": True} if self.plan.get("themes") else {}),
             }
             for i, seed in enumerate(seeds, 1)
         ]
@@ -4434,6 +4512,16 @@ class Trainer:
             "model_id": weights["model_id"],
             "panel": label,
             **run_summary(results),
+            # main-v35: how far the test's decks match each theme (tests never have one).
+            **(
+                {
+                    "theme_matching": {
+                        name: entity_themes.matching(results, name) for name in self.plan["themes"]
+                    }
+                }
+                if self.plan.get("themes")
+                else {}
+            ),
             "games_detail": [
                 {
                     **{
@@ -4595,6 +4683,7 @@ class Trainer:
         old = self.out / HISTORY_DIR / f"r{r - HISTORY_KEEP:04d}.pkl"
         if old.exists():
             old.unlink()
+        old.with_suffix(".themes.json").unlink(missing_ok=True)
 
     def check_credit(
         self,
@@ -5633,6 +5722,30 @@ def v34_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v35_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v35's control checks: the theme settings were live, themed games were played and
+    took cards of their theme, and their rewards were judged by the whole run."""
+    problems: list[str] = []
+    for entry in rounds:
+        r = entry.get("round")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(name not in values for name in entity_tuning.V35_FIELDS):
+            problems.append(f"round {r}: the theme settings are not live")
+        themes = entry.get("themes") or {}
+        if set(themes) != set(plan["themes"]) or not all(x["games"] for x in themes.values()):
+            problems.append(f"round {r}: not every theme was played")
+        if not any(x.get("decks") for x in themes.values()):
+            problems.append(f"round {r}: no themed game recorded its deck")
+        credit = (entry.get("credit") or {}).get("themes") or {}
+        if credit.get("near_share") != plan["ppo"]["theme_near_share"]:
+            problems.append(f"round {r}: the theme rewards had no credit of their own")
+    rows = [x for entry in rounds for x in (entry.get("themes") or {}).values()]
+    forced, own = (sum(x[k] for x in rows) for k in ("forced_picks", "own_answers"))
+    if not forced or not own:
+        problems.append(f"theme rewards: {forced} forced picks and {own} answers of its own")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -5929,6 +6042,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v33_problems(plan, rounds))
     if plan.get("live_odds_floor"):
         problems.extend(v34_problems(plan, rounds))
+    if plan.get("themes"):
+        problems.extend(v35_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

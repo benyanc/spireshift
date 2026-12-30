@@ -270,6 +270,11 @@ class Settings:
     # fights share that network. In a round that starts so (entity_direct.collapsed), a
     # fight choice's drift from its odds at the round's start costs this much. 0: off.
     hold_fights: float = 0.0
+    # main-v35 (docs/entity-learning-v35.md): a themed training game's card rewards that show
+    # its theme (entity_themes) get this share of the near-term credit in place of
+    # ``near_share``; the rest is the whole run's. The critic does not see matching cards, so
+    # near-term credit, which leans on its forecast, would miss what they are worth.
+    theme_near_share: float = 0.0
     # main-v32: the choices in one update of the policy (0: ``minibatch_steps``, which the
     # critic's own phase keeps). One pass in halves teaches each choice as much as two
     # passes in wholes, for half the work.
@@ -313,6 +318,7 @@ class Prepared:
     # answer's result minus the other's.
     versus: Prepared | None = None
     gap: float = 0.0
+    themed: bool = False  # main-v35: a themed game's card reward showing its theme
 
 
 # Every this-many shipped encodings, the learner re-encodes the recorded menu and
@@ -889,7 +895,8 @@ def credit_v17(
     errors: dict[Any, list[tuple[float, float | None]]] = {}
     totals: dict[str, list[float]] = {}  # "act:floor" -> [choices, sum of targets] (runs)
     for steps, episode, next_facts, index in per_episode:
-        run = episode.get("kind") == "run"
+        # main-v35: themed games stay out of the floor averages and the critic-or-floor choice.
+        run = episode.get("kind") == "run" and not episode.get("theme")
         rewards = episode_rewards(
             episode, next_facts, settings.hp_reward, settings.death_credit, settings.max_hp_reward
         )
@@ -980,6 +987,7 @@ def credit_v17(
         credit_report["shadow"] = shadow_work
     use_shadow = shadow is not None and settings.credit_critic == "shadow"
     out: list[Prepared] = []
+    themes = ThemeCredit(settings)
     for n, row in enumerate(rows):
         steps, episode, values, floors = row["steps"], row["episode"], row["values"], row["floors"]
         fighting = row["fighting"]
@@ -1003,6 +1011,8 @@ def credit_v17(
                 split[t] if head[t] is None else (1 - mix) * split[t] + mix * head[t]
                 for t in range(len(split))
             ]
+        if episode.get("theme"):
+            split = themes.picks(row, split, chosen)
         auxiliary = auxiliary_targets(episode, row["next_facts"])
         for t, step in enumerate(steps):
             # Fight chains do not depend on ``run_lam`` or the values outside fights, so
@@ -1024,10 +1034,95 @@ def credit_v17(
                         step.behavior_value,
                     )
                 )
+        if episode.get("kind") == "run":
+            themes.add(episode, steps)
         if starts and credits is not None:
             record_credits(row, settings, starts, credits)
         out.extend(steps)
+    settled = themes.settle()
+    if credit_report is not None and settled:
+        credit_report["themes"] = settled
     return out
+
+
+THEME_MINIMUM = 20  # themed choices an act needs for its own average
+
+
+class ThemeCredit:
+    """main-v35: credit in themed games.
+
+    Their card rewards showing the theme are judged mainly by the whole run
+    (``Settings.theme_near_share``). And a themed game is expected to go worse than the
+    critic forecasts, because later rewards will force cards on it too. That is no fault of
+    the choice at hand, so in each act the themed games' choices are measured against their
+    own average (the theme rewards against theirs), moved to the ordinary games' average.
+    Forced and own answers share one average: what is left is whether taking the theme's
+    card went better or worse than the player's own answer."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.groups: dict[str, dict[Any, list[Prepared]]] = {"theme": {}, "other": {}}
+        self.ordinary: dict[Any, list[float]] = {}
+        self.forced: list[Prepared] = []
+
+    def picks(
+        self, row: dict[str, Any], split: list[float], big_values: Sequence[float]
+    ) -> list[float]:
+        """The game's advantages with its theme rewards' credit in place."""
+        facts = [s["facts"] for s in row["episode"]["steps"]]
+        if not any(f.get("theme") for f in facts):
+            return split
+        own = blended_advantages(
+            row["rewards"],
+            row["values"],
+            row["last"],
+            row["fighting"],
+            replace(self.settings, near_share=self.settings.theme_near_share),
+            big_values,
+        )
+        return [own[t] if f.get("theme") else split[t] for t, f in enumerate(facts)]
+
+    def add(self, episode: dict[str, Any], steps: Sequence[Prepared]) -> None:
+        for step, recorded in zip(steps, episode["steps"], strict=True):
+            if not step.big_picture:
+                continue
+            facts = recorded["facts"]
+            if not episode.get("theme"):
+                self.ordinary.setdefault(facts.get("act"), []).append(step.advantage)
+                continue
+            step.themed = bool(facts.get("theme"))
+            group = self.groups["theme" if step.themed else "other"]
+            group.setdefault(facts.get("act"), []).append(step)
+            if facts.get("theme") == "forced":
+                self.forced.append(step)
+
+    def settle(self) -> dict[str, Any]:
+        """Move every group to the ordinary games' average; what was moved, for the record."""
+        if not any(self.groups.values()):
+            return {}
+        everything = [x for found in self.ordinary.values() for x in found]
+        report: dict[str, Any] = {"near_share": self.settings.theme_near_share}
+        for name, acts in self.groups.items():
+            whole = mean_or_zero([s.advantage for found in acts.values() for s in found])
+            moved: dict[str, Any] = {}
+            for act, found in sorted(acts.items(), key=lambda kv: str(kv[0])):
+                enough = len(found) >= THEME_MINIMUM
+                here = mean_or_zero([s.advantage for s in found]) if enough else whole
+                base = self.ordinary.get(act) or []
+                usual = mean_or_zero(base if len(base) >= THEME_MINIMUM else everything)
+                for s in found:
+                    s.advantage += usual - here
+                moved[str(act)] = {"choices": len(found), "moved": round(usual - here, 5)}
+            report[name] = moved
+        report["forced"] = {
+            "choices": len(self.forced),
+            "mean_credit": round(mean_or_zero([s.advantage for s in self.forced]), 5),
+        }
+        return report
+
+
+def mean_or_zero(values: Sequence[float]) -> float:
+    return math.fsum(values) / len(values) if values else 0.0
 
 
 def death_report(episodes: Sequence[dict[str, Any]], settings: Settings) -> dict[str, Any]:
@@ -2090,6 +2185,9 @@ class Minibatch:
     discard_weight: Tensor | None = None
     # main-v32 (``tried_weight``): the least each step counts for. None: no floor.
     least: Tensor | None = None
+    # main-v35: the most each step counts for: 1 at a themed game's theme rewards, where the
+    # player's own answers are drawn about half as often as it wants them. None: the cap.
+    most: Tensor | None = None
 
 
 def grouped_step(step: Prepared) -> bool:
@@ -2169,6 +2267,14 @@ def minibatch(
         if not settings.tried_weight
         else torch.tensor(
             [settings.tried_weight if s.big_picture and not s.in_fight else 0.0 for s in chunk]
+        ),
+        None
+        if not any(s.themed for s in chunk)
+        else torch.tensor(
+            [
+                min(1.0, settings.stale_weight_cap) if s.themed else settings.stale_weight_cap
+                for s in chunk
+            ]
         ),
     )
 
@@ -2560,6 +2666,7 @@ def fit(
                 None if item.discard_weight is None else item.discard_weight.to(device)
             )
             least_all = None if item.least is None else item.least.to(device)
+            most_all = None if item.most is None else item.most.to(device)
             joint_all = torch.zeros(count, device=device)
             entropy_all = torch.zeros(count, device=device)
             terms: dict[str, Tensor] = {}
@@ -2587,6 +2694,8 @@ def fit(
                     behavior = torch.exp(proximal_all[at] - old).clamp(
                         max=settings.stale_weight_cap
                     )
+                    if most_all is not None:
+                        behavior = torch.minimum(behavior, most_all[at])
                     if least_all is not None:
                         least = least_all[at]
                         if settings.odds_floor:

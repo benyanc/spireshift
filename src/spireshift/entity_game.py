@@ -63,6 +63,7 @@ from spireshift.entity_policy import (
     replay_core,
 )
 from spireshift.entity_pooled_game import PooledGame
+from spireshift.entity_themes import deck_names
 from spireshift.native_cycle_guard_v2 import CycleGuard, using_cycle_guard
 from spireshift.native_cycle_guard_v3 import new_guard
 from spireshift.native_win4_plan import AnswerPolicy
@@ -315,6 +316,9 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         explore_menus: dict[str, float] = (
             dict(job.get("explore_menus") or {}) if kind == "run" else {}
         )
+        # main-v35: this training game's card theme (entity_themes); its forced card picks.
+        theme = str(job.get("theme") or "") if kind == "run" else ""
+        theme_rate = float(job["theme_rate"]) if theme else 0.0
         speedups = job.get("speedups")
         if speedups not in (None, SPEEDUPS, SPEEDUPS_V2, SPEEDUPS_V3):
             raise ValueError("Declare known game speedups")
@@ -411,9 +415,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                 chooser.finish_rate = finish_rate
                 chooser.explore_any = explore_any
                 chooser.explore_menus = explore_menus
+                chooser.theme, chooser.theme_rate = theme, theme_rate
                 return answer
 
-            explores = explore or finish or finish_rate or explore_any or explore_menus
+            explores = explore or finish or finish_rate or explore_any or explore_menus or theme
             policy = Switch(None, None, runner if explores else entity)
         else:
             raise ValueError("Declare a full run or a practice fight")
@@ -469,6 +474,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         choices: dict[str, int] = {}
         # main-v12: what a full run was offered and chose outside fights (reports only).
         choice_log: list[dict[str, Any]] | None = [] if job.get("choice_log") else None
+        shown_deck: dict[str, Any] | None = None  # main-v35: the last screen outside fights
         after_smith = after_removal = False
         # main-v22 (reports only): the card a branch game upgraded after answering Smith
         # at its branch menu ("cancel" when it cancelled), for Smith-or-Rest pair reports.
@@ -611,7 +617,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     result.update(status="capped", final_in_fight=now)
                     break
                 t = time.monotonic()
-                if (explore_any or explore_menus) and policy.player is not None:
+                if (explore_any or explore_menus or theme) and policy.player is not None:
                     drawing = policy.player.core.chooser
                     assert isinstance(drawing, Chooser)
                     drawing.fighting = now
@@ -637,7 +643,14 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                             choices, public, choice["action_index"], after_removal
                         )
                         if choice_log is not None:
-                            log_choice(choice_log, public, choice["action_index"])
+                            log_choice(
+                                choice_log,
+                                public,
+                                choice["action_index"],
+                                str(policy.player.facts.get("theme") or ""),
+                            )
+                        if job.get("final_deck"):
+                            shown_deck = public
                     if tracer is not None:
                         tracer.add(public, choice, now)
                 binding = frame["actions"][choice["action_index"]]
@@ -724,6 +737,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "choices": finished_choices(choices),
             **({} if job.get("greedy") else policy_shares(answer)),
             **({} if choice_log is None else {"choice_log": choice_log}),
+            **({"theme": theme} if theme else {}),
+            **({} if shown_deck is None else {"final_deck": deck_names(shown_deck)}),
             **(
                 {"branch": {**job["branch"], "weight": getattr(answer, "weight", None)}}
                 if "branch" in job
@@ -909,7 +924,9 @@ def boss_deck(public: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def log_choice(log: list[dict[str, Any]], public: dict[str, Any], index: int) -> None:
+def log_choice(
+    log: list[dict[str, Any]], public: dict[str, Any], index: int, theme: str = ""
+) -> None:
     """One row per answered menu outside fights of a logged kind: where, what was on
     offer (answer labels, and the cards a card menu showed) and the answer given.
     Reports only: nothing here is ever an input or a training target."""
@@ -925,6 +942,8 @@ def log_choice(log: list[dict[str, Any]], public: dict[str, Any], index: int) ->
         "kind": kind,
         "answers": labels,
         "chosen": labels[index] if 0 <= index < len(labels) else None,
+        # main-v35: a themed game's theme reward, answered by the coin or by the player.
+        **({"theme": theme} if theme else {}),
     }
     cards = (interaction.get("content") or {}).get("surface", {}).get("cards")
     if isinstance(cards, list) and cards and kind != "card_selection":
