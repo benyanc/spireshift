@@ -230,7 +230,11 @@ class Switch:
                 if self.source.planning or self.source.core.pending is not None:
                     raise ValueError("A fight start cannot fall inside an unfinished answer")
                 navigation = self.source.core.chooser.navigation
-                if "effective_digest" in self.start:
+                if "lent" in self.start:
+                    # main-v39: the fight has a human's deck, so no recorded screen exists
+                    # for it; the map screen before it was checked as every replay is.
+                    pass
+                elif "effective_digest" in self.start:
                     # A start from the player's own recorded game: the guarded menu at the
                     # start must be the recorded one, after every recorded answer replayed.
                     chooser = self.source.core.chooser
@@ -425,6 +429,16 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         # Save starts (entity_save_start): a side game loads its source game's room-entry
         # save and carries over the replay bookkeeping as it stood there.
         resume = job.get("resume")
+        if job.get("lent") is not None:
+            # main-v39: a practice fight with a human's deck exists only from the save: a
+            # full replay would play the player's own deck under the human's name.
+            from spireshift.entity_boss_decks import swapped
+
+            if resume is None or "lent" not in job["start"]:
+                raise ValueError("A fight with a lent deck starts from a room-entry save")
+            lent = job["lent"]
+            save = swapped(resume["save"], lent["arm"], lent["human"], lent["salt"])
+            resume = {**resume, "save": save}
         carried: dict[str, Any] | None = None
         if resume is not None:
             from spireshift.entity_save_start import adopt_prefix, unpack_state
@@ -1122,7 +1136,9 @@ def count_choice(
 
 
 def start_key(start: dict[str, Any]) -> str:
-    return f"{start['seed']}#{start['index']}"
+    # main-v39: fights with lent decks from one start are only alike within one deck.
+    lent = f"|{start['lent']}" if "lent" in start else ""
+    return f"{start['seed']}#{start['index']}{lent}"
 
 
 def serialize(step: Step) -> dict[str, Any]:

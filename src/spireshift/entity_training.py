@@ -48,7 +48,13 @@ from typing import Any
 import numpy as np
 import torch
 
-from spireshift import entity_decks, entity_scores, entity_themes, entity_tuning
+from spireshift import (
+    entity_boss_decks,
+    entity_decks,
+    entity_scores,
+    entity_themes,
+    entity_tuning,
+)
 from spireshift.entity_adapter import identity as adapter_identity
 from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3
 from spireshift.entity_encoder import (
@@ -1750,6 +1756,39 @@ PLANS["control-v38"] = {
     "area": "artifacts/entity-learning/control-v38",
     "train_prefix": "SP1RESH1FTA8GG",
     "ppo": {**PLANS["control-v37"]["ppo"], **V38_PPO},
+}
+# main-v39 (docs/entity-learning-v39.md): main-v38 without its deck lessons, which changed no
+# test, and with much more practice against the Act 3 bosses: 50 of a round's boss starts
+# are fought again with three human decks each, twice per deck, every fight with new
+# shuffles (entity_boss_decks). The human runs are from other Ascensions than 8, whose decks
+# the boss test uses. ``lent_starts`` is live; 0 plays none.
+V39_FLAGS = {
+    "deck_lessons": False,
+    "deck_steady": False,
+    "lent_starts": 50,
+    "lent_decks": 3,
+    "lent_tries": 2,
+    "lent_pool": entity_boss_decks.POOL,
+}
+V39_START = {"area": "artifacts/entity-learning/main-v38", "round": "latest"}
+PLANS["main-v39"] = {
+    **PLANS["main-v38"],
+    **V39_FLAGS,
+    "area": "artifacts/entity-learning/main-v39",
+    "train_prefix": "SP1RESH1FTA8GH",
+    "continue_from": V39_START,
+    "control_run": "control-v39",
+}
+# Short live check of main-v39: the same start, two tiny rounds. Nothing is promoted. Its few
+# games seldom reach Act 3, so its boss starts are ones main-v38 saved.
+PLANS["control-v39"] = {
+    **PLANS["control-v38"],
+    **V39_FLAGS,
+    "lent_starts": 4,
+    "lent_from": entity_boss_decks.CONTROL_STARTS,
+    "area": "artifacts/entity-learning/control-v39",
+    "train_prefix": "SP1RESH1FTA8GI",
+    "continue_from": V39_START,
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -3749,6 +3788,10 @@ class Trainer:
                     work["decks"] = entity_decks.fit_lessons(
                         model, ema, lessons, held_menus, settings, device, seed=r
                     )
+                    if device.type == "mps":
+                        # The lessons' cached GPU buffers fit no later step: kept, they
+                        # sat under the critic's own and raised main-v38's peak by 1-4 GB.
+                        torch.mps.empty_cache()
                 del lessons, held_menus
                 critic_work = None
                 if own_phase and critic is not None and critic_optimizer is not None:
@@ -4387,6 +4430,12 @@ class Trainer:
         facts: dict[str, Any] = {"damage_facts": True} if self.plan.get("damage_facts") else {}
         return {k: str(self.plan[k]) for k in names if self.plan.get(k) is not None} | facts
 
+    def lent_pool(self) -> dict[str, list[dict[str, Any]]]:
+        """main-v39: the human builds lent to practice fights, read once."""
+        if not hasattr(self, "lent_builds"):
+            self.lent_builds = entity_boss_decks.load_pool(self.root / self.plan["lent_pool"])
+        return self.lent_builds
+
     def own_jobs(
         self, jobs: list[dict[str, Any]], kinds: list[str], r: int, label: str, play_path: Path
     ) -> dict[str, Any] | None:
@@ -4421,6 +4470,21 @@ class Trainer:
                     }
                 )
                 kinds.append(f"own-{s['type']}:{s['act']}")
+        if self.plan.get("lent_pool"):
+            starts = sources.get("lent_fights") or []
+            if self.plan.get("lent_from"):  # the control run's: main-v38's saved starts
+                saved = json.loads((self.root / self.plan["lent_from"]).read_text())
+                starts = saved["starts"][: self.plan["lent_starts"]]
+            lent = entity_boss_decks.lent_jobs(
+                starts,
+                self.lent_pool(),
+                int(self.plan["lent_decks"]),
+                int(self.plan["lent_tries"]),
+                f"{self.name}-{label}",
+                label,
+            )
+            jobs.extend({**common, **job} for job in lent)
+            kinds.extend("own-lent:3" for _ in lent)
         horizon = self.plan.get("branch_horizon", "boss")
         # main-v13: potion pairs are scored at the end of the next elite or boss fight plus
         # the critic's value there ("potion_score": "elite_boss"), with "potion_replays"
@@ -5954,6 +6018,27 @@ def v38_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v39_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v39's control checks: the declared fights with human decks were played, none
+    failed, and some were neither all won nor all lost by failing to fight."""
+    wanted = plan["lent_starts"] * plan["lent_decks"] * plan["lent_tries"]
+    played = [
+        row
+        for entry in rounds
+        if (row := ((entry.get("own_fights") or {}).get("lent") or {}).get("act3"))
+    ]
+    if not played:
+        return ["no practice fight was played with a human deck"]
+    problems = []
+    if played[-1]["fights"] != wanted:
+        problems.append(f"{played[-1]['fights']} fights with human decks, not {wanted}")
+    if any(row["failed"] for row in played):
+        problems.append("a practice fight with a human deck failed")
+    if any((entry.get("fit") or {}).get("decks") for entry in rounds):
+        problems.append("the deck lessons still ran")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -6258,6 +6343,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v37_problems(plan, rounds))
     if plan.get("deck_steady"):
         problems.extend(v38_problems(plan, rounds))
+    if "lent_starts" in plan:
+        problems.extend(v39_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

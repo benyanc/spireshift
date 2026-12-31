@@ -270,6 +270,10 @@ V37_FIELDS = (*V37_SETTINGS, *V37_INTEGERS)
 V38_SETTINGS: dict[str, tuple[float, float]] = {"deck_steady": (0.0, 20.0)}
 V38_INTEGERS: dict[str, tuple[int, int]] = {"deck_closing": (0, 200)}
 V38_FIELDS = (*V38_SETTINGS, *V38_INTEGERS)
+# main-v39 (docs/entity-learning-v39.md), live in runs whose plan declares it: how many of
+# a round's Act 3 boss starts are fought again with human decks (0: none).
+V39_PLAN = ("lent_starts",)
+LENT_BOUNDS = (0, 200)
 RUNS_BOUNDS = (8, 1536)
 SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
@@ -291,6 +295,7 @@ ALL_FIELDS = (
     *V36_FIELDS,
     *V37_FIELDS,
     *V38_FIELDS,
+    *V39_PLAN,
 )
 
 
@@ -389,6 +394,8 @@ def defaults(
             out[name] = getattr(settings, name)
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
+    if "lent_starts" in plan:
+        out["lent_starts"] = int(plan["lent_starts"] or 0)
     problems = check(out, out)[1]
     if problems:
         raise ValueError(f"The declared live settings are out of bounds: {problems}")
@@ -491,6 +498,9 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V32_INTEGERS:
         ok = isinstance(value, int) and within(value, V32_INTEGERS[name])
         return None if ok else f"must be a whole number in {V32_INTEGERS[name]}"
+    if name == "lent_starts":
+        ok = isinstance(value, int) and within(value, LENT_BOUNDS)
+        return None if ok else f"must be a whole number in {LENT_BOUNDS}"
     if name == "explore_any":
         return None if within(value, TRY_BOUNDS) else f"must be a number in {TRY_BOUNDS}"
     if name == "explore_menus":
@@ -698,6 +708,7 @@ def apply(
         *V32_PLAN,
         *V33_PLAN,
         *V35_PLAN,
+        *V39_PLAN,
     ):
         if name in values:
             out[name] = copy.deepcopy(values[name])

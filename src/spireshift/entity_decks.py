@@ -321,7 +321,7 @@ def fit_lessons(
     on average, its learning rate fades out, and it closes with ``deck_closing``
     updates that only put the other choices back. A fifth of the anchors are kept out of
     the updates and measure what the step did to choices it was not shown."""
-    from spireshift.entity_ppo import ema_update
+    from spireshift.entity_ppo import DRAIN_EVERY, drain, ema_update
 
     if not lessons or not settings.deck_rate:
         return {"lessons": 0, "updates": 0}
@@ -366,6 +366,7 @@ def fit_lessons(
 
     model.train()
     found: list[Tensor] = []
+    memory: dict[str, float] = {}  # reports only: the step's GPU memory
     planned = settings.deck_passes * -(-len(lessons) // LESSONS_PER_UPDATE)
     for _ in range(settings.deck_passes):
         order = list(lessons)
@@ -381,6 +382,8 @@ def fit_lessons(
             rate = settings.deck_rate * min(1.0, (len(found) + 1) / WARM_UP)
             norm = update(rate * (1 - len(found) / planned) if steady else rate)
             found.append(torch.stack((apart, change, moved, norm)).detach())
+            if len(found) % DRAIN_EVERY == 0:
+                drain(device, memory)
     closing = settings.deck_closing if steady and kinds and settings.deck_anchor else 0
     for n in range(closing):
         optimizer.zero_grad(set_to_none=True)
@@ -398,6 +401,7 @@ def fit_lessons(
         "mean_loss": round(losses[0], 5),
         "mean_change_loss": round(losses[1], 5),
         "mean_gradient_norm": round(losses[3], 4),
+        **{k: round(v, 3) for k, v in memory.items()},
         **held_report(model, [anchors[i] for i in sample], [start[i] for i in sample], device),
         "seconds": round(time.monotonic() - began, 1),
     }

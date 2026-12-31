@@ -500,6 +500,28 @@ def select_sources(
                     if tries and int(tries) > 1 and temperature != 1.0:
                         extra["temperature"] = temperature
                 fights.append(make_start(g, t, type=kind, **extra))
+    lent_starts = int(plan.get("lent_starts") or 0)
+    if lent_starts:
+        # main-v39: Act 3 boss starts to fight again with human decks, drawn as the boss
+        # practice starts are, one per game.
+        here = [
+            (g, t)
+            for g in games
+            for t in fight_starts(g)
+            if g["steps"][t]["facts"].get("encounter") == "boss"
+            and g["steps"][t]["facts"].get("act") == 3
+            and boss_at(g, t) is not None
+        ]
+        weights = [start_weight(rates, g, t, {}) if weighted else 1.0 for g, t in here]
+        lent = [
+            {**s, "boss": boss_key(fight)[1]}
+            for g, t in weighted_sample(here, weights, min(lent_starts, len(here)), rng)
+            if (s := make_start(g, t, type="boss"))["map_row"] is not None
+            and (fight := boss_at(g, t)) is not None
+        ]
+        if len(lent) < lent_starts:
+            shortfall["lent:act3"] = lent_starts - len(lent)
+        report["lent_fights"] = lent
     branches: list[dict[str, Any]] = []
     rest_hp = plan.get("rest_site_hp")
     plain = bool(plan.get("no_potion_pairs"))

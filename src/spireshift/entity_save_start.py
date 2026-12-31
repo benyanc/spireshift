@@ -399,7 +399,8 @@ def episode_from_save(job: dict[str, Any]) -> bytes:
         probe = Path(job["out"]) / "probes" / job["tag"]
         if probe.exists():
             os.replace(probe, aside / "probe")
-        result = episode({k: v for k, v in job.items() if k != "resume"})
+        if "lent" not in job:  # main-v39: a lent deck exists only in the save
+            result = episode({k: v for k, v in job.items() if k != "resume"})
     return pack(result)
 
 
