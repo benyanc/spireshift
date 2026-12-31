@@ -250,6 +250,21 @@ V36_SETTINGS: dict[str, tuple[float, float]] = {
 }
 V36_INTEGERS: dict[str, tuple[int, int]] = {"score_last_act": (1, 3)}
 V36_FIELDS = (*V36_SETTINGS, *V36_INTEGERS)
+# main-v37 (docs/entity-learning-v37.md), live in runs whose plan declares ``deck_lessons``:
+# the lessons that show one card offer behind several decks (entity_ppo.Settings).
+V37_SETTINGS: dict[str, tuple[float, float]] = {
+    "deck_rate": (0.0, 1e-3),
+    "deck_temperature": (0.002, 1.0),
+    "deck_change_weight": (0.0, 10.0),
+    "deck_anchor": (0.0, 10.0),
+}
+V37_INTEGERS: dict[str, tuple[int, int]] = {
+    "deck_offers": (1, 5000),
+    "deck_others": (1, 5),
+    "deck_passes": (1, 5),
+    "deck_last_act": (1, 3),
+}
+V37_FIELDS = (*V37_SETTINGS, *V37_INTEGERS)
 RUNS_BOUNDS = (8, 1536)
 SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
@@ -269,6 +284,7 @@ ALL_FIELDS = (
     *V34_SETTINGS,
     *V35_FIELDS,
     *V36_FIELDS,
+    *V37_FIELDS,
 )
 
 
@@ -359,6 +375,9 @@ def defaults(
     if plan.get("card_scores"):
         for name in V36_FIELDS:
             out[name] = getattr(settings, name)
+    if plan.get("deck_lessons"):
+        for name in V37_FIELDS:
+            out[name] = getattr(settings, name)
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
     problems = check(out, out)[1]
@@ -448,6 +467,12 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V36_INTEGERS:
         ok = isinstance(value, int) and within(value, V36_INTEGERS[name])
         return None if ok else f"must be a whole number in {V36_INTEGERS[name]}"
+    if name in V37_SETTINGS:
+        ok = within(value, V37_SETTINGS[name])
+        return None if ok else f"must be a number in {V37_SETTINGS[name]}"
+    if name in V37_INTEGERS:
+        ok = isinstance(value, int) and within(value, V37_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V37_INTEGERS[name]}"
     if name in V32_INTEGERS:
         ok = isinstance(value, int) and within(value, V32_INTEGERS[name])
         return None if ok else f"must be a whole number in {V32_INTEGERS[name]}"
@@ -634,6 +659,7 @@ def apply(
                 *V34_SETTINGS,
                 *V35_SETTINGS,
                 *V36_FIELDS,
+                *V37_FIELDS,
             )
             if name in values
         },

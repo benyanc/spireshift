@@ -283,6 +283,21 @@ class Settings:
     score_weight: float = 0.0
     score_temperature: float = 0.05
     score_last_act: int = 2
+    # main-v37 (docs/entity-learning-v37.md, entity_decks): after the round's own update,
+    # ``deck_offers`` of its card rewards up to act ``deck_last_act`` are taught behind their
+    # own deck and ``deck_others`` decks of other games, ``deck_passes`` times over: odds in
+    # proportion to e to the forecast / ``deck_temperature``, and between decks
+    # (``deck_change_weight``) the change in the odds the forecasts ask for.
+    # ``deck_anchor`` holds the round's other choices where they are; ``deck_rate`` is this
+    # step's own learning rate (0: off, main-v36).
+    deck_rate: float = 0.0
+    deck_temperature: float = 0.005
+    deck_change_weight: float = 0.3
+    deck_anchor: float = 5.0
+    deck_offers: int = 1000
+    deck_others: int = 2
+    deck_passes: int = 2
+    deck_last_act: int = 1
     # main-v32: the choices in one update of the policy (0: ``minibatch_steps``, which the
     # critic's own phase keeps). One pass in halves teaches each choice as much as two
     # passes in wholes, for half the work.

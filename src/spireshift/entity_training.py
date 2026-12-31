@@ -48,7 +48,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from spireshift import entity_scores, entity_themes, entity_tuning
+from spireshift import entity_decks, entity_scores, entity_themes, entity_tuning
 from spireshift.entity_adapter import identity as adapter_identity
 from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3
 from spireshift.entity_encoder import (
@@ -1691,6 +1691,44 @@ PLANS["control-v36"] = {
     "train_prefix": "SP1RESH1FTA8GC",
     "continue_from": V36_START,
     "ppo": {**PLANS["control-v35"]["ppo"], **V36_PPO},
+}
+# main-v37 (docs/entity-learning-v37.md): main-v36 with Act 1 card offers taught behind their
+# own deck and other games' decks (entity_decks), by the average of the critic's forecasts and
+# the last critics' of main-v35 and main-v34. The earlier pull (score_weight) is off: it
+# taught cards' average worth only, and in Act 2 forecasters do not agree with each other.
+V37_FLAGS = {
+    "deck_lessons": True,
+    "deck_judges": ("artifacts/entity-learning/main-v35", "artifacts/entity-learning/main-v34"),
+}
+V37_PPO = {
+    "score_weight": 0.0,
+    "deck_rate": 5e-5,
+    "deck_temperature": 0.005,
+    "deck_change_weight": 0.3,
+    "deck_anchor": 5.0,
+    "deck_offers": 1000,
+    "deck_others": 2,
+    "deck_passes": 2,
+    "deck_last_act": 1,
+}
+V37_START = {"area": "artifacts/entity-learning/main-v36", "round": "latest"}
+PLANS["main-v37"] = {
+    **PLANS["main-v36"],
+    **V37_FLAGS,
+    "area": "artifacts/entity-learning/main-v37",
+    "train_prefix": "SP1RESH1FTA8GD",
+    "continue_from": V37_START,
+    "control_run": "control-v37",
+    "ppo": {**PLANS["main-v36"]["ppo"], **V37_PPO},
+}
+# Short live check of main-v37: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v37"] = {
+    **PLANS["control-v36"],
+    **V37_FLAGS,
+    "area": "artifacts/entity-learning/control-v37",
+    "train_prefix": "SP1RESH1FTA8GE",
+    "continue_from": V37_START,
+    "ppo": {**PLANS["control-v36"]["ppo"], **V37_PPO},
 }
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
@@ -3462,6 +3500,11 @@ class Trainer:
                 progress["interrupted_rounds"].append(progress.pop(key))
         self.tidy_round_games(progress)
         atomic_json(progress_path, progress)
+        if self.plan.get("deck_lessons"):
+            # main-v37: older critics whose forecasts are averaged with this run's own.
+            entity_decks.keep_judges(
+                self.out / entity_decks.JUDGES, [self.root / x for x in self.plan["deck_judges"]]
+            )
         overlap = bool(self.plan.get("overlap"))
         if overlap and not self.settings.decoupled:
             raise ValueError("Overlapped rounds need decoupled PPO")
@@ -3625,6 +3668,11 @@ class Trainer:
                     else None,
                     library=library,
                 )
+                lessons, lesson_work = self.deck_lessons(
+                    clean, critic, settings, library, device, r
+                )
+                if lesson_work is not None:
+                    credit_report["decks"] = lesson_work
                 if library:
                     atomic_json(self.out / CARD_TEXTS, library)
                 holdout: set[int] = set()
@@ -3672,6 +3720,15 @@ class Trainer:
                     critic_optimizer=critic_optimizer,
                     train_critic=not own_phase,
                 )
+                if lessons:
+                    # main-v37: card offers behind several decks, in a step of their own.
+                    draw = random.Random(f"entity-{self.name}-anchors-{r}")
+                    held_menus = entity_decks.anchors_of(steps, entity_decks.ANCHORS, draw)
+                    work["decks"] = entity_decks.fit_lessons(
+                        model, ema, lessons, held_menus, settings, device, seed=r
+                    )
+                    del held_menus
+                del lessons
                 critic_work = None
                 if own_phase and critic is not None and critic_optimizer is not None:
                     policy_seconds = time.monotonic() - t
@@ -4861,6 +4918,31 @@ class Trainer:
         progress.setdefault("critic", {"start_id": model_identity(critic)})
         return critic, critic_optimizer
 
+    def deck_lessons(
+        self,
+        games: list[dict[str, Any]],
+        critic: EntityPolicy | None,
+        settings: Settings,
+        library: dict[str, Any] | None,
+        device: torch.device,
+        r: int,
+    ) -> tuple[list[entity_decks.Lesson], dict[str, Any] | None]:
+        """main-v37: this round's card offers behind several decks, and a report on them."""
+        if not self.plan.get("deck_lessons") or not settings.deck_rate or critic is None:
+            return [], None
+        began = time.monotonic()
+        judges = entity_decks.load_judges(self.out / entity_decks.JUDGES, critic.config, device)
+        lessons, report = entity_decks.make_lessons(
+            games,
+            [value_function(x, device) for x in (critic, *judges)],
+            encoder_for(self.config.encoder),
+            {} if library is None else library,
+            settings,
+            f"entity-{self.name}-decks-{r}",
+        )
+        report["seconds"] = round(time.monotonic() - began, 1)
+        return lessons, report
+
     def shadow_critic(
         self,
         saved: dict[str, Any] | None,
@@ -5801,6 +5883,27 @@ def v36_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v37_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v37's control checks: the settings were live, card offers were taught behind
+    several decks by every judge and learned from, and the other choices stayed put."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, work = entry.get("round"), (entry.get("fit") or {}).get("decks") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(values.get(name) != plan["ppo"][name] for name in entity_tuning.V37_FIELDS):
+            problems.append(f"round {r}: the deck lessons are not live")
+        made = (entry.get("credit") or {}).get("decks") or {}
+        if not made.get("lessons") or made.get("decks", 0) <= made.get("lessons", 0):
+            problems.append(f"round {r}: no card offer was shown behind another deck")
+        if made.get("judges") != 1 + len(plan["deck_judges"]):
+            problems.append(f"round {r}: not every forecaster was asked")
+        if not work.get("updates") or "favourite_changes" not in (work.get("before") or {}):
+            problems.append(f"round {r}: no deck lesson was learned from")
+        elif not work.get("anchors") or work["other_choices_moved"] > 0.05:
+            problems.append(f"round {r}: the deck lessons moved the other choices too far")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -6099,8 +6202,10 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v34_problems(plan, rounds))
     if plan.get("themes"):
         problems.extend(v35_problems(plan, rounds))
-    if plan.get("card_scores"):
+    if plan.get("card_scores") and plan["ppo"]["score_weight"]:
         problems.extend(v36_problems(plan, rounds))
+    if plan.get("deck_lessons"):
+        problems.extend(v37_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {
