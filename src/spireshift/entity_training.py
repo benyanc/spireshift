@@ -1730,6 +1730,27 @@ PLANS["control-v37"] = {
     "continue_from": V37_START,
     "ppo": {**PLANS["control-v36"]["ppo"], **V37_PPO},
 }
+# main-v38 (docs/entity-learning-v38.md): main-v37 again from the same start, with a lesson
+# step that leaves the other choices as sure as they were. main-v37's made the player less
+# sure in fights, shops and later card rewards, and its training games got worse.
+V38_FLAGS = {"deck_steady": True}
+V38_PPO = {"deck_anchor": 10.0, "deck_steady": 0.25, "deck_closing": 40}
+PLANS["main-v38"] = {
+    **PLANS["main-v37"],
+    **V38_FLAGS,
+    "area": "artifacts/entity-learning/main-v38",
+    "train_prefix": "SP1RESH1FTA8GF",
+    "control_run": "control-v38",
+    "ppo": {**PLANS["main-v37"]["ppo"], **V38_PPO},
+}
+# Short live check of main-v38: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v38"] = {
+    **PLANS["control-v37"],
+    **V38_FLAGS,
+    "area": "artifacts/entity-learning/control-v38",
+    "train_prefix": "SP1RESH1FTA8GG",
+    "ppo": {**PLANS["control-v37"]["ppo"], **V38_PPO},
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -3668,7 +3689,7 @@ class Trainer:
                     else None,
                     library=library,
                 )
-                lessons, lesson_work = self.deck_lessons(
+                lessons, held_menus, lesson_work = self.deck_lessons(
                     clean, critic, settings, library, device, r
                 )
                 if lesson_work is not None:
@@ -3723,12 +3744,12 @@ class Trainer:
                 if lessons:
                     # main-v37: card offers behind several decks, in a step of their own.
                     draw = random.Random(f"entity-{self.name}-anchors-{r}")
-                    held_menus = entity_decks.anchors_of(steps, entity_decks.ANCHORS, draw)
+                    if not settings.deck_steady:
+                        held_menus = entity_decks.anchors_of(steps, entity_decks.ANCHORS, draw)
                     work["decks"] = entity_decks.fit_lessons(
                         model, ema, lessons, held_menus, settings, device, seed=r
                     )
-                    del held_menus
-                del lessons
+                del lessons, held_menus
                 critic_work = None
                 if own_phase and critic is not None and critic_optimizer is not None:
                     policy_seconds = time.monotonic() - t
@@ -4926,10 +4947,11 @@ class Trainer:
         library: dict[str, Any] | None,
         device: torch.device,
         r: int,
-    ) -> tuple[list[entity_decks.Lesson], dict[str, Any] | None]:
-        """main-v37: this round's card offers behind several decks, and a report on them."""
+    ) -> tuple[list[entity_decks.Lesson], list[entity_decks.Anchor], dict[str, Any] | None]:
+        """main-v37: this round's card offers behind several decks, and a report on them.
+        main-v38 (``deck_steady``): with them, choices of every kind to hold."""
         if not self.plan.get("deck_lessons") or not settings.deck_rate or critic is None:
-            return [], None
+            return [], [], None
         began = time.monotonic()
         judges = entity_decks.load_judges(self.out / entity_decks.JUDGES, critic.config, device)
         lessons, report = entity_decks.make_lessons(
@@ -4940,8 +4962,17 @@ class Trainer:
             settings,
             f"entity-{self.name}-decks-{r}",
         )
+        anchors: list[entity_decks.Anchor] = []
+        if settings.deck_steady and lessons:
+            anchors = entity_decks.anchors_by_kind(
+                games,
+                encoder_for(self.config.encoder),
+                settings.deck_last_act,
+                entity_decks.ANCHORS_PER_KIND,
+                random.Random(f"entity-{self.name}-anchors-{r}"),
+            )
         report["seconds"] = round(time.monotonic() - began, 1)
-        return lessons, report
+        return lessons, anchors, report
 
     def shadow_critic(
         self,
@@ -5904,6 +5935,25 @@ def v37_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v38_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v38's control checks: choices of every kind were held, the step closed by
+    putting them back, and none became much surer or less sure."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, work = entry.get("round"), (entry.get("fit") or {}).get("decks") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(values.get(name) != plan["ppo"][name] for name in entity_tuning.V38_FIELDS):
+            problems.append(f"round {r}: the steadying settings are not live")
+        if work.get("closing_updates") != plan["ppo"]["deck_closing"]:
+            problems.append(f"round {r}: the deck lessons did not close as declared")
+        looser = work.get("other_choices_looser") or {}
+        if len(looser) < 5:
+            problems.append(f"round {r}: not every kind of choice was held")
+        if any(abs(x) > 0.05 for x in looser.values()):
+            problems.append(f"round {r}: the deck lessons made other choices surer or less sure")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -6206,6 +6256,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v36_problems(plan, rounds))
     if plan.get("deck_lessons"):
         problems.extend(v37_problems(plan, rounds))
+    if plan.get("deck_steady"):
+        problems.extend(v38_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

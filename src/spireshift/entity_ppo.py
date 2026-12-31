@@ -298,6 +298,11 @@ class Settings:
     deck_others: int = 2
     deck_passes: int = 2
     deck_last_act: int = 1
+    # main-v38 (docs/entity-learning-v38.md): the lessons may not make any kind of other choice
+    # less sure (``deck_steady``, beside ``deck_anchor``; 0: main-v37's step), and close with
+    # ``deck_closing`` updates that only put the other choices back.
+    deck_steady: float = 0.0
+    deck_closing: int = 0
     # main-v32: the choices in one update of the policy (0: ``minibatch_steps``, which the
     # critic's own phase keeps). One pass in halves teaches each choice as much as two
     # passes in wholes, for half the work.

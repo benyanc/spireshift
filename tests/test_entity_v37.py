@@ -16,7 +16,7 @@ torch = pytest.importorskip("torch")
 
 from spireshift import entity_decks, entity_tuning  # noqa: E402
 from spireshift.entity_decks import Lesson  # noqa: E402
-from spireshift.entity_model import forward_all, new_model  # noqa: E402
+from spireshift.entity_model import new_model  # noqa: E402
 from spireshift.entity_ppo import Prepared, Settings  # noqa: E402
 from spireshift.entity_training import PLANS, v37_problems  # noqa: E402
 
@@ -198,10 +198,9 @@ def test_the_anchor_keeps_menus_nearer_to_where_they_were() -> None:
         found = entity_decks.fit_lessons(model, model, lessons, anchors, settings, CPU, seed=1)
         moved.append(found["other_choices_moved"])
     assert 0 < moved[1] < moved[0]
-    menu = [anchors[0].encoded()]
-    start = torch.log_softmax(forward_all(model, menu, CPU)[0], -1).detach()
-    assert entity_decks.drift(model, menu, [start[0]], CPU).item() == pytest.approx(0, abs=1e-6)
-    assert entity_decks.drift(model, [], [], CPU).item() == 0
+    start = entity_decks.odds(model, [anchors[0].menu], CPU)
+    apart, looser = entity_decks.drift(model, anchors[:1], start, CPU)
+    assert (apart.item(), looser.item()) == pytest.approx((0, 0), abs=1e-6)
 
 
 def test_the_older_critics_are_copied_into_the_runs_folder_once(tmp_path: Path) -> None:

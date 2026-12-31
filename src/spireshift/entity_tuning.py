@@ -265,6 +265,11 @@ V37_INTEGERS: dict[str, tuple[int, int]] = {
     "deck_last_act": (1, 3),
 }
 V37_FIELDS = (*V37_SETTINGS, *V37_INTEGERS)
+# main-v38 (docs/entity-learning-v38.md), live in runs whose plan declares ``deck_steady``: the
+# lessons keep the player's other choices as sure as they were.
+V38_SETTINGS: dict[str, tuple[float, float]] = {"deck_steady": (0.0, 20.0)}
+V38_INTEGERS: dict[str, tuple[int, int]] = {"deck_closing": (0, 200)}
+V38_FIELDS = (*V38_SETTINGS, *V38_INTEGERS)
 RUNS_BOUNDS = (8, 1536)
 SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
@@ -285,6 +290,7 @@ ALL_FIELDS = (
     *V35_FIELDS,
     *V36_FIELDS,
     *V37_FIELDS,
+    *V38_FIELDS,
 )
 
 
@@ -377,6 +383,9 @@ def defaults(
             out[name] = getattr(settings, name)
     if plan.get("deck_lessons"):
         for name in V37_FIELDS:
+            out[name] = getattr(settings, name)
+    if plan.get("deck_steady"):
+        for name in V38_FIELDS:
             out[name] = getattr(settings, name)
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
@@ -473,6 +482,12 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V37_INTEGERS:
         ok = isinstance(value, int) and within(value, V37_INTEGERS[name])
         return None if ok else f"must be a whole number in {V37_INTEGERS[name]}"
+    if name in V38_SETTINGS:
+        ok = within(value, V38_SETTINGS[name])
+        return None if ok else f"must be a number in {V38_SETTINGS[name]}"
+    if name in V38_INTEGERS:
+        ok = isinstance(value, int) and within(value, V38_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V38_INTEGERS[name]}"
     if name in V32_INTEGERS:
         ok = isinstance(value, int) and within(value, V32_INTEGERS[name])
         return None if ok else f"must be a whole number in {V32_INTEGERS[name]}"
@@ -660,6 +675,7 @@ def apply(
                 *V35_SETTINGS,
                 *V36_FIELDS,
                 *V37_FIELDS,
+                *V38_FIELDS,
             )
             if name in values
         },

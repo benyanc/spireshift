@@ -47,7 +47,7 @@ from spireshift.entity_scores import (
 from spireshift.entity_themes import TAKE
 
 if TYPE_CHECKING:
-    from spireshift.entity_encoder import Encoded, Packed
+    from spireshift.entity_encoder import Encoded
     from spireshift.entity_ppo import Prepared, Settings
 
 JUDGES = "deck-judges.pt"  # the older critics, kept in the run's own folder
@@ -56,6 +56,7 @@ CHANGE = 8.0  # the most one answer's change between decks may ask for (in log-p
 LESSONS_PER_UPDATE = 16
 ANCHORS = 4000  # other choices of the round that may be drawn to be held
 ANCHORS_PER_UPDATE = 64
+ANCHORS_PER_KIND = 1000  # main-v38: choices of every kind, a fifth of them only measured
 WARM_UP = 16  # updates over which the learning rate rises: a new Adam's first steps are rough
 
 
@@ -244,98 +245,225 @@ def lesson_loss(
     return torch.stack(kept).mean(), torch.stack(change).mean()
 
 
-def anchors_of(steps: Sequence[Prepared], count: int, rng: random.Random) -> list[Packed]:
-    """Menus of the round's other choices, drawn at random, to hold where they are."""
+@dataclass(frozen=True)
+class Anchor:
+    """A choice of the round that the lessons must leave where it is."""
+
+    menu: Encoded
+    kind: str = "any"
+
+
+def anchors_of(steps: Sequence[Prepared], count: int, rng: random.Random) -> list[Anchor]:
+    """Menus of the round's other choices, drawn at random (main-v37)."""
     free = [s.factors[0][0] for s in steps if len(s.factors) == 1 and s.factors[0][0].answers > 1]
-    return rng.sample(free, min(count, len(free)))
+    return [Anchor(x.encoded()) for x in rng.sample(free, min(count, len(free)))]
+
+
+def kind_of(facts: dict[str, Any], last_act: int) -> str | None:
+    """The kind a choice is held as; None for the card rewards that are being taught."""
+    later = int(facts.get("act") or 1) > last_act
+    if facts.get("in_fight"):
+        return "later fights" if later else "early fights"
+    if facts.get("kind") == "card_reward_selection":
+        return "later card rewards" if later else None
+    return "shops" if facts.get("kind") == "shop_inventory" else "others"
+
+
+def anchors_by_kind(
+    games: Sequence[dict[str, Any]],
+    encoder: Callable[[dict[str, Any]], Encoded],
+    last_act: int,
+    count: int,
+    rng: random.Random,
+) -> list[Anchor]:
+    """main-v38: up to ``count`` choices of every kind. Drawn at random, few were shops or
+    later card rewards, and those were what the lessons disturbed most."""
+    from spireshift.entity_policy import unpack
+
+    pools: dict[str, list[bytes]] = {}
+    for game in games:
+        if game.get("kind") != "run":
+            continue
+        for step in game["steps"]:
+            if len(step["factors"]) == 1:
+                kind = kind_of(step["facts"], last_act)
+                if kind is not None:
+                    pools.setdefault(kind, []).append(step["factors"][0][0])
+    out = []
+    for kind in sorted(pools):
+        # Some menus have a single answer and nothing to hold: draw a few more than needed.
+        drawn = rng.sample(pools[kind], min(2 * count, len(pools[kind])))
+        found = 0
+        for blob in drawn:
+            menu = encoder(unpack(blob))
+            if menu.action_tokens > 1:
+                out.append(Anchor(menu, kind))
+                found += 1
+            if found == count:
+                break
+    return out
 
 
 def fit_lessons(
     model: EntityPolicy,
     ema: EntityPolicy,
     lessons: Sequence[Lesson],
-    anchors: Sequence[Packed],
+    anchors: Sequence[Anchor],
     settings: Settings,
     device: torch.device,
     seed: int,
 ) -> dict[str, Any]:
     """The lessons' own step after the round's update, with an optimizer of its own: mixed
     into the round's update their gradient was four times the rest's and crowded it out.
-    ``anchors`` are pulled back to the odds they had when this step began."""
+    ``anchors`` are pulled back to the odds they had when this step began.
+
+    main-v38 (``deck_steady`` above 0): the step also may not make any kind of choice less sure
+    on average, its learning rate fades out, and it closes with ``deck_closing``
+    updates that only put the other choices back. A fifth of the anchors are kept out of
+    the updates and measure what the step did to choices it was not shown."""
     from spireshift.entity_ppo import ema_update
 
     if not lessons or not settings.deck_rate:
         return {"lessons": 0, "updates": 0}
     began = time.monotonic()
+    steady = settings.deck_steady > 0
     model.eval()
     before = lesson_report(model, lessons, device)
-    held = [a.encoded() for a in anchors]
-    start: list[Tensor] = []
-    with torch.inference_mode():
-        for lo in range(0, len(held), 512):
-            logits = forward_all(model, held[lo : lo + 512], device)[0].float()
-            start.extend(torch.log_softmax(logits, -1).cpu())
+    rng = random.Random(f"decks-{seed}")
+    kinds: dict[str, list[int]] = {}
+    checks: list[int] = []
+    for i, anchor in enumerate(anchors):
+        if steady and i % 5 == 4:
+            checks.append(i)
+        else:
+            kinds.setdefault(anchor.kind, []).append(i)
+    start = odds(model, [a.menu for a in anchors], device)
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=settings.deck_rate, weight_decay=settings.weight_decay
     )
-    rng = random.Random(f"decks-{seed}")
+    per_kind = max(1, (2 if steady else 1) * ANCHORS_PER_UPDATE // max(1, len(kinds)))
+
+    def hold(times: int = 1) -> Tensor:
+        """Pull a draw of the anchors back; the drift alone is returned."""
+        at = [
+            i
+            for k in sorted(kinds)
+            for i in rng.sample(kinds[k], min(times * per_kind, len(kinds[k])))
+        ]
+        moved, looser = drift(model, [anchors[i] for i in at], [start[i] for i in at], device)
+        (settings.deck_anchor * (moved + settings.deck_steady * looser)).backward()  # type: ignore[no-untyped-call]
+        return moved
+
+    def update(rate: float) -> Tensor:
+        for group in optimizer.param_groups:
+            group["lr"] = rate
+        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)
+        if not bool(torch.isfinite(norm)):
+            raise FloatingPointError("A deck lesson has no finite gradient")
+        optimizer.step()
+        ema_update(ema, model, settings.ema_decay)
+        return norm
+
     model.train()
     found: list[Tensor] = []
+    planned = settings.deck_passes * -(-len(lessons) // LESSONS_PER_UPDATE)
     for _ in range(settings.deck_passes):
         order = list(lessons)
         rng.shuffle(order)
         for lo in range(0, len(order), LESSONS_PER_UPDATE):
-            for group in optimizer.param_groups:
-                group["lr"] = settings.deck_rate * min(1.0, (len(found) + 1) / WARM_UP)
             optimizer.zero_grad(set_to_none=True)
             turn = order[lo : lo + LESSONS_PER_UPDATE]
             apart, change = lesson_loss(model, turn, settings, device)
             (apart + settings.deck_change_weight * change).backward()  # type: ignore[no-untyped-call]
             moved = torch.zeros((), device=device)
-            if held and settings.deck_anchor:
-                at = rng.sample(range(len(held)), min(ANCHORS_PER_UPDATE, len(held)))
-                moved = drift(model, [held[i] for i in at], [start[i] for i in at], device)
-                (settings.deck_anchor * moved).backward()  # type: ignore[no-untyped-call]
-            norm = torch.nn.utils.clip_grad_norm_(model.parameters(), settings.gradient_clip)
-            if not bool(torch.isfinite(norm)):
-                raise FloatingPointError("A deck lesson has no finite gradient")
-            optimizer.step()
-            ema_update(ema, model, settings.ema_decay)
+            if kinds and settings.deck_anchor:
+                moved = hold()
+            rate = settings.deck_rate * min(1.0, (len(found) + 1) / WARM_UP)
+            norm = update(rate * (1 - len(found) / planned) if steady else rate)
             found.append(torch.stack((apart, change, moved, norm)).detach())
+    closing = settings.deck_closing if steady and kinds and settings.deck_anchor else 0
+    for n in range(closing):
+        optimizer.zero_grad(set_to_none=True)
+        hold(times=2)
+        update(settings.deck_rate * (1 - n / closing))
     model.eval()
     losses = torch.stack(found).cpu().double().mean(0).tolist()
-    with torch.inference_mode():
-        sample = range(min(len(held), 512))
-        after = drift(model, [held[i] for i in sample], [start[i] for i in sample], device)
+    sample = checks or list(range(min(len(anchors), 512)))
     return {
         "lessons": len(lessons),
-        "anchors": len(held),
+        "anchors": len(anchors),
         "updates": len(found),
+        **({"closing_updates": closing} if steady else {}),
         "before": before,
         "mean_loss": round(losses[0], 5),
         "mean_change_loss": round(losses[1], 5),
         "mean_gradient_norm": round(losses[3], 4),
-        "other_choices_moved": round(float(after), 5) if held else None,
+        **held_report(model, [anchors[i] for i in sample], [start[i] for i in sample], device),
         "seconds": round(time.monotonic() - began, 1),
     }
 
 
+def odds(model: EntityPolicy, menus: Sequence[Encoded], device: torch.device) -> list[Tensor]:
+    """The log-probabilities of every menu's answers."""
+    out: list[Tensor] = []
+    with torch.inference_mode():
+        for lo in range(0, len(menus), 512):
+            some = menus[lo : lo + 512]
+            logs = torch.log_softmax(forward_all(model, some, device)[0].float(), -1).cpu()
+            out.extend(row[: menu.action_tokens] for row, menu in zip(logs, some, strict=True))
+    return out
+
+
 def drift(
-    model: EntityPolicy, menus: Sequence[Encoded], start: Sequence[Tensor], device: torch.device
-) -> Tensor:
-    """Mean KL divergence of these menus' odds from the ones they started with."""
-    if not menus:
-        return torch.zeros((), device=device)
+    model: EntityPolicy, anchors: Sequence[Anchor], start: Sequence[Tensor], device: torch.device
+) -> tuple[Tensor, Tensor]:
+    """How far these menus' odds are from the ones they started with (mean KL divergence),
+    and how much less sure the kinds are that became less sure (mean rise in entropy)."""
+    apart, rise = moves(model, anchors, start, device)
+    looser = torch.zeros((), device=device)
+    for kind in sorted({a.kind for a in anchors}):
+        mine = torch.tensor([a.kind == kind for a in anchors], device=device)
+        looser = looser + torch.relu(rise[mine].mean()) * mine.float().mean()
+    return apart.mean(), looser
+
+
+def moves(
+    model: EntityPolicy, anchors: Sequence[Anchor], start: Sequence[Tensor], device: torch.device
+) -> tuple[Tensor, Tensor]:
+    """Each menu's KL divergence from its starting odds and its rise in entropy."""
+    menus = [a.menu for a in anchors]
     logs = torch.log_softmax(forward_all(model, menus, device)[0].float(), -1)
     table = torch.full(logs.shape, float("-inf"))
     for row, old in enumerate(start):
-        size = menus[row].action_tokens
-        table[row, :size] = old[:size]
+        table[row, : len(old)] = old
     old_logs = table.to(device)
     real = torch.isfinite(old_logs)
     zero = torch.zeros_like(logs)
-    apart = torch.where(real, old_logs, zero) - torch.where(real, logs, zero)
-    return (torch.where(real, old_logs.exp(), zero) * apart).sum(-1).mean()
+    then, now = torch.where(real, old_logs, zero), torch.where(real, logs, zero)
+    p, q = torch.where(real, then.exp(), zero), torch.where(real, now.exp(), zero)
+    return (p * (then - now)).sum(-1), (p * then).sum(-1) - (q * now).sum(-1)
+
+
+def held_report(
+    model: EntityPolicy, anchors: Sequence[Anchor], start: Sequence[Tensor], device: torch.device
+) -> dict[str, Any]:
+    """What the step did to other choices: how far they moved, and by kind how much less
+    sure (above 0) or surer they became."""
+    if not anchors:
+        return {"other_choices_moved": None}
+    apart, rise = [], []
+    with torch.inference_mode():
+        for lo in range(0, len(anchors), 256):
+            a, b = moves(model, anchors[lo : lo + 256], start[lo : lo + 256], device)
+            apart.extend(a.tolist())
+            rise.extend(b.tolist())
+    by_kind: dict[str, list[float]] = {}
+    for anchor, x in zip(anchors, rise, strict=True):
+        by_kind.setdefault(anchor.kind, []).append(x)
+    return {
+        "other_choices_moved": round(sum(apart) / len(apart), 5),
+        "other_choices_looser": {k: round(sum(v) / len(v), 5) for k, v in sorted(by_kind.items())},
+    }
 
 
 def lesson_report(
