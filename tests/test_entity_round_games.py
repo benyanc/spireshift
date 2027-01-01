@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gc
 import json
+import weakref
 from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
@@ -266,3 +268,71 @@ def test_plans() -> None:
     assert control["continue_from"]["area"] == PLANS["main-v21"]["area"]
     prefixes = [p["train_prefix"] for n, p in PLANS.items() if n != "control-journal-v1"]
     assert control["train_prefix"] not in prefixes
+
+
+def test_a_game_damaged_in_memory_is_read_from_its_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    declared = jobs(3)
+    games = rg.RoundGames.create(tmp_path, "r0002", 2, PLAY, declared, ["run"] * 3, None)
+    packed = [rg.pack(game(job)) for job in declared]
+    for index, data in enumerate(packed):
+        games.save(index, data)
+    broken = bytearray(packed[1])
+    broken[40] ^= 1
+    packed[1] = bytes(broken)
+
+    def launched() -> entity_training.Launched:
+        futures: list[Future[Any]] = [Future() for _ in packed]
+        for future, data in zip(futures, packed, strict=True):
+            future.set_result(data)
+        return entity_training.Launched(
+            2, "r0002", PLAY, 1, 3, ["run"] * 3, futures, 0.0, games=games
+        )
+
+    assert launched().results() == [game(job) for job in declared]
+    said = capsys.readouterr().out
+    assert "game 1 was damaged in memory" in said and "1 bytes and 1 bits differ" in said
+    # Neither copy whole: the run still stops, and nothing damaged is learned from.
+    (games.folder / rg.game_name(1)).write_bytes(packed[1])
+    with pytest.raises(ValueError, match="checksum"):
+        launched().results()
+
+
+def test_saved_games_are_released_from_memory_and_read_from_their_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    declared = jobs(3)
+    games = rg.RoundGames.create(tmp_path, "r0002", 2, PLAY, declared, ["run"] * 3, None)
+    futures: list[Future[Any]] = [Future() for _ in declared]
+    waiting = weakref.WeakSet(futures)
+    writer = rg.GameWriter(games, {f: i for i, f in enumerate(futures)}, futures)
+    writer.start()
+    for index, job in enumerate(declared):
+        data = rg.pack(game(job))
+        # Game 2 comes back already damaged: it is never swapped for its file.
+        futures[index].set_result(data if index != 2 else data[:-1] + bytes([data[-1] ^ 1]))
+    writer.join(timeout=30)
+    assert (writer.saved, writer.released, writer.problems) == (3, 2, [])
+    assert [f.result() for f in futures[:2]] == [rg.SavedGame(0), rg.SavedGame(1)]
+    assert isinstance(futures[2].result(), bytes)
+    gc.collect()
+    assert len(waiting) == 1  # the first two games' memory is free
+
+    launched = entity_training.Launched(
+        2, "r0002", PLAY, 1, 2, ["run"] * 2, futures[:2], 0.0, games=games, writer=writer
+    )
+    assert launched.results() == [game(job) for job in declared[:2]]
+    assert "ALERT" not in capsys.readouterr().out
+    # One bad reading of a whole file is read again; a file damaged for good still stops.
+    whole, readings = rg.RoundGames.packed, iter([True])
+    monkeypatch.setattr(
+        rg.RoundGames,
+        "packed",
+        lambda self, i: b"x" * 40 if next(readings, False) else whole(self, i),
+    )
+    assert launched.results() == [game(job) for job in declared[:2]]
+    assert "a second reading of its file is whole" in capsys.readouterr().out
+    (games.folder / rg.game_name(1)).write_bytes(b"x" * 40)
+    with pytest.raises(ValueError, match="checksum"):
+        launched.results()

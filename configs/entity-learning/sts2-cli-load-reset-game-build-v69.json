@@ -1,0 +1,19 @@
+{
+  "schema_version": "entity-game-build-v1",
+  "label": "load-reset-game-build-v69",
+  "purpose": "Made from host v61 with everything game build v68 adds and then the load-reset patch: the host's load_save command takes an optional reset, which ends the running game exactly as reset_run does and gives the next one fresh benchmark progress, so one game program can play saved starts one after another; and a card or pack choice is only announced once it can be answered. No game rule, choice or random draw changes.",
+  "replaces": {
+    "report": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/report.json",
+    "report_id": "sha256:5e00257a0a9321e520f3c359c52319a24354646fff2bebb2b7ecaeae9491a406",
+    "candidate": "artifacts/native-win-curriculum/card-reward-handoff-build-v61-t2/candidate",
+    "artifact_sha256": "52ce0051d785a0b566601dbc7c0c74e3003aad525dacc6ada179d0ed571414f9",
+    "artifact_mvid": "e2db3464-7510-4e10-aefd-768bb7744bce"
+  },
+  "build": {
+    "report": "artifacts/entity-learning/game-build-v69/report.json",
+    "report_id": "sha256:04f7822b39dd64b7e219beb582f8c5a532dff7c09cf3e038a1525942a3962c16",
+    "patch": "backend-patches/headless-load-reset-v1/load-reset.patch",
+    "patch_sha256": "11424bdc9d171ac1e9bb510cc91fee022ec5f86b6130ff2efa6aa7240e35fca9"
+  },
+  "evidence": "docs/entity-learning-v32.md"
+}

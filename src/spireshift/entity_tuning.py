@@ -38,6 +38,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from spireshift.entity_policy import EXPLORED
 from spireshift.entity_ppo import Settings
 
 TUNING_SCHEMA = "entity-live-tuning-v1"
@@ -187,6 +188,98 @@ V27_FIELDS = (*V27_NUMBERS, *V27_INTEGERS, *V27_CHOICES)
 # shadow critic's own fields are left out: there is no shadow to switch to).
 V28_PLAN = ("cancel_pairs",)
 V28_KL = ("kl_measure", "big_picture_target_kl")
+# main-v30 (docs/entity-learning-v30.md), live in runs whose plan declares
+# ``live_pair_limits``: how many ordinary choices a directly compared pair counts for, and
+# how hard near-certain and fast-moving answers outside fights are pushed back.
+V30_SETTINGS: dict[str, tuple[float, float]] = {
+    "pair_weight": (0.0, 64.0),
+    "certainty_weight": (0.0, 0.5),
+    "certainty_cap": (0.9, 0.9999),
+    "move_weight": (0.0, 10.0),
+    "move_limit": (0.1, 5.0),
+}
+V30_FIELDS = (*V30_SETTINGS,)
+# main-v31 (docs/entity-learning-v31.md), live in runs whose plan declares
+# ``live_near_credit``: the share of the credit outside fights that comes from what happens
+# soon after a choice and how far that part reaches (entity_ppo.Settings), how many ordinary
+# games a round plays, and the share of Smith choices backed out of above which, for several
+# rounds and rising, the run stops itself (1: never; entity_training.drift_stop).
+V31_SETTINGS: dict[str, tuple[float, float]] = {
+    "near_share": (0.0, 1.0),
+    "near_lam": (0.5, 1.0),
+}
+V31_PLAN = ("runs_per_round", "stop_smith_cancel")
+V31_FIELDS = (*V31_SETTINGS, *V31_PLAN)
+# main-v32 (docs/entity-learning-v32.md), live in runs whose plan declares
+# ``live_faster_learning``: passes over each round's choices, the share of very sure fight
+# choices read, how much a tried answer counts at least (entity_ppo.Settings), and how often
+# training games try any answer outside fights (entity_policy.Chooser.explore_any).
+V32_SETTINGS: dict[str, tuple[float, float]] = {
+    "sure_share": (0.05, 1.0),
+    "tried_weight": (0.0, 1.0),
+}
+V32_INTEGERS: dict[str, tuple[int, int]] = {"epochs": (1, 4), "policy_minibatch": (512, 8192)}
+V32_PLAN = ("explore_any",)
+V32_FIELDS = (*V32_SETTINGS, *V32_INTEGERS, *V32_PLAN)
+TRY_BOUNDS = (0.0, 0.1)
+# main-v33 (docs/entity-learning-v33.md), live in runs whose plan declares it: how often
+# training games try any answer at single menus, in place of ``explore_any`` there
+# (entity_policy.Chooser.explore_menus).
+V33_PLAN = ("explore_menus",)
+MENU_TRY_BOUNDS = (0.0, 0.25)
+# main-v34 (docs/entity-learning-v34.md), live in runs whose plan declares
+# ``live_odds_floor``: the odds under which an answer outside fights is no longer pushed
+# down for a bad try, and how strongly it is lifted back (entity_ppo.Settings).
+V34_SETTINGS: dict[str, tuple[float, float]] = {
+    "odds_floor": (0.0, 0.01),
+    "lift_weight": (0.0, 1.0),
+    "hold_fights": (0.0, 10.0),
+}
+# main-v35 (docs/entity-learning-v35.md), live in runs whose plan declares ``themes``: the
+# share of training games with a card theme, the coin's chance at a card reward showing it
+# (entity_themes), and the near-term share of those rewards' credit (entity_ppo.Settings).
+V35_PLAN: dict[str, tuple[float, float]] = {"theme_share": (0.0, 0.5), "theme_rate": (0.0, 0.75)}
+V35_SETTINGS: dict[str, tuple[float, float]] = {"theme_near_share": (0.0, 1.0)}
+V35_FIELDS = (*V35_PLAN, *V35_SETTINGS)
+# main-v36 (docs/entity-learning-v36.md), live in runs whose plan declares ``card_scores``:
+# how strongly card rewards are pulled toward the critic's favourites (0: off), the forecast
+# gap worth a factor e in the odds, and the last act it is done in (entity_ppo.Settings).
+V36_SETTINGS: dict[str, tuple[float, float]] = {
+    "score_weight": (0.0, 100.0),
+    "score_temperature": (0.005, 1.0),
+}
+V36_INTEGERS: dict[str, tuple[int, int]] = {"score_last_act": (1, 3)}
+V36_FIELDS = (*V36_SETTINGS, *V36_INTEGERS)
+# main-v37 (docs/entity-learning-v37.md), live in runs whose plan declares ``deck_lessons``:
+# the lessons that show one card offer behind several decks (entity_ppo.Settings).
+V37_SETTINGS: dict[str, tuple[float, float]] = {
+    "deck_rate": (0.0, 1e-3),
+    "deck_temperature": (0.002, 1.0),
+    "deck_change_weight": (0.0, 10.0),
+    "deck_anchor": (0.0, 10.0),
+}
+V37_INTEGERS: dict[str, tuple[int, int]] = {
+    "deck_offers": (1, 5000),
+    "deck_others": (1, 5),
+    "deck_passes": (1, 5),
+    "deck_last_act": (1, 3),
+}
+V37_FIELDS = (*V37_SETTINGS, *V37_INTEGERS)
+# main-v38 (docs/entity-learning-v38.md), live in runs whose plan declares ``deck_steady``: the
+# lessons keep the player's other choices as sure as they were.
+V38_SETTINGS: dict[str, tuple[float, float]] = {"deck_steady": (0.0, 20.0)}
+V38_INTEGERS: dict[str, tuple[int, int]] = {"deck_closing": (0, 200)}
+V38_FIELDS = (*V38_SETTINGS, *V38_INTEGERS)
+# main-v39 (docs/entity-learning-v39.md), live in runs whose plan declares it: how many of
+# a round's Act 3 boss starts are fought again with human decks (0: none).
+V39_PLAN = ("lent_starts",)
+LENT_BOUNDS = (0, 200)
+# main-v40 (docs/entity-learning-v40.md), live in runs whose plan declares it: compared pairs
+# are played in every this-many-th round (1: every round).
+V40_PLAN = ("pairs_every",)
+PAIRS_EVERY_BOUNDS = (1, 50)
+RUNS_BOUNDS = (8, 1536)
+SHARE_BOUNDS = (0.0, 1.0)
 ALL_FIELDS = (
     *FIELDS,
     *V17_FIELDS,
@@ -197,6 +290,17 @@ ALL_FIELDS = (
     *V24_FIELDS,
     *V27_FIELDS,
     *V28_PLAN,
+    *V30_FIELDS,
+    *V31_FIELDS,
+    *V32_FIELDS,
+    *V33_PLAN,
+    *V34_SETTINGS,
+    *V35_FIELDS,
+    *V36_FIELDS,
+    *V37_FIELDS,
+    *V38_FIELDS,
+    *V39_PLAN,
+    *V40_PLAN,
 )
 
 
@@ -262,8 +366,43 @@ def defaults(
     elif plan.get("live_kl_levels"):
         for name in V28_KL:
             out[name] = getattr(settings, name)
+    if plan.get("live_pair_limits"):
+        for name in V30_SETTINGS:
+            out[name] = getattr(settings, name)
+    if plan.get("live_near_credit"):
+        for name in V31_SETTINGS:
+            out[name] = getattr(settings, name)
+        out["runs_per_round"] = int(plan["runs_per_round"])
+        out["stop_smith_cancel"] = float(plan["stop_smith_cancel"])
+    if plan.get("live_faster_learning"):
+        for name in (*V32_SETTINGS, *V32_INTEGERS):
+            out[name] = getattr(settings, name)
+        out["explore_any"] = float(plan["explore_any"])
+    if "explore_menus" in plan:
+        out["explore_menus"] = dict(plan["explore_menus"])
+    if plan.get("live_odds_floor"):
+        for name in V34_SETTINGS:
+            out[name] = getattr(settings, name)
+    if plan.get("themes"):
+        for name in V35_PLAN:
+            out[name] = float(plan[name])
+        for name in V35_SETTINGS:
+            out[name] = getattr(settings, name)
+    if plan.get("card_scores"):
+        for name in V36_FIELDS:
+            out[name] = getattr(settings, name)
+    if plan.get("deck_lessons"):
+        for name in V37_FIELDS:
+            out[name] = getattr(settings, name)
+    if plan.get("deck_steady"):
+        for name in V38_FIELDS:
+            out[name] = getattr(settings, name)
     if "cancel_pairs" in plan:
         out["cancel_pairs"] = int(plan["cancel_pairs"] or 0)
+    if "lent_starts" in plan:
+        out["lent_starts"] = int(plan["lent_starts"] or 0)
+    if "pairs_every" in plan:
+        out["pairs_every"] = int(plan["pairs_every"])
     problems = check(out, out)[1]
     if problems:
         raise ValueError(f"The declared live settings are out of bounds: {problems}")
@@ -330,6 +469,60 @@ def check_field(name: str, value: Any) -> str | None:
     if name in V24_SETTINGS:
         ok = within(value, V24_SETTINGS[name])
         return None if ok else f"must be a number in {V24_SETTINGS[name]}"
+    if name in V30_SETTINGS:
+        ok = within(value, V30_SETTINGS[name])
+        return None if ok else f"must be a number in {V30_SETTINGS[name]}"
+    if name in V31_SETTINGS:
+        ok = within(value, V31_SETTINGS[name])
+        return None if ok else f"must be a number in {V31_SETTINGS[name]}"
+    if name in V32_SETTINGS:
+        ok = within(value, V32_SETTINGS[name])
+        return None if ok else f"must be a number in {V32_SETTINGS[name]}"
+    if name in V34_SETTINGS:
+        ok = within(value, V34_SETTINGS[name])
+        return None if ok else f"must be a number in {V34_SETTINGS[name]}"
+    if name in V35_FIELDS:
+        bounds = {**V35_PLAN, **V35_SETTINGS}[name]
+        return None if within(value, bounds) else f"must be a number in {bounds}"
+    if name in V36_SETTINGS:
+        ok = within(value, V36_SETTINGS[name])
+        return None if ok else f"must be a number in {V36_SETTINGS[name]}"
+    if name in V36_INTEGERS:
+        ok = isinstance(value, int) and within(value, V36_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V36_INTEGERS[name]}"
+    if name in V37_SETTINGS:
+        ok = within(value, V37_SETTINGS[name])
+        return None if ok else f"must be a number in {V37_SETTINGS[name]}"
+    if name in V37_INTEGERS:
+        ok = isinstance(value, int) and within(value, V37_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V37_INTEGERS[name]}"
+    if name in V38_SETTINGS:
+        ok = within(value, V38_SETTINGS[name])
+        return None if ok else f"must be a number in {V38_SETTINGS[name]}"
+    if name in V38_INTEGERS:
+        ok = isinstance(value, int) and within(value, V38_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V38_INTEGERS[name]}"
+    if name in V32_INTEGERS:
+        ok = isinstance(value, int) and within(value, V32_INTEGERS[name])
+        return None if ok else f"must be a whole number in {V32_INTEGERS[name]}"
+    if name == "lent_starts":
+        ok = isinstance(value, int) and within(value, LENT_BOUNDS)
+        return None if ok else f"must be a whole number in {LENT_BOUNDS}"
+    if name == "pairs_every":
+        ok = isinstance(value, int) and within(value, PAIRS_EVERY_BOUNDS)
+        return None if ok else f"must be a whole number in {PAIRS_EVERY_BOUNDS}"
+    if name == "explore_any":
+        return None if within(value, TRY_BOUNDS) else f"must be a number in {TRY_BOUNDS}"
+    if name == "explore_menus":
+        if not isinstance(value, dict) or set(value) - EXPLORED:
+            return f"must map menus {sorted(EXPLORED)} to shares"
+        ok = all(within(v, MENU_TRY_BOUNDS) for v in value.values())
+        return None if ok else f"shares must be numbers in {MENU_TRY_BOUNDS}"
+    if name == "runs_per_round":
+        ok = isinstance(value, int) and within(value, RUNS_BOUNDS)
+        return None if ok else f"must be a whole number in {RUNS_BOUNDS}"
+    if name == "stop_smith_cancel":
+        return None if within(value, SHARE_BOUNDS) else f"must be a number in {SHARE_BOUNDS}"
     if name in V27_NUMBERS:
         ok = within(value, V27_NUMBERS[name])
         return None if ok else f"must be a number in {V27_NUMBERS[name]}"
@@ -494,6 +687,15 @@ def apply(
                 *V21_SETTINGS,
                 *V24_SETTINGS,
                 *V27_FIELDS,
+                *V30_SETTINGS,
+                *V31_SETTINGS,
+                *V32_SETTINGS,
+                *V32_INTEGERS,
+                *V34_SETTINGS,
+                *V35_SETTINGS,
+                *V36_FIELDS,
+                *V37_FIELDS,
+                *V38_FIELDS,
             )
             if name in values
         },
@@ -507,7 +709,18 @@ def apply(
         out["shop_pairs"] = dict(values["shop_pairs"])
     if "ancient_pairs" in values:
         out["ancient_pairs"] = values["ancient_pairs"]
-    for name in (*V19_PLAN, *V20_PLAN, *V21_PLAN, *V28_PLAN):
+    for name in (
+        *V19_PLAN,
+        *V20_PLAN,
+        *V21_PLAN,
+        *V28_PLAN,
+        *V31_PLAN,
+        *V32_PLAN,
+        *V33_PLAN,
+        *V35_PLAN,
+        *V39_PLAN,
+        *V40_PLAN,
+    ):
         if name in values:
             out[name] = copy.deepcopy(values[name])
     starts = dict(plan.get("own_fight_starts") or {})

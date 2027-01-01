@@ -383,6 +383,31 @@ def choices_at(episode: dict[str, Any], t: int) -> int:
     return len(unpack(blob)["candidates"])
 
 
+# main-v30 (``no_potion_pairs``): menus whose ordinary pairs draw no potion answer.
+NO_POTION_KINDS = frozenset({"map_navigation", "rest_site", "event_option", "card_selection"})
+
+
+def plain_answers(public: dict[str, Any]) -> list[int]:
+    """main-v30: the menu's answers that neither drink nor discard a potion."""
+    use, discard = potion_answers(public)
+    return [i for i in range(len(public["candidates"])) if i not in {*use, *discard}]
+
+
+def plain_menu(episode: dict[str, Any], t: int) -> bool:
+    """main-v30: the guarded menu at step t offers two answers that use no potion."""
+    return len(plain_answers(unpack(episode["steps"][t]["factors"][0][0]))) >= 2
+
+
+def plain_card_menu(episode: dict[str, Any], t: int, pick: str | None = None) -> bool:
+    """main-v30: ``real_card_menu`` with two different cards besides the potion answers."""
+    if not real_card_menu(episode, t, pick):
+        return False
+    public = unpack(episode["steps"][t]["factors"][0][0])
+    keep = upgrade_answers(public)
+    pool = [i for i in plain_answers(public) if keep is None or i in keep]
+    return len({card_identity(public["candidates"][i]) for i in pool}) >= 2
+
+
 def make_start(episode: dict[str, Any], t: int, **extra: Any) -> dict[str, Any]:
     """A start at step t of a recorded game: its seed, frame index and recorded prefix."""
     from spireshift.entity_save_start import map_row
@@ -415,6 +440,28 @@ def make_start(episode: dict[str, Any], t: int, **extra: Any) -> dict[str, Any]:
 
 def usable(episode: dict[str, Any]) -> bool:
     return episode.get("kind") == "run" and episode["status"] in {"died", "victory", "capped"}
+
+
+# main-v40 (``pairs_every``): the plan's counts of compared pairs, set aside in most rounds.
+PAIR_COUNTS = frozenset(
+    {
+        "branch_points",
+        "pick_pairs",
+        "potion_pairs",
+        "shop_pairs",
+        "ancient_pairs",
+        "rest_pairs",
+        "skip_pairs",
+        "cancel_pairs",
+        "removal_pairs",
+    }
+)
+
+
+def pairs_due(plan: dict[str, Any], r: int) -> bool:
+    """Whether round ``r`` plays compared pairs: every round, or main-v40's every fifth
+    (they only measure, ``pairs_teach`` false, so the other rounds go without)."""
+    return r % int(plan.get("pairs_every") or 1) == 0
 
 
 def select_sources(
@@ -475,10 +522,38 @@ def select_sources(
                     if tries and int(tries) > 1 and temperature != 1.0:
                         extra["temperature"] = temperature
                 fights.append(make_start(g, t, type=kind, **extra))
+    lent_starts = int(plan.get("lent_starts") or 0)
+    if lent_starts:
+        # main-v39: Act 3 boss starts to fight again with human decks, drawn as the boss
+        # practice starts are, one per game.
+        here = [
+            (g, t)
+            for g in games
+            for t in fight_starts(g)
+            if g["steps"][t]["facts"].get("encounter") == "boss"
+            and g["steps"][t]["facts"].get("act") == 3
+            and boss_at(g, t) is not None
+        ]
+        weights = [start_weight(rates, g, t, {}) if weighted else 1.0 for g, t in here]
+        lent = [
+            {**s, "boss": boss_key(fight)[1]}
+            for g, t in weighted_sample(here, weights, min(lent_starts, len(here)), rng)
+            if (s := make_start(g, t, type="boss"))["map_row"] is not None
+            and (fight := boss_at(g, t)) is not None
+        ]
+        if len(lent) < lent_starts:
+            shortfall["lent:act3"] = lent_starts - len(lent)
+        report["lent_fights"] = lent
     branches: list[dict[str, Any]] = []
+    if not pairs_due(plan, from_round + 1):
+        plan = {k: v for k, v in plan.items() if k not in PAIR_COUNTS}
     rest_hp = plan.get("rest_site_hp")
+    plain = bool(plan.get("no_potion_pairs"))
+    card_menu = plain_card_menu if plain else real_card_menu
     for kind, count in sorted((plan.get("branch_points") or {}).items()):
         eligible = [(g, t) for g in games for t in branch_points(g, (kind,))]
+        no_potions = plain and kind in NO_POTION_KINDS
+        accept: Accept = plain_menu if no_potions else lambda g, t: choices_at(g, t) >= 2
         if kind == "rest_site" and rest_hp:
             # main-v14: rest-site pairs never start at full HP, and a declared share of
             # them start at or above a declared HP fraction.
@@ -488,14 +563,14 @@ def select_sources(
                 hp_at_least(float(rest_hp["at_least"])),
                 float(rest_hp["share"]),
                 count,
-                lambda g, t: choices_at(g, t) >= 2,
+                accept,
                 rng,
             )
         elif kind == "card_selection" and plan.get("real_card_pairs"):
             # main-v25: two different real cards (no cancel side; PickPairChooser).
-            picked = draw(eligible, count, real_card_menu, rng)
+            picked = draw(eligible, count, card_menu, rng)
         else:
-            picked = draw(eligible, count, lambda g, t: choices_at(g, t) >= 2, rng)
+            picked = draw(eligible, count, accept, rng)
         if len(picked) < count:
             shortfall[f"branch:{kind}"] = count - len(picked)
         cards: dict[str, Any] = (
@@ -503,6 +578,10 @@ def select_sources(
             if kind == "card_selection" and plan.get("real_card_pairs")
             else {}
         )
+        if no_potions:
+            cards["no_potions"] = True
+        if kind == "card_reward_selection" and plan.get("no_reclaim_all"):
+            cards["no_reclaim"] = True
         branches.extend(make_start(g, t, type="branch", **cards) for g, t in picked)
     for pick, count in sorted((plan.get("pick_pairs") or {}).items()):
         # main-v14: two different card picks, both drawn from the policy, at removal or
@@ -514,7 +593,7 @@ def select_sources(
         distinct = bool(plan.get("pick_distinct"))
         eligible = [(g, t) for g in games for t in branch_points(g, ("card_selection",))]
         test = (
-            (lambda g, t, p=pick: real_card_menu(g, t, p))
+            (lambda g, t, p=pick: card_menu(g, t, p))
             if plan.get("real_card_pairs")
             else pick_test(pick, distinct)
         )
@@ -522,6 +601,8 @@ def select_sources(
         if len(picked) < count:
             shortfall[f"pick:{pick}"] = count - len(picked)
         extra = {"distinct": True} if distinct else {}
+        if plain:
+            extra["no_potions"] = True
         branches.extend(make_start(g, t, type="branch", pick=pick, **extra) for g, t in picked)
     for potion, count in sorted((plan.get("potion_pairs") or {}).items()):
         if potion not in ("drink", "discard", "save"):
@@ -561,10 +642,18 @@ def select_sources(
     if ancients:
         # main-v18: ordinary pairs at Ancients' offers, apart from the other events.
         eligible = [(g, t) for g in games for t in branch_points(g, ("event_option",))]
-        picked = draw(eligible, ancients, ancient_menu, rng)
+        picked = draw(
+            eligible,
+            ancients,
+            (lambda g, t: ancient_menu(g, t) and plain_menu(g, t)) if plain else ancient_menu,
+            rng,
+        )
         if len(picked) < ancients:
             shortfall["ancient"] = ancients - len(picked)
-        branches.extend(make_start(g, t, type="branch", ancient=True) for g, t in picked)
+        ordinary = {"no_potions": True} if plain else {}
+        branches.extend(
+            make_start(g, t, type="branch", ancient=True, **ordinary) for g, t in picked
+        )
     rests = int(plan.get("rest_pairs") or 0)
     if rests:
         # main-v19: rest or something else (Smith) at rest sites offering both, at a

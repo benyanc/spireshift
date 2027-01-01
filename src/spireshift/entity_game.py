@@ -32,7 +32,11 @@ import torch
 
 from spireshift.core.manifest import manifest_identifier
 from spireshift.entity_choice_fast import (
+    CONVERTER_V2,
+    POOLED,
     SPEEDUPS,
+    SPEEDUPS_V4,
+    UNSCORED_SINGLES,
     EntityConverterBridge,
     FastGuardV3,
     ScreenIds,
@@ -59,6 +63,8 @@ from spireshift.entity_policy import (
     potion_answers,
     replay_core,
 )
+from spireshift.entity_pooled_game import PooledGame
+from spireshift.entity_themes import deck_names
 from spireshift.native_cycle_guard_v2 import CycleGuard, using_cycle_guard
 from spireshift.native_cycle_guard_v3 import new_guard
 from spireshift.native_win4_plan import AnswerPolicy
@@ -145,6 +151,13 @@ def load_player(path: str, greedy: bool) -> Player:
     return players[key]
 
 
+def quick_player(player: Player) -> Player:
+    """The same weights behind the faster reading of each screen (game speedups v4)."""
+    from spireshift.entity_reading_fast import QuickPlayer
+
+    return QuickPlayer(player)
+
+
 def load_source(path: str) -> Any:
     from spireshift.native_normalized_actor_v1 import load as load_state
 
@@ -225,7 +238,11 @@ class Switch:
                 if self.source.planning or self.source.core.pending is not None:
                     raise ValueError("A fight start cannot fall inside an unfinished answer")
                 navigation = self.source.core.chooser.navigation
-                if "effective_digest" in self.start:
+                if "lent" in self.start:
+                    # main-v39: the fight has a human's deck, so no recorded screen exists
+                    # for it; the map screen before it was checked as every replay is.
+                    pass
+                elif "effective_digest" in self.start:
                     # A start from the player's own recorded game: the guarded menu at the
                     # start must be the recorded one, after every recorded answer replayed.
                     chooser = self.source.core.chooser
@@ -279,10 +296,9 @@ def packed_episode(job: dict[str, Any]) -> bytes:
 
 def episode(job: dict[str, Any]) -> dict[str, Any]:
     """Play one declared episode in this worker; failures are returned, never retried."""
-    from spireshift.entity_fight import fight_rule
+    from spireshift.entity_fight import fight_rule, hp_rule
     from spireshift.entity_frozen_view import frozen_frame
     from spireshift.entity_save_start import saving_worker
-    from spireshift.native_fight_curriculum_v1 import enemy_hp
     from spireshift.native_lookahead_diagnostic_v1 import HEAD_POLICY, STARTUP
     from spireshift.native_qualified_learning_worker_v1 import LearningWorker
     from spireshift.native_systematic_selectors_v2 import SelectorBridge
@@ -297,23 +313,55 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
     tracer = Tracer(job.get("trace") == "screens") if job.get("trace") else None
     try:
         fight_step = fight_rule(job.get("fight_rule"))  # main-v29: which choices are in a fight
+        enemy_hp = hp_rule(job.get("enemy_hp_rule"))  # main-v30: a boss's later forms count
         player = load_player(job["model_path"], job.get("greedy", False))
         # Encoder v3 players (main-v12) also see the act map remembered from the map
         # screen (entity_map); older players see the screens as the game sends them.
-        memory = MapMemory() if player.module.config.encoder == ENCODER_V3 else None
+        facts = bool(job.get("damage_facts"))
+        if facts and (player.module.config.encoder != ENCODER_V3 or job["kind"] == "fight"):
+            raise ValueError("Damage facts need encoder v3 and the player's own games")
+        memory = MapMemory(facts) if player.module.config.encoder == ENCODER_V3 else None
         # Game speedups (entity_choice_fast, converter v18): exact faster bookkeeping.
+        # main-v32: how often a training run tries any answer outside fights.
+        explore_any = float(job.get("explore_any") or 0.0) if kind == "run" else 0.0
+        # main-v33: the same at single menus, in place of ``explore_any`` there.
+        explore_menus: dict[str, float] = (
+            dict(job.get("explore_menus") or {}) if kind == "run" else {}
+        )
+        # main-v35: this training game's card theme (entity_themes); its forced card picks.
+        theme = str(job.get("theme") or "") if kind == "run" else ""
+        theme_rate = float(job["theme_rate"]) if theme else 0.0
         speedups = job.get("speedups")
-        if speedups not in (None, SPEEDUPS):
+        if speedups not in (None, SPEEDUPS, *UNSCORED_SINGLES):
             raise ValueError("Declare known game speedups")
+        skip_single = speedups in UNSCORED_SINGLES
+        # Speedup v3 (entity_pooled_game): this process's game program is kept for its next
+        # game; v4 reads screens faster besides. Games that keep their whole record, or
+        # start over in a second program, play on the v2 path.
+        pooled = speedups in POOLED and not job.get("keep_record") and job.get("reroll") is None
+        if skip_single and not pooled:
+            # One game is too short to repay .NET's profiling of its hot code: about 15%
+            # less processor time in the game host, the same results.
+            os.environ.setdefault("DOTNET_TieredPGO", "0")
+        if speedups == SPEEDUPS_V4:
+            player = quick_player(player)
         ids = ScreenIds(job.get("verify_screen_ids", False)) if speedups else None
+
+        def entity_bridge(log: Path) -> EntityConverterBridge:
+            if not skip_single:
+                return EntityConverterBridge(root, ctx["node"], log)
+            # Games that keep their record keep the conversion's evidence digests too.
+            evidence = "digest" if job.get("keep_record") else "none"
+            return EntityConverterBridge(root, ctx["node"], log, CONVERTER_V2, evidence)
 
         def entity(guard: CycleGuard | None) -> EntityAnswer:
             # Runs start with the declared guard; a practice fight keeps the source's copy.
             if ids is not None and guard is None:
-                fresh = new_fast_guard(job.get("cycle_guard", "v2"), ids)
-                return EntityAnswer(fast_core(player, stream, fresh, ids))
+                guard = new_fast_guard(job.get("cycle_guard", "v2"), ids)
             if ids is not None and isinstance(guard, FastGuardV3):
-                return EntityAnswer(fast_core(player, stream, guard, ids))
+                core = fast_core(player, stream, guard, ids)
+                core.chooser.skip_single = skip_single
+                return EntityAnswer(core)
             own = guard if guard is not None else new_guard(job.get("cycle_guard", "v2"))
             return EntityAnswer(Core(player, stream, own))
 
@@ -352,30 +400,53 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
 
             def brancher(guard: CycleGuard | None) -> EntityAnswer:
                 assert guard is not None
-                return branch_answer(player, job, guard, ids)
+                answer = branch_answer(player, job, guard, ids)
+                chooser = answer.core.chooser
+                assert isinstance(chooser, Chooser)
+                chooser.skip_single = skip_single
+                return answer
 
             policy = Switch(recorded_source(player, job, ids), job["start"], brancher)
         elif kind == "run":
             explore = float(job.get("explore_removal") or 0.0)
             finish = bool(job.get("finish_removal"))
+            finish_rate = float(job.get("finish_rate") or 0.0)
 
             def runner(guard: CycleGuard | None) -> EntityAnswer:
                 # main-v19: a training run may draw the shop's card removal more often
                 # (Chooser.explore_removal); its recorded probabilities say so. main-v25:
-                # a removal it takes is finished (Chooser.finish_removal).
+                # a removal it takes is finished (Chooser.finish_removal); main-v31: with
+                # at least this probability (Chooser.finish_rate); main-v32: every answer
+                # of a menu outside fights is tried now and then (Chooser.explore_any);
+                # main-v33: more often at some menus (Chooser.explore_menus).
                 answer = entity(guard)
                 chooser = answer.core.chooser
                 assert isinstance(chooser, Chooser)
                 chooser.explore_removal = explore
                 chooser.finish_removal = finish
+                chooser.finish_rate = finish_rate
+                chooser.explore_any = explore_any
+                chooser.explore_menus = explore_menus
+                chooser.theme, chooser.theme_rate = theme, theme_rate
                 return answer
 
-            policy = Switch(None, None, runner if explore or finish else entity)
+            explores = explore or finish or finish_rate or explore_any or explore_menus or theme
+            policy = Switch(None, None, runner if explores else entity)
         else:
             raise ValueError("Declare a full run or a practice fight")
         # Save starts (entity_save_start): a side game loads its source game's room-entry
         # save and carries over the replay bookkeeping as it stood there.
         resume = job.get("resume")
+        if job.get("lent") is not None:
+            # main-v39: a practice fight with a human's deck exists only from the save: a
+            # full replay would play the player's own deck under the human's name.
+            from spireshift.entity_boss_decks import swapped
+
+            if resume is None or "lent" not in job["start"]:
+                raise ValueError("A fight with a lent deck starts from a room-entry save")
+            lent = job["lent"]
+            save = swapped(resume["save"], lent["arm"], lent["human"], lent["salt"])
+            resume = {**resume, "save": save}
         carried: dict[str, Any] | None = None
         if resume is not None:
             from spireshift.entity_save_start import adopt_prefix, unpack_state
@@ -392,22 +463,29 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         target.mkdir(parents=True)
         created = True
         limits = ctx["config"]["plan"]
-        gate.enter_context(startup_slot(Path(job["out"]) / "startup-slots"))
+        native: Any
+        converter: Any
+        held: PooledGame | None = None
+        if not pooled or PooledGame.needs_start(Path(job["out"])):
+            gate.enter_context(startup_slot(Path(job["out"]) / "startup-slots"))
         with STARTUP:
-            native = (
-                LearningWorker(ctx, target / "worker")
-                if resume is None and job.get("reroll") is None
-                else saving_worker(ctx, target / "worker")
-            )
-            converter = (
-                EntityConverterBridge(root, ctx["node"], target / "converter.log")
-                if speedups
-                else SelectorBridge(
-                    root,
-                    [ctx["node"], str(root / "scripts/engine-shared-input-v16.mjs")],
-                    target / "converter.log",
+            if pooled:
+                native = converter = held = PooledGame(ctx, Path(job["out"]), target / "worker")
+            else:
+                native = (
+                    LearningWorker(ctx, target / "worker")
+                    if resume is None and job.get("reroll") is None
+                    else saving_worker(ctx, target / "worker")
                 )
-            )
+                converter = (
+                    entity_bridge(target / "converter.log")
+                    if speedups
+                    else SelectorBridge(
+                        root,
+                        [ctx["node"], str(root / "scripts/engine-shared-input-v16.mjs")],
+                        target / "converter.log",
+                    )
+                )
         wall = {"fight": FIGHT_WALL_SECONDS, "own_fight": OWN_FIGHT_WALL_SECONDS}.get(
             kind, RUN_WALL_SECONDS
         )
@@ -418,6 +496,7 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         choices: dict[str, int] = {}
         # main-v12: what a full run was offered and chose outside fights (reports only).
         choice_log: list[dict[str, Any]] | None = [] if job.get("choice_log") else None
+        shown_deck: dict[str, Any] | None = None  # main-v35: the last screen outside fights
         after_smith = after_removal = False
         # main-v22 (reports only): the card a branch game upgraded after answering Smith
         # at its branch menu ("cancel" when it cancelled), for Smith-or-Rest pair reports.
@@ -560,6 +639,10 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     result.update(status="capped", final_in_fight=now)
                     break
                 t = time.monotonic()
+                if (explore_any or explore_menus or theme) and policy.player is not None:
+                    drawing = policy.player.core.chooser
+                    assert isinstance(drawing, Chooser)
+                    drawing.fighting = now
                 choice = policy.choose(frame)
                 timing["model"] += time.monotonic() - t
                 if memory is not None:
@@ -582,7 +665,14 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                             choices, public, choice["action_index"], after_removal
                         )
                         if choice_log is not None:
-                            log_choice(choice_log, public, choice["action_index"])
+                            log_choice(
+                                choice_log,
+                                public,
+                                choice["action_index"],
+                                str(policy.player.facts.get("theme") or ""),
+                            )
+                        if job.get("final_deck"):
+                            shown_deck = public
                     if tracer is not None:
                         tracer.add(public, choice, now)
                 binding = frame["actions"][choice["action_index"]]
@@ -625,15 +715,16 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
                     ids.clear()
                     with startup_slot(Path(job["out"]) / "startup-slots"), STARTUP:
                         native = saving_worker(ctx, target / "worker-rerolled")
-                        converter = EntityConverterBridge(
-                            root, ctx["node"], target / "converter-rerolled.log"
-                        )
+                        converter = entity_bridge(target / "converter-rerolled.log")
                     current = native.request("load", seed=seed, save_json=entered, timeout=30)
-            result["native_cpu_seconds"] = current["usage"]["native_cpu_seconds"]
-            shutdown = native.close()
-            converter.close()
-            if shutdown.get("clean_exit") is not True or shutdown.get("runtime_errors"):
-                raise ValueError("A native worker did not shut down cleanly; preserve it")
+            if held is not None:
+                result["native_cpu_seconds"] = held.finish()
+            else:
+                result["native_cpu_seconds"] = current["usage"]["native_cpu_seconds"]
+                shutdown = native.close()
+                converter.close()
+                if shutdown.get("clean_exit") is not True or shutdown.get("runtime_errors"):
+                    raise ValueError("A native worker did not shut down cleanly; preserve it")
         finally:
             converter.stop()
             native.stop()
@@ -668,6 +759,8 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
             "choices": finished_choices(choices),
             **({} if job.get("greedy") else policy_shares(answer)),
             **({} if choice_log is None else {"choice_log": choice_log}),
+            **({"theme": theme} if theme else {}),
+            **({} if shown_deck is None else {"final_deck": deck_names(shown_deck)}),
             **(
                 {"branch": {**job["branch"], "weight": getattr(answer, "weight", None)}}
                 if "branch" in job
@@ -853,7 +946,9 @@ def boss_deck(public: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def log_choice(log: list[dict[str, Any]], public: dict[str, Any], index: int) -> None:
+def log_choice(
+    log: list[dict[str, Any]], public: dict[str, Any], index: int, theme: str = ""
+) -> None:
     """One row per answered menu outside fights of a logged kind: where, what was on
     offer (answer labels, and the cards a card menu showed) and the answer given.
     Reports only: nothing here is ever an input or a training target."""
@@ -869,6 +964,8 @@ def log_choice(log: list[dict[str, Any]], public: dict[str, Any], index: int) ->
         "kind": kind,
         "answers": labels,
         "chosen": labels[index] if 0 <= index < len(labels) else None,
+        # main-v35: a themed game's theme reward, answered by the coin or by the player.
+        **({"theme": theme} if theme else {}),
     }
     cards = (interaction.get("content") or {}).get("surface", {}).get("cards")
     if isinstance(cards, list) and cards and kind != "card_selection":
@@ -1047,7 +1144,9 @@ def count_choice(
 
 
 def start_key(start: dict[str, Any]) -> str:
-    return f"{start['seed']}#{start['index']}"
+    # main-v39: fights with lent decks from one start are only alike within one deck.
+    lent = f"|{start['lent']}" if "lent" in start else ""
+    return f"{start['seed']}#{start['index']}{lent}"
 
 
 def serialize(step: Step) -> dict[str, Any]:

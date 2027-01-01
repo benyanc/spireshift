@@ -1,28 +1,31 @@
-"""Live check of game build v66: shops entered with Lord's Parasol, on v65 and on v66.
+"""Live check of game builds v66 and v67: shops entered with Lord's Parasol, on two builds.
 
     uv run --no-sync python -B scripts/check-lords-parasol-v66.py [worlds]
+        [--builds v65,v66] [--prefix PARASOLCHECK] [--processes 8]
 For each fixed check world the player walks to its first map, the game's own save is taken
 there, and the same save (with Lord's Parasol added and the visited path moved to a shop of
 that map) is loaded on both builds. This is a prepared diagnostic, never training or strength
 evidence. The player then plays on for some decisions. Each shop is checked: when the
 merchant's own screen first shows, the relic must have bought everything and its card removal
 must be done, and no later answer may be refused. No recorded game is replayed; nothing is
-trained. Writes artifacts/entity-learning/check-v66/report.json and drops each game's log.
+trained. Writes artifacts/entity-learning/check-<newer build>/report.json and drops each
+game's log. While a run trains, use few processes. Seeds of an earlier check are never
+played again: give each check its own ``--prefix``.
 """
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import json
 import shutil
-import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
 ROOT = Path.cwd()
-OUT = ROOT / "artifacts/entity-learning/check-v66"
+AREA = "artifacts/entity-learning/check-{}"
 WEIGHTS = ROOT / "artifacts/entity-learning/main-v28/weights/ema-r0010.pt"
 RELIC = "RELIC.LORDS_PARASOL"
 REWARDING = ("RELIC.ORRERY", "RELIC.CAULDRON")
@@ -46,14 +49,20 @@ def play(
     from spireshift.entity_training import (
         ADAPTER_V4,
         ADAPTER_V5,
+        ADAPTER_V6,
         GAME_BUILD_V65,
         GAME_BUILD_V66,
+        GAME_BUILD_V67,
         PLANS,
     )
     from spireshift.native_lookahead_diagnostic_v1 import fight_step
 
     plan = PLANS["main-v28"]
-    pins = {"v65": (GAME_BUILD_V65, ADAPTER_V4), "v66": (GAME_BUILD_V66, ADAPTER_V5)}[build]
+    pins = {
+        "v65": (GAME_BUILD_V65, ADAPTER_V4),
+        "v66": (GAME_BUILD_V66, ADAPTER_V5),
+        "v67": (GAME_BUILD_V67, ADAPTER_V6),
+    }[build]
     WORKER.clear()
     init_worker(str(ROOT), plan["projection"], plan["host"], None, *pins)
     ctx, ids = WORKER["ctx"], ScreenIds(False)
@@ -191,15 +200,16 @@ def raw_screens(folder: Path) -> list[dict[str, Any]]:
     return found
 
 
-def first_map(seed: str) -> str | None:
+def first_map(case: tuple[str, str, str]) -> str | None:
     """The save at the seed's shop, made from the first map (None: no shop to reach)."""
-    _, saved, _ = play("v66", seed, None, OUT / "games" / f"map-{seed}", 40)
+    games, build, seed = case
+    _, saved, _ = play(build, seed, None, Path(games) / f"map-{seed}", 40)
     return shop_save(saved, seed) if saved else None
 
 
-def check(case: tuple[str, str, str | None]) -> dict[str, Any]:
-    build, seed, shop = case
-    folder = OUT / "games" / f"{build}-{seed}"
+def check(case: tuple[str, str, str, str | None]) -> dict[str, Any]:
+    games, build, seed, shop = case
+    folder = Path(games) / f"{build}-{seed}"
     if shop is None:
         return {"case": seed, "build": build, "skipped": "no shop on the map"}
     seen, _, error = play(build, seed, shop, folder / "shop", DECISIONS)
@@ -223,15 +233,24 @@ def check(case: tuple[str, str, str | None]) -> dict[str, Any]:
 
 
 def main() -> None:
-    count = int(sys.argv[1]) if len(sys.argv) > 1 else 10
-    shutil.rmtree(OUT / "games", ignore_errors=True)
-    seeds = [f"PARASOLCHECK{n:02d}" for n in range(1, count + 1)]
-    with ProcessPoolExecutor(8) as pool:
-        shops = dict(zip(seeds, pool.map(first_map, seeds), strict=True))
-        cases = [(b, seed, shops[seed]) for seed in seeds for b in ("v65", "v66")]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("worlds", nargs="?", type=int, default=10)
+    parser.add_argument("--builds", default="v65,v66")
+    parser.add_argument("--prefix", default="PARASOLCHECK")
+    parser.add_argument("--processes", type=int, default=8)
+    args = parser.parse_args()
+    builds = args.builds.split(",")
+    out = ROOT / AREA.format(builds[-1])
+    games = str(out / "games")
+    shutil.rmtree(games, ignore_errors=True)
+    seeds = [f"{args.prefix}{n:02d}" for n in range(1, args.worlds + 1)]
+    with ProcessPoolExecutor(args.processes) as pool:
+        starts = [(games, builds[-1], seed) for seed in seeds]
+        shops = dict(zip(seeds, pool.map(first_map, starts), strict=True))
+        cases = [(games, b, seed, shops[seed]) for seed in seeds for b in builds]
         rows = list(pool.map(check, cases))
     report: dict[str, Any] = {"weights": str(WEIGHTS.relative_to(ROOT)), "games": rows}
-    for build in ("v65", "v66"):
+    for build in builds:
         mine = [r for r in rows if r["build"] == build and "skipped" not in r]
         firsts = [r["merchant_first_shown"] for r in mine if r["merchant_first_shown"]]
         report[build] = {
@@ -242,12 +261,11 @@ def main() -> None:
             ),
             "stopped": sum(bool(r["error"] or r["refused"]) for r in mine),
         }
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "report.json").write_text(json.dumps(report, indent=1) + "\n")
+    (out / "report.json").write_text(json.dumps(report, indent=1) + "\n")
     for r in rows:
         print(json.dumps(r))
-    print(json.dumps({b: report[b] for b in ("v65", "v66")}, indent=1))
-    shutil.rmtree(OUT / "games", ignore_errors=True)
+    print(json.dumps({b: report[b] for b in builds}, indent=1))
+    shutil.rmtree(games, ignore_errors=True)
 
 
 if __name__ == "__main__":

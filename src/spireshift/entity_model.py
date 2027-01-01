@@ -26,7 +26,14 @@ from numpy.typing import NDArray
 from torch import Tensor, nn
 
 from spireshift.core.manifest import manifest_identifier
-from spireshift.entity_encoder import ENCODER_ID, ENCODERS, SLOT_ROWS, TABLE_ROWS, Encoded
+from spireshift.entity_encoder import (
+    ENCODER_ID,
+    ENCODERS,
+    FACT_ROWS,
+    SLOT_ROWS,
+    TABLE_ROWS,
+    Encoded,
+)
 
 MODEL_SCHEMA = "entity-transformer-policy-v1"
 VALUE_HEADS = ("value", "fight_win", "fight_hp", "run_floor", "run_win")
@@ -53,20 +60,27 @@ class ModelConfig:
     # main-v21: side predictions after VALUE_HEADS (EXTRA_HEADS, in order). Kept out of
     # the identity when 0, so every earlier model keeps its recorded id.
     extra_heads: int = 0
+    # main-v31: table rows for facts added after training began (FACT_ROWS, else 0). Kept
+    # out of the identity when 0, so every earlier model keeps its recorded id.
+    fact_rows: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         fields = asdict(self)
         encoder = fields.pop("encoder")
         extra = fields.pop("extra_heads")
+        facts = fields.pop("fact_rows")
         if encoder not in ENCODERS:
             raise ValueError(f"Unknown entity encoder: {encoder}")
         if not 0 <= extra <= len(EXTRA_HEADS):
             raise ValueError(f"At most {len(EXTRA_HEADS)} extra heads")
+        if facts not in (0, FACT_ROWS):
+            raise ValueError(f"A network has {FACT_ROWS} rows for added facts, or none")
         return {
             **fields,
             "encoder_id": encoder,
             "table_rows": TABLE_ROWS,
             **({"extra_heads": extra} if extra else {}),
+            **({"fact_rows": facts} if facts else {}),
         }
 
     @property
@@ -110,7 +124,9 @@ def padded_length(item: Encoded) -> int:
     return step_up(2 + item.state_tokens + item.action_tokens, LENGTH_STEP)
 
 
-def collate(items: Sequence[Encoded]) -> Batch:
+def collate(
+    items: Sequence[Encoded], row_step: int = ROW_STEP, reference_step: int = REFERENCE_STEP
+) -> Batch:
     """Pad decisions into one batch: [summary, state tokens..., action tokens...].
 
     Sizes are rounded up to fixed steps so the accelerator sees few distinct
@@ -145,12 +161,12 @@ def collate(items: Sequence[Encoded]) -> Batch:
     offsets = np.concatenate(([0], np.cumsum(counts.reshape(-1))[:-1]))
     rows = np.concatenate([e.table_row for e in items]).astype(np.int64)
     weights = np.concatenate([e.weight for e in items]).astype(np.float32)
-    extra = step_up(max(1, len(rows)), ROW_STEP) - len(rows)
+    extra = step_up(max(1, len(rows)), row_step) - len(rows)
     rows = np.concatenate((rows, np.zeros(extra, dtype=np.int64)))
     weights = np.concatenate((weights, np.zeros(extra, dtype=np.float32)))
     reference = np.concatenate(references)
     reference_slot = np.concatenate([e.reference_slot for e in items]).astype(np.int64)
-    extra = step_up(max(1, len(reference)), REFERENCE_STEP) - len(reference)
+    extra = step_up(max(1, len(reference)), reference_step) - len(reference)
     reference = np.concatenate((reference, np.full(extra, length - 1, dtype=np.int64)))
     reference_slot = np.concatenate((reference_slot, np.zeros(extra, dtype=np.int64)))
     return Batch(
@@ -207,8 +223,10 @@ class EntityPolicy(nn.Module):
         super().__init__()
         self.config = config
         d = config.width
-        self.table = nn.EmbeddingBag(TABLE_ROWS, d, mode="sum")
+        self.table = nn.EmbeddingBag(TABLE_ROWS + config.fact_rows, d, mode="sum")
         nn.init.normal_(self.table.weight, std=0.02)
+        if config.fact_rows:
+            nn.init.zeros_(self.table.weight[TABLE_ROWS:])
         generator = torch.Generator().manual_seed(config.slot_seed)
         slots = torch.randn((SLOT_ROWS, d), generator=generator) / math.sqrt(d)
         self.register_buffer("slots", slots, persistent=True)

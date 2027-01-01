@@ -42,6 +42,8 @@ from typing import Any
 import numpy as np
 
 from spireshift.entity_encoder import (
+    FACT_PREFIX,
+    FACT_WEIGHT,
     IDENTITY_KEYS,
     MAX_ACTION_TOKENS,
     MAX_ATTRIBUTES_PER_TOKEN,
@@ -62,6 +64,9 @@ ACTION_FIRST = ("verb", "label", "subject")
 # v3 also reads the two history flags before the subject: a long subject (an event
 # option's tooltips) can never push them past the cap.
 ACTION_FIRST_V3 = ("verb", "label", "history", "subject")
+# main-v31: the facts entity_damage adds: what a choice would do ("preview") and what the
+# enemies intend ("ahead", with the player's own facts in a fight).
+FACT_KEYS = ("preview", "ahead")
 DIGITS = re.compile(r"-?\d+(?:\.\d+)?")
 SUMMARY_TEXT = 24  # longest text kept in a record summary
 MAX_TEXT_NUMBERS = 8
@@ -248,12 +253,21 @@ class Builder:
         else:
             self.text(token, key, str(value))
 
+    def facts(self, token: Token, value: dict[str, Any]) -> None:
+        """Added facts, in rows of their own; they never push an older fact past the cap."""
+        for key in FACT_KEYS:
+            if key in value:
+                apart = Token(token.kind, [])
+                self.fold(apart, value[key], FACT_PREFIX + key, None, token.kind)
+                token.attributes += [(name, FACT_WEIGHT * w) for name, w in apart.attributes]
+
     def item(self, value: dict[str, Any], kind: str, owner: int | None) -> Token:
         made = self.token(kind, owner)
         for name, item in sorted(value.items()):
-            if name in SKIP_KEYS:
+            if name in SKIP_KEYS or name in FACT_KEYS:
                 continue
             self.fold(made, item, clean_key(name), owner, kind)
+        self.facts(made, value)
         return made
 
     def section(self, value: dict[str, Any], kind: str) -> None:
@@ -264,7 +278,7 @@ class Builder:
         here = self.token(kind, None)
         self.place(here, "position", value)
         for name, item in sorted(value.items()):
-            if name in SKIP_KEYS:
+            if name in SKIP_KEYS or name in FACT_KEYS:
                 continue
             key = clean_key(name)
             if isinstance(item, dict) and slot_of(item) is None and not is_identity(item):
@@ -273,15 +287,17 @@ class Builder:
                 self.item(item, f"{kind}/{key}", None)
             else:
                 self.fold(here, item, key, None, kind)
+        self.facts(here, value)
 
     def action(self, candidate: dict[str, Any]) -> Token:
         made = self.token("candidate", None)
         first = ACTION_FIRST_V3 if self.version >= 3 else ACTION_FIRST
         names = [n for n in first if n in candidate]
-        names += sorted(n for n in candidate if n not in first)
+        names += sorted(n for n in candidate if n not in first and n not in FACT_KEYS)
         for name in names:
             # Items with their own slot nested in an action are links to their state token.
             self.fold(made, candidate[name], clean_key(name), None, "candidate", True)
+        self.facts(made, candidate)
         return made
 
 

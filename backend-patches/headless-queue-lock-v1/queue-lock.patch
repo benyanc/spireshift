@@ -1,0 +1,97 @@
+--- a/src/Sts2Headless/RunSimulator.cs
++++ b/src/Sts2Headless/RunSimulator.cs
+@@ -75,33 +75,51 @@ internal static class NativeObjectIdentity
+ /// </summary>
+ internal class InlineSynchronizationContext : SynchronizationContext
+ {
++    // Game build v67: a task finishing on another thread posts and drains here while the
++    // command thread pumps. Each step on the queue and its flag is taken under this lock,
++    // so two drains never take the same entry (or one that is gone) and an entry added as
++    // a drain ends is not left behind. Callbacks always run outside the lock: one may
++    // block until the command thread pumps. On one thread the order is as before.
++    private readonly object _gate = new();
+     private readonly Queue<(SendOrPostCallback, object?)> _queue = new();
+     private bool _executing;
+ 
+     public override void Post(SendOrPostCallback d, object? state)
+     {
+-        if (_executing)
++        lock (_gate)
+         {
+-            _queue.Enqueue((d, state));
+-            return;
++            if (_executing)
++            {
++                _queue.Enqueue((d, state));
++                return;
++            }
++            _executing = true;
+         }
+-        // removed debug log
+ 
+         // Execute inline immediately, then drain any nested posts
+-        _executing = true;
++        var ended = false;
+         try
+         {
+             d(state);
+             // Drain any callbacks that were queued during execution
+-            while (_queue.Count > 0)
++            while (true)
+             {
+-                var (cb, st) = _queue.Dequeue();
+-                cb(st);
++                (SendOrPostCallback, object?) next;
++                lock (_gate)
++                {
++                    if (!_queue.TryDequeue(out next))
++                    {
++                        _executing = false;
++                        ended = true;
++                        return;
++                    }
++                }
++                next.Item1(next.Item2);
+             }
+         }
+         finally
+         {
+-            _executing = false;
++            if (!ended) lock (_gate) _executing = false;
+         }
+     }
+ 
+@@ -113,19 +131,26 @@ internal class InlineSynchronizationContext : SynchronizationContext
+     public void Pump()
+     {
+         // Drain any remaining queued callbacks
+-        while (_queue.Count > 0)
++        while (true)
+         {
+-            var (cb, st) = _queue.Dequeue();
+-            _executing = true;
+-            try { cb(st); }
+-            finally { _executing = false; }
++            (SendOrPostCallback, object?) next;
++            lock (_gate)
++            {
++                if (!_queue.TryDequeue(out next)) return;
++                _executing = true;
++            }
++            try { next.Item1(next.Item2); }
++            finally { lock (_gate) _executing = false; }
+         }
+     }
+ 
+     public void Reset()
+     {
+-        _queue.Clear();
+-        _executing = false;
++        lock (_gate)
++        {
++            _queue.Clear();
++            _executing = false;
++        }
+     }
+ }
+ 

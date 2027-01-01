@@ -40,6 +40,7 @@ import threading
 import zlib
 from collections.abc import Sequence
 from concurrent.futures import Future
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,11 @@ def pack(result: dict[str, Any]) -> bytes:
     return hashlib.sha256(body).digest() + body
 
 
+def is_whole(data: bytes) -> bool:
+    """Whether packed bytes match the checksum they start with."""
+    return len(data) > 32 and hashlib.sha256(memoryview(data)[32:]).digest() == data[:32]
+
+
 def unpack(data: bytes) -> dict[str, Any]:
     """The saved result, or ValueError when the file is not a whole game."""
     digest, body = data[:32], data[32:]
@@ -76,6 +82,21 @@ def unpack(data: bytes) -> dict[str, Any]:
     return result
 
 
+def difference(held: bytes, saved: bytes) -> str:
+    """How a damaged copy differs from the whole one, to tell a flipped bit from an
+    overwritten stretch of memory."""
+    if len(held) != len(saved):
+        return f"{len(held)} bytes instead of {len(saved)}"
+    places = [i for i, (a, b) in enumerate(zip(held, saved, strict=True)) if a != b]
+    if not places:
+        return "the same bytes: the check itself failed once"
+    bits = sum((held[i] ^ saved[i]).bit_count() for i in places)
+    return (
+        f"{len(places)} bytes and {bits} bits differ, "
+        f"places {places[0]} to {places[-1]} of {len(saved)}"
+    )
+
+
 def write_atomic(path: Path, data: bytes) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     with open(tmp, "wb") as handle:
@@ -83,6 +104,14 @@ def write_atomic(path: Path, data: bytes) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, path)
+
+
+@dataclass(frozen=True)
+class SavedGame:
+    """Stands in for a finished game whose whole file is on disk: the round no longer
+    holds the game in memory while it waits for its update."""
+
+    index: int
 
 
 class RoundGames:
@@ -134,6 +163,23 @@ class RoundGames:
         """A game's result, or the same already packed (``entity_game.packed_episode``)."""
         data = result if isinstance(result, bytes) else pack(result)
         write_atomic(self.folder / game_name(index), data)
+
+    def packed(self, index: int) -> bytes:
+        """A saved game's file as it is; ``unpack`` checks it."""
+        return (self.folder / game_name(index)).read_bytes()
+
+    def whole(self, index: int) -> dict[str, Any]:
+        """A saved game, read a second time when the first reading is not whole."""
+        try:
+            return unpack(self.packed(index))
+        except ValueError:
+            result = unpack(self.packed(index))
+            print(
+                f"ALERT {self.label}: game {index} was damaged in memory while it was read, "
+                "a second reading of its file is whole",
+                flush=True,
+            )
+            return result
 
     def load(self, declaration: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], list[str]]:
         """Every whole, matching saved game by job index, and what was set aside unread."""
@@ -199,11 +245,23 @@ class GameWriter(threading.Thread):
     """Saves each game of a round as soon as it returns (a background thread).
 
     Every future reports itself when it is done, cancelled or failed (a done callback),
-    so the writer also ends when a stop cancels games that never started."""
+    so the writer also ends when a stop cancels games that never started.
 
-    def __init__(self, games: RoundGames, futures: dict[Future[Any], int]) -> None:
+    ``held`` is the round's own list of futures, by job index. A game whose file reads
+    back exactly as it was returned is replaced there by a ``SavedGame``, which frees its
+    memory: a round's finished games otherwise wait up to a round in memory (about
+    1.7 GB, mostly swapped out), where two were found damaged in main-v33."""
+
+    def __init__(
+        self,
+        games: RoundGames,
+        futures: dict[Future[Any], int],
+        held: list[Future[Any]] | None = None,
+    ) -> None:
         super().__init__(name=f"round-games-{games.label}", daemon=True)
         self.games = games
+        self.held = held
+        self.released = 0
         self.expected = len(futures)
         self.saved = 0
         self.problems: list[str] = []
@@ -219,8 +277,23 @@ class GameWriter(threading.Thread):
             index, future = self.returned.get()
             if future.cancelled() or future.exception() is not None:
                 continue  # never returned a game: played again from its declaration
+            result: Any = None
             try:
-                self.games.save(index, future.result())
+                result = future.result()
+                self.games.save(index, result)
                 self.saved += 1
+                if (
+                    self.held is not None
+                    and isinstance(result, bytes)
+                    and self.games.packed(index) == result
+                    and is_whole(result)
+                ):
+                    on_disk: Future[Any] = Future()
+                    on_disk.set_result(SavedGame(index))
+                    self.held[index] = on_disk
+                    self.released += 1
             except Exception as error:  # noqa: BLE001 - the round itself goes on
                 self.problems.append(f"{type(error).__name__}: {error}"[:200])
+            finally:
+                result = None
+                del future  # the queue's next wait must not keep this game in memory

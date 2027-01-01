@@ -22,6 +22,40 @@ Where = tuple[int, int, str]
 Step = Callable[[dict[str, Any], bool, Where | None], tuple[bool, Where]]
 COMBAT_OWNER = "combat_owner_v1"
 
+# main-v30: a boss that comes back with more HP after its HP runs out: its public id, and
+# each form's max HP at Ascension 8, in order. In about 900 of main-v29's games no other
+# elite or boss changed its max HP during a fight.
+FORMS: dict[str, tuple[int, ...]] = {"TEST_SUBJECT": (111, 212, 313)}
+ALL_FORMS = "all_forms_v1"
+
+
+def standing_hp(public: dict[str, Any]) -> int:
+    """main-v30: the enemies' HP still to remove at a combat turn: what they show, plus the
+    whole HP of every form a boss still has to come (``FORMS``). Until main-v29 a loss to
+    Test Subject counted only the form on the screen, so its second form (212 HP) made a
+    fight that had removed 111 HP look worse than no damage at all. A form whose max HP is
+    not a listed one counts as shown."""
+    from spireshift.native_fight_curriculum_v1 import enemy_hp
+
+    total = enemy_hp(public)
+    enemies = public["context"]["interaction"]["content"]["context"].get("enemies", [])
+    for enemy in enemies:
+        forms = FORMS.get(str(enemy.get("definition_id")), ())
+        if enemy.get("max_hp") in forms:
+            total += sum(forms[forms.index(enemy["max_hp"]) + 1 :])
+    return total
+
+
+def hp_rule(name: str | None) -> Callable[[dict[str, Any]], int]:
+    """How a fight's enemy HP is counted, as a plan declares it (``enemy_hp_rule``)."""
+    if name is None:
+        from spireshift.native_fight_curriculum_v1 import enemy_hp
+
+        return enemy_hp
+    if name == ALL_FORMS:
+        return standing_hp
+    raise ValueError(f"Unknown enemy HP rule: {name}")
+
 
 def owned_fight_step(
     public: dict[str, Any], in_fight: bool, current: Where | None

@@ -440,6 +440,17 @@ def test_the_v20_settings_are_live_and_checked() -> None:
         *entity_tuning.V24_FIELDS,
         *entity_tuning.V27_FIELDS,
         *entity_tuning.V28_PLAN,
+        *entity_tuning.V30_FIELDS,
+        *entity_tuning.V31_FIELDS,
+        *entity_tuning.V32_FIELDS,
+        *entity_tuning.V33_PLAN,
+        *entity_tuning.V34_SETTINGS,
+        *entity_tuning.V35_FIELDS,
+        *entity_tuning.V36_FIELDS,
+        *entity_tuning.V37_FIELDS,
+        *entity_tuning.V38_FIELDS,
+        *entity_tuning.V39_PLAN,
+        *entity_tuning.V40_PLAN,
     }
     assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - later
     assert values["practice_close"] == 1.0 and values["boss_temperature"] == 1.5

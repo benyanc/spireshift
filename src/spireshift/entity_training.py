@@ -39,6 +39,7 @@ import shutil
 import statistics
 import time
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -47,9 +48,25 @@ from typing import Any
 import numpy as np
 import torch
 
-from spireshift import entity_tuning
+from spireshift import (
+    entity_boss_decks,
+    entity_decks,
+    entity_scores,
+    entity_themes,
+    entity_tuning,
+)
 from spireshift.entity_adapter import identity as adapter_identity
-from spireshift.entity_encoder import ENCODER_ID, ENCODER_V2, ENCODER_V3, encoder_for
+from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3, SPEEDUPS_V4
+from spireshift.entity_encoder import (
+    ENCODER_ID,
+    ENCODER_V2,
+    ENCODER_V3,
+    FACT_ROWS,
+    TABLE_ROWS,
+    Packed,
+    encoder_for,
+    side_by_side,
+)
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_game_build import identity as game_build_identity
 from spireshift.entity_host import handoff_verdict, played
@@ -62,6 +79,7 @@ from spireshift.entity_model import (
     model_identity,
     new_model,
 )
+from spireshift.entity_pooled_game import tidy as tidy_programs
 from spireshift.entity_ppo import (
     Prepared,
     Settings,
@@ -81,6 +99,7 @@ from spireshift.entity_retire import (
     compact_earlier_runs,
     retire,
     retirement,
+    sweep_monomod_helpers,
     tidy_probes,
 )
 from spireshift.entity_round_games import FOLDER as ROUND_GAMES_FOLDER
@@ -88,6 +107,8 @@ from spireshift.entity_round_games import SCHEMA as ROUND_GAMES_SCHEMA
 from spireshift.entity_round_games import (
     GameWriter,
     RoundGames,
+    SavedGame,
+    difference,
     move_cut_off_probe,
     set_aside,
     unpack,
@@ -109,6 +130,7 @@ from spireshift.entity_shadow import (
 from spireshift.entity_sources import (
     BRANCH_KINDS,
     load_sources,
+    pairs_due,
     save_sources,
     select_sources,
     summarize_own,
@@ -132,6 +154,17 @@ GAME_BUILD_V65 = "configs/entity-learning/sts2-cli-combat-start-game-build-v65.j
 ADAPTER_V4 = "configs/entity-learning/headless-adapter-repinned-v4.json"
 GAME_BUILD_V66 = "configs/entity-learning/sts2-cli-lords-parasol-game-build-v66.json"
 ADAPTER_V5 = "configs/entity-learning/headless-adapter-repinned-v5.json"
+# main-v30: the host's queue is safe for two threads (docs/game-build-v67-queue-lock.md).
+GAME_BUILD_V67 = "configs/entity-learning/sts2-cli-queue-lock-game-build-v67.json"
+ADAPTER_V6 = "configs/entity-learning/headless-adapter-repinned-v6.json"
+# main-v31: attacks in hand carry the game's own damage number against each enemy
+# (docs/game-build-v68-damage-preview.md).
+GAME_BUILD_V68 = "configs/entity-learning/sts2-cli-damage-preview-game-build-v68.json"
+ADAPTER_V7 = "configs/entity-learning/headless-adapter-repinned-v7.json"
+# main-v32: a save can be loaded in a program that already played a game
+# (backend-patches/headless-load-reset-v1).
+GAME_BUILD_V69 = "configs/entity-learning/sts2-cli-load-reset-game-build-v69.json"
+ADAPTER_V8 = "configs/entity-learning/headless-adapter-repinned-v8.json"
 
 
 # A plateau window no run reaches: the learning rate is held (changed only by hand).
@@ -1401,6 +1434,394 @@ PLANS["control-v29"] = {
     "continue_from": V29_START,
     "ppo": {**PLANS["control-v28"]["ppo"], "finished_pairs_only": True},
 }
+# main-v30 (docs/entity-learning-v30.md): main-v29 continued, with the way comparisons teach
+# replaced and limits on how certain, and how fast, choices outside fights become.
+# 1. A pair pushes the margin between its two answers directly, on one scale for every pair
+#    and with a fixed largest size (``direct_pairs``, entity_direct); no per-type scaling.
+# 2. Outside fights, an answer past 99% is pushed back, and so is one that moved by more
+#    than a factor e in one round (``certainty_weight``, ``move_weight``).
+# 3. Test Subject's later forms count as HP still standing (``enemy_hp_rule``).
+# 4. An ordinary card-reward pair's Skip side cannot reopen the reward (``no_reclaim_all``).
+# 5. Game build v67: two threads can no longer break the host's queue.
+# 6. Map, campfire, event and card-menu pairs draw no potion answer (``no_potion_pairs``).
+# 7. Every test's averaged weights are kept (``keep_ema_every``).
+# 8. A test cut off by a stop is played again on restart (``rerun_missing_tests``).
+V30_FLAGS = {
+    "enemy_hp_rule": "all_forms_v1",
+    "no_reclaim_all": True,
+    "no_potion_pairs": True,
+    "game_build": GAME_BUILD_V67,
+    "adapter": ADAPTER_V6,
+    "rerun_missing_tests": True,
+    # The pairs' weight and the two limits are live; the pair share no longer applies.
+    "live_pair_limits": True,
+    "live_branch_share": False,
+}
+V30_PPO = {
+    "direct_pairs": True,
+    "type_weights": False,
+    "pair_weight": 12.0,
+    "pair_gap_clip": 3.0,
+    "certainty_weight": 0.02,
+    "certainty_cap": 0.99,
+    "move_weight": 4.0,
+    "move_limit": 1.0,
+    "ratio_cap": 10.0,
+}
+V30_START = {"area": "artifacts/entity-learning/main-v29", "round": "latest"}
+PLANS["main-v30"] = {
+    **PLANS["main-v29"],
+    **V30_FLAGS,
+    "area": "artifacts/entity-learning/main-v30",
+    "train_prefix": "SP1RESH1FTA8FP",
+    "continue_from": V30_START,
+    "replaces": ["main-v28"],
+    "control_run": "control-v30",
+    "keep_ema_every": PLANS["main-v29"]["development_every"],
+    "ppo": {**PLANS["main-v29"]["ppo"], **V30_PPO},
+}
+# Short live check of main-v30: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v30"] = {
+    **PLANS["control-v29"],
+    **V30_FLAGS,
+    "area": "artifacts/entity-learning/control-v30",
+    "train_prefix": "SP1RESH1FTA8FQ",
+    "continue_from": V30_START,
+    "ppo": {**PLANS["control-v29"]["ppo"], **V30_PPO},
+}
+# main-v31 (docs/entity-learning-v31.md): the player main-v30 started from, taught by
+# ordinary games alone, credited partly by what happens soon after a choice.
+# 1. Compared pairs only measure (``pairs_teach``): about 40 a round, for the credit check.
+# 2. Half the credit outside fights fades by half about every 22 choices (``near_share``,
+#    ``near_lam``); the other half is the whole-run credit as before. Both live.
+# 3. A removal a training run opens is finished at least half the time, not always
+#    (``finish_rate``), so the menu's own Cancel is played and learned about too.
+# 4. The run stops itself when backing out of campfire upgrades stays high and keeps
+#    climbing (``stop_smith_cancel``, live; 1 turns it off).
+# 5. The screens say what each attack does to its target and what the enemies intend
+#    (``damage_facts``; game build v68, table rows of their own that start at zero).
+# 6. Speedups v2: a faster exact screen conversion, and no scoring of single answers.
+V31_FLAGS = {
+    "speedups": SPEEDUPS_V2,
+    "damage_facts": True,
+    "game_build": GAME_BUILD_V68,
+    "adapter": ADAPTER_V7,
+    "model": {**PLANS["main-v30"]["model"], "fact_rows": FACT_ROWS},
+    "live_near_credit": True,
+    "stop_smith_cancel": 0.2,
+    "finish_rate": 0.5,
+}
+V31_PPO = {
+    "near_share": 0.5,
+    "near_lam": 0.97,
+    "pairs_teach": False,
+    "skip_forced": True,
+}
+PLANS["main-v31"] = {
+    **PLANS["main-v30"],
+    **V31_FLAGS,
+    "area": "artifacts/entity-learning/main-v31",
+    "train_prefix": "SP1RESH1FTA8FR",
+    "continue_from": V30_START,
+    "replaces": [],
+    "control_run": "control-v31",
+    # Measured only: 42 pairs a round where main-v30 taught from about 250.
+    "branch_points": {
+        **PLANS["main-v30"]["branch_points"],
+        "card_reward_selection": 6,
+        "rest_site": 0,
+        "event_option": 2,
+        "card_selection": 2,
+        "map_navigation": 4,
+    },
+    "pick_pairs": {"remove": 2, "upgrade": 3},
+    "potion_pairs": {"drink": 2, "discard": 0, "save": 0},
+    "removal_pairs": 5,
+    "shop_pairs": {"buy": 2, "buy_or_not": 2},
+    "ancient_pairs": 2,
+    "rest_pairs": 4,
+    "skip_pairs": 3,
+    "cancel_pairs": 3,
+    "ppo": {**PLANS["main-v30"]["ppo"], **V31_PPO},
+}
+# Short live check of main-v31: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v31"] = {
+    **PLANS["control-v30"],
+    **V31_FLAGS,
+    "area": "artifacts/entity-learning/control-v31",
+    "train_prefix": "SP1RESH1FTA8FS",
+    "continue_from": V30_START,
+    "ppo": {**PLANS["control-v30"]["ppo"], **V31_PPO},
+}
+# main-v32 (docs/entity-learning-v32.md): main-v31's player and rules, faster, with two
+# learning changes. Each has its own live switch.
+# 1. Speedups v3: one game program and one lighter helper per game process, kept from game
+#    to game (entity_pooled_game; game build v69 lets it load saves too). Same games.
+# 2. Each round's choices are read once, in updates half as big, instead of twice
+#    (``epochs``, ``policy_minibatch``).
+# 3. Of the fight choices the player was over 99% sure of, one in five is read and counts
+#    for five (``sure_share``; 1 reads all).
+# 4. The credit outside fights is 80% what happens soon after a choice and 20% the whole
+#    run (``near_share`` 0.8; 0.5 is main-v31's mix). Both parts hold the critic's forecast.
+# 5. Training games try any answer outside fights now and then (``explore_any``, 0: off),
+#    and a tried answer counts in full (``tried_weight``, 0: main-v31's rule).
+V32_FLAGS = {
+    "speedups": SPEEDUPS_V3,
+    "game_build": GAME_BUILD_V69,
+    "adapter": ADAPTER_V8,
+    "live_faster_learning": True,
+    "explore_any": 0.025,
+}
+V32_PPO = {
+    "epochs": 1,
+    "sure_share": 0.2,
+    "near_share": 0.8,
+    "tried_weight": 1.0,
+}
+V32_START = {"area": "artifacts/entity-learning/main-v31", "round": "latest"}
+PLANS["main-v32"] = {
+    **PLANS["main-v31"],
+    **V32_FLAGS,
+    "area": "artifacts/entity-learning/main-v32",
+    "train_prefix": "SP1RESH1FTA8FT",
+    "continue_from": V32_START,
+    "control_run": "control-v32",
+    "ppo": {**PLANS["main-v31"]["ppo"], **V32_PPO, "policy_minibatch": 2048},
+}
+# Short live check of main-v32: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v32"] = {
+    **PLANS["control-v31"],
+    **V32_FLAGS,
+    "area": "artifacts/entity-learning/control-v32",
+    "train_prefix": "SP1RESH1FTA8FU",
+    "continue_from": V32_START,
+    "ppo": {**PLANS["control-v31"]["ppo"], **V32_PPO, "policy_minibatch": 512},
+}
+# main-v33 (docs/entity-learning-v33.md): main-v32 with more variety where decks are made.
+# In training games the draw is an even pick among the answers at one card reward in 20 and
+# one campfire in 10 (``explore_menus``); every other menu keeps main-v32's one in 40. Both
+# are live; {} gives main-v32 back. Tests never do this.
+V33_FLAGS = {"explore_menus": {"card_reward_selection": 0.05, "rest_site": 0.1}}
+V33_START = {"area": "artifacts/entity-learning/main-v32", "round": "latest"}
+PLANS["main-v33"] = {
+    **PLANS["main-v32"],
+    **V33_FLAGS,
+    "area": "artifacts/entity-learning/main-v33",
+    "train_prefix": "SP1RESH1FTA8FV",
+    "continue_from": V33_START,
+    "control_run": "control-v33",
+}
+# Short live check of main-v33: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v33"] = {
+    **PLANS["control-v32"],
+    **V33_FLAGS,
+    "area": "artifacts/entity-learning/control-v33",
+    "train_prefix": "SP1RESH1FTA8FW",
+    "continue_from": V33_START,
+}
+# main-v34 (docs/entity-learning-v34.md): main-v33 with a floor under the odds of answers
+# outside fights (``odds_floor``, ``lift_weight``; both live, 0: main-v33). Below 1 in 1,000
+# a bad try no longer pushes an answer down in full, and the answer is lifted back. While
+# many answers are far under it, fight choices are held near their odds (``hold_fights``).
+V34_FLAGS = {"live_odds_floor": True}
+V34_PPO = {"odds_floor": 0.001, "lift_weight": 0.02, "hold_fights": 1.0}
+V34_START = {"area": "artifacts/entity-learning/main-v33", "round": "latest"}
+PLANS["main-v34"] = {
+    **PLANS["main-v33"],
+    **V34_FLAGS,
+    "area": "artifacts/entity-learning/main-v34",
+    "train_prefix": "SP1RESH1FTA8FX",
+    "continue_from": V34_START,
+    "control_run": "control-v34",
+    "ppo": {**PLANS["main-v33"]["ppo"], **V34_PPO},
+}
+# Short live check of main-v34: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v34"] = {
+    **PLANS["control-v33"],
+    **V34_FLAGS,
+    "area": "artifacts/entity-learning/control-v34",
+    "train_prefix": "SP1RESH1FTA8FY",
+    "continue_from": V34_START,
+    "ppo": {**PLANS["control-v33"]["ppo"], **V34_PPO},
+}
+# main-v35 (docs/entity-learning-v35.md): main-v34 with training games built around a card
+# theme (entity_themes): a quarter of a round's games have one of three themes, and at a card
+# reward showing it a coin takes one of its cards half the time. Those rewards are judged by
+# the whole run (``theme_near_share`` 0). All live; theme_share 0 gives main-v34 back.
+V35_FLAGS = {
+    "themes": ["self-damage", "block", "exhaust"],
+    "theme_share": 0.25,
+    "theme_rate": 0.5,
+}
+V35_PPO = {"theme_near_share": 0.0}
+V35_START = {"area": "artifacts/entity-learning/main-v34", "round": "latest"}
+PLANS["main-v35"] = {
+    **PLANS["main-v34"],
+    **V35_FLAGS,
+    "area": "artifacts/entity-learning/main-v35",
+    "train_prefix": "SP1RESH1FTA8FZ",
+    "continue_from": V35_START,
+    "control_run": "control-v35",
+    "ppo": {**PLANS["main-v34"]["ppo"], **V35_PPO},
+}
+# Short live check of main-v35: the same start, two tiny rounds. Nothing is promoted. Half of
+# its few games have a theme, so that every theme is played.
+PLANS["control-v35"] = {
+    **PLANS["control-v34"],
+    **V35_FLAGS,
+    "theme_share": 0.5,
+    "area": "artifacts/entity-learning/control-v35",
+    "train_prefix": "SP1RESH1FTA8GA",
+    "continue_from": V35_START,
+    "ppo": {**PLANS["control-v34"]["ppo"], **V35_PPO},
+}
+# main-v36 (docs/entity-learning-v36.md): main-v35 with card rewards in Acts 1 and 2 also
+# taught by the critic's forecast for every offered answer (entity_scores), not only by how
+# the game went after the one taken. All live; score_weight 0 gives main-v35 back.
+# The weight is large because these are one choice in a hundred and the pull is gentle: on
+# saved games 1 did nothing, and 30 or 100 moved the odds little further than 10.
+V36_FLAGS = {"card_scores": True}
+V36_PPO = {"score_weight": 10.0, "score_temperature": 0.05, "score_last_act": 2}
+V36_START = {"area": "artifacts/entity-learning/main-v35", "round": "latest"}
+PLANS["main-v36"] = {
+    **PLANS["main-v35"],
+    **V36_FLAGS,
+    "area": "artifacts/entity-learning/main-v36",
+    "train_prefix": "SP1RESH1FTA8GB",
+    "continue_from": V36_START,
+    "control_run": "control-v36",
+    "ppo": {**PLANS["main-v35"]["ppo"], **V36_PPO},
+}
+# Short live check of main-v36: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v36"] = {
+    **PLANS["control-v35"],
+    **V36_FLAGS,
+    "area": "artifacts/entity-learning/control-v36",
+    "train_prefix": "SP1RESH1FTA8GC",
+    "continue_from": V36_START,
+    "ppo": {**PLANS["control-v35"]["ppo"], **V36_PPO},
+}
+# main-v37 (docs/entity-learning-v37.md): main-v36 with Act 1 card offers taught behind their
+# own deck and other games' decks (entity_decks), by the average of the critic's forecasts and
+# the last critics' of main-v35 and main-v34. The earlier pull (score_weight) is off: it
+# taught cards' average worth only, and in Act 2 forecasters do not agree with each other.
+V37_FLAGS = {
+    "deck_lessons": True,
+    "deck_judges": ("artifacts/entity-learning/main-v35", "artifacts/entity-learning/main-v34"),
+}
+V37_PPO = {
+    "score_weight": 0.0,
+    "deck_rate": 5e-5,
+    "deck_temperature": 0.005,
+    "deck_change_weight": 0.3,
+    "deck_anchor": 5.0,
+    "deck_offers": 1000,
+    "deck_others": 2,
+    "deck_passes": 2,
+    "deck_last_act": 1,
+}
+V37_START = {"area": "artifacts/entity-learning/main-v36", "round": "latest"}
+PLANS["main-v37"] = {
+    **PLANS["main-v36"],
+    **V37_FLAGS,
+    "area": "artifacts/entity-learning/main-v37",
+    "train_prefix": "SP1RESH1FTA8GD",
+    "continue_from": V37_START,
+    "control_run": "control-v37",
+    "ppo": {**PLANS["main-v36"]["ppo"], **V37_PPO},
+}
+# Short live check of main-v37: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v37"] = {
+    **PLANS["control-v36"],
+    **V37_FLAGS,
+    "area": "artifacts/entity-learning/control-v37",
+    "train_prefix": "SP1RESH1FTA8GE",
+    "continue_from": V37_START,
+    "ppo": {**PLANS["control-v36"]["ppo"], **V37_PPO},
+}
+# main-v38 (docs/entity-learning-v38.md): main-v37 again from the same start, with a lesson
+# step that leaves the other choices as sure as they were. main-v37's made the player less
+# sure in fights, shops and later card rewards, and its training games got worse.
+V38_FLAGS = {"deck_steady": True}
+V38_PPO = {"deck_anchor": 10.0, "deck_steady": 0.25, "deck_closing": 40}
+PLANS["main-v38"] = {
+    **PLANS["main-v37"],
+    **V38_FLAGS,
+    "area": "artifacts/entity-learning/main-v38",
+    "train_prefix": "SP1RESH1FTA8GF",
+    "control_run": "control-v38",
+    "ppo": {**PLANS["main-v37"]["ppo"], **V38_PPO},
+}
+# Short live check of main-v38: the same start, two tiny rounds. Nothing is promoted.
+PLANS["control-v38"] = {
+    **PLANS["control-v37"],
+    **V38_FLAGS,
+    "area": "artifacts/entity-learning/control-v38",
+    "train_prefix": "SP1RESH1FTA8GG",
+    "ppo": {**PLANS["control-v37"]["ppo"], **V38_PPO},
+}
+# main-v39 (docs/entity-learning-v39.md): main-v38 without its deck lessons, which changed no
+# test, and with much more practice against the Act 3 bosses: 50 of a round's boss starts
+# are fought again with three human decks each, twice per deck, every fight with new
+# shuffles (entity_boss_decks). The human runs are from other Ascensions than 8, whose decks
+# the boss test uses. ``lent_starts`` is live; 0 plays none.
+V39_FLAGS = {
+    "deck_lessons": False,
+    "deck_steady": False,
+    "lent_starts": 50,
+    "lent_decks": 3,
+    "lent_tries": 2,
+    "lent_pool": entity_boss_decks.POOL,
+}
+V39_START = {"area": "artifacts/entity-learning/main-v38", "round": "latest"}
+PLANS["main-v39"] = {
+    **PLANS["main-v38"],
+    **V39_FLAGS,
+    "area": "artifacts/entity-learning/main-v39",
+    "train_prefix": "SP1RESH1FTA8GH",
+    "continue_from": V39_START,
+    "control_run": "control-v39",
+}
+# Short live check of main-v39: the same start, two tiny rounds. Nothing is promoted. Its few
+# games seldom reach Act 3, so its boss starts are ones main-v38 saved.
+PLANS["control-v39"] = {
+    **PLANS["control-v38"],
+    **V39_FLAGS,
+    "lent_starts": 4,
+    "lent_from": entity_boss_decks.CONTROL_STARTS,
+    "area": "artifacts/entity-learning/control-v39",
+    "train_prefix": "SP1RESH1FTA8GI",
+    "continue_from": V39_START,
+}
+# main-v40 (docs/entity-learning-v40.md): main-v39 with the same lessons in less time. The
+# compared pairs, which only measure, are played in every fifth round (``pairs_every``,
+# live); the critic stops at its first check without a new best (``critic_patience``, live);
+# the practice with human decks is gone; each screen is read faster, to the same bytes
+# (speedups v4); and the learner gives unused GPU memory back more often.
+V40_FLAGS = {"speedups": SPEEDUPS_V4, "pairs_every": 5}
+V40_PPO = {"critic_patience": 1, "drain_every": 2}
+V40_START = {"area": "artifacts/entity-learning/main-v39", "round": "latest"}
+PLANS["main-v40"] = {
+    **{k: v for k, v in PLANS["main-v39"].items() if not k.startswith("lent_")},
+    **V40_FLAGS,
+    "area": "artifacts/entity-learning/main-v40",
+    "train_prefix": "SP1RESH1FTA8GJ",
+    "continue_from": V40_START,
+    "control_run": "control-v40",
+    "ppo": {**PLANS["main-v39"]["ppo"], **V40_PPO},
+}
+# Short live check of main-v40: the same start, three tiny rounds, of which the second plays
+# no pairs and the third does. Nothing is promoted.
+PLANS["control-v40"] = {
+    **{k: v for k, v in PLANS["control-v39"].items() if not k.startswith("lent_")},
+    **V40_FLAGS,
+    "pairs_every": 3,
+    "rounds": 3,
+    "area": "artifacts/entity-learning/control-v40",
+    "train_prefix": "SP1RESH1FTA8GK",
+    "continue_from": V40_START,
+    "ppo": {**PLANS["control-v39"]["ppo"], **V40_PPO},
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -1441,6 +1862,9 @@ def write_choice_log(path: Path, games: list[dict[str, Any]]) -> None:
             "completed_acts": g.get("completed_acts"),
             "ending": ending_fight(g),
             "choices": g.get("choice_log"),
+            # main-v35: a themed training game's theme, and the deck at the game's end.
+            **({"theme": g["theme"]} if g.get("theme") else {}),
+            **({"final_deck": g["final_deck"]} if g.get("final_deck") else {}),
             # main-v20: every fight's act, floor, type, potions held at its start and at
             # its end (or its last turn), and whether it was won (reports only).
             "fight_potions": [
@@ -2095,8 +2519,26 @@ HISTORY_KEEP = 12
 # A run stops cleanly between rounds when its disk has less than this many GB free.
 MIN_FREE_GB = 20.0
 LOW_DISK = "low_disk"
+# main-v31: the run stopped itself (``drift_stop``), judged over this many rounds.
+DRIFT = "smith_cancel_drift"
+DRIFT_ROUNDS = 5
 HISTORY_DIR = "critic-history"
+
+
+def save_themes(folder: Path, r: int, episodes: Sequence[dict[str, Any]]) -> None:
+    """main-v35 (reports only): beside a round's kept critic examples, which name their game by
+    its number in the round, each full run's seed and card theme ("": none). Kept as long."""
+    rows = {
+        str(i): {"seed": e.get("seed"), "theme": e.get("theme") or ""}
+        for i, e in enumerate(episodes)
+        if e.get("kind") == "run"
+    }
+    folder.mkdir(exist_ok=True)
+    atomic_json(folder / f"r{r:04d}.themes.json", rows)
+
+
 CREDIT_DIR = "credit-check"
+CARD_TEXTS = "card-texts.json"  # main-v36 (entity_scores)
 FLOOR_MINIMUM = 20  # choices a floor needs for its own average (else its act's)
 
 
@@ -2304,6 +2746,33 @@ def policy_shares(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     }
 
 
+def drift_stop(progress: dict[str, Any], limit: float) -> str | None:
+    """main-v31: a run stops itself when its ordinary games back out of the Smith more and
+    more: the share of Smith choices cancelled was above ``limit`` in each of the last
+    ``DRIFT_ROUNDS`` rounds, and on average higher than in the ``DRIFT_ROUNDS`` before them
+    (main-v26 went from 13% to all of them this way in 18 rounds). Rounds from before such
+    a stop are not read again, so a deliberate restart goes on."""
+    after = max(
+        (int(s["after_round"]) for s in progress.get("stops") or () if s["request"] == DRIFT),
+        default=0,
+    )
+    shares = []
+    for entry in progress["rounds"]:
+        deck = (entry.get("runs") or {}).get("deck") or {}
+        chosen = deck.get("smith_chosen") or 0
+        if entry["round"] > after and chosen >= ALARM_MIN_MENUS:
+            shares.append((deck.get("smith_cancelled") or 0) / chosen)
+    last, before = shares[-DRIFT_ROUNDS:], shares[-2 * DRIFT_ROUNDS : -DRIFT_ROUNDS]
+    if limit >= 1 or len(last) < DRIFT_ROUNDS or min(last) <= limit:
+        return None
+    if before and statistics.fmean(last) <= statistics.fmean(before):
+        return None
+    return (
+        f"{statistics.fmean(last):.0%} of campfire upgrades were backed out of over the last "
+        f"{DRIFT_ROUNDS} rounds, and rising"
+    )
+
+
 def behaviour_rates(deck: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """The rates the alarms watch, each with the number of menus it was read from."""
     out: dict[str, dict[str, Any]] = {}
@@ -2377,6 +2846,23 @@ def behaviour_report(deck: dict[str, Any], first: dict[str, Any] | None) -> dict
     rates = behaviour_rates(deck)
     alarms = named_alarms(rates, None if first is None else first.get("rates"))
     return {"rates": rates, "alarms": list(alarms.values()), "alarm_names": list(alarms)}
+
+
+def odds_alarm(report: dict[str, Any], fitted: dict[str, Any]) -> dict[str, Any]:
+    """main-v34: a round's behaviour report, with an alarm when the answers the player likes
+    least are losing all their odds (what main-v33 did unnoticed for 30 rounds)."""
+    from spireshift.entity_direct import collapsed
+
+    odds = (fitted.get("direct") or {}).get("odds_before") or {}
+    if not collapsed(odds):
+        return report
+    share = f"{odds['under_1_in_a_million']:.0%}"
+    text = f"{share} of the menus outside fights have an answer under 1 in a million"
+    return {
+        **report,
+        "alarms": [*report["alarms"], text],
+        "alarm_names": [*report["alarm_names"], "odds:collapsing"],
+    }
 
 
 ALARM_REPEAT = 10
@@ -2625,6 +3111,39 @@ def widen_value_head(
     return state, optimizer
 
 
+def grow_facts(saved: dict[str, Any], count: int) -> dict[str, Any]:
+    """main-v31: an earlier run's state with ``count`` table rows for added facts after the
+    hashed ones in every network, all zero with zero optimizer moments: until they are
+    trained, every network answers exactly as it did. Rows it already has are kept."""
+    if not count:
+        return saved
+    out = {**saved, "config": {**saved["config"], "fact_rows": count}}
+    for name in ("model", "ema", "critic", "shadow"):
+        if name not in saved or saved[name] is None:
+            continue
+        table = saved[name]["table.weight"]
+        if table.shape[0] == TABLE_ROWS + count:
+            continue
+        if table.shape[0] != TABLE_ROWS:
+            raise ValueError("The saved network's table is not the declared one")
+        pad = torch.zeros((count, table.shape[1]), dtype=table.dtype, device=table.device)
+        out[name] = {**saved[name], "table.weight": torch.cat([table, pad])}
+        key = "optimizer" if name == "model" else f"{name}_optimizer"
+        if saved.get(key) is None:
+            continue
+        state = {
+            index: {
+                k: torch.cat([v, torch.zeros_like(pad)])
+                if isinstance(v, torch.Tensor) and v.shape == table.shape
+                else v
+                for k, v in moments.items()
+            }
+            for index, moments in saved[key]["state"].items()
+        }
+        out[key] = {**saved[key], "state": state}
+    return out
+
+
 def value_conversion(earlier: dict[str, Any], settings: Settings) -> dict[str, Any] | None:
     """The value-output rescale a continued run applies once (None when units agree)."""
     before = float(earlier.get("value_scale", 1.0))
@@ -2712,6 +3231,24 @@ def filter_starts(
     return kept, record
 
 
+def tidy(game: dict[str, Any]) -> dict[str, Any]:
+    """The same game with its choices' encodings side by side in memory (main-v40)."""
+    steps = [s for s in game.get("steps") or [] if isinstance(s, dict) and s.get("encoded")]
+    if all(isinstance(e, Packed) for s in steps for e in s["encoded"]):
+        moved = iter(side_by_side([e for s in steps for e in s["encoded"]]))
+        for s in steps:
+            s["encoded"] = [next(moved) for _ in s["encoded"]]
+    return game
+
+
+def tidy_steps(steps: list[Prepared]) -> list[Prepared]:
+    """The same for a round's choices read back for the critic."""
+    moved = iter(side_by_side([e for s in steps for e, _ in s.factors]))
+    for s in steps:
+        s.factors = [(next(moved), action) for _, action in s.factors]
+    return steps
+
+
 @dataclass
 class Launched:
     """A round whose episodes are submitted to the game processes."""
@@ -2734,10 +3271,33 @@ class Launched:
         # Games return compressed (entity_game.packed_episode); saved games read back on
         # a restart are already whole.
         results = [
-            unpack(r) if isinstance(r, bytes) else r for r in (f.result() for f in self.futures)
+            tidy(self.whole_game(i, r)) if isinstance(r, bytes | SavedGame) else r
+            for i, r in enumerate(f.result() for f in self.futures)
         ]
         self.finish_writing()
         return results
+
+    def whole_game(self, index: int, held: bytes | SavedGame) -> dict[str, Any]:
+        """The game ``held`` in memory; when that copy no longer matches its checksum, the
+        same game's saved file, which must match its own. Neither whole: the run stops."""
+        if isinstance(held, SavedGame):
+            if self.games is None:
+                raise ValueError("a saved game without its round's folder")
+            return self.games.whole(held.index)
+        try:
+            return unpack(held)
+        except ValueError:
+            if self.games is None:
+                raise
+            self.finish_writing()
+            saved = self.games.packed(index)
+            result = unpack(saved)
+            print(
+                f"ALERT {self.label}: game {index} was damaged in memory, its saved file is "
+                f"whole and was used instead ({difference(held, saved)})",
+                flush=True,
+            )
+            return result
 
     def finish_writing(self) -> None:
         """Wait until every returned game is on disk (or recorded as not saved)."""
@@ -2835,6 +3395,8 @@ class Trainer:
         pools = {k: [s for s in starts if s["type"] == k] for k in ("boss", "elite")}
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "weights").mkdir(exist_ok=True)
+        # main-v32: folders of game programs whose processes a stop or crash ended.
+        tidy_programs(self.out)
         if self.out.parent.name == "entity-learning":
             # Earlier runs that are finished or retired drop their optimizer state, critic
             # history, game saves and failed-game logs (records and weights stay); a paused
@@ -2854,6 +3416,9 @@ class Trainer:
                     f"compacted {len(compacted)} earlier runs, freed {freed / 1e9:.1f} GB",
                     flush=True,
                 )
+            files, freed = sweep_monomod_helpers()
+            if files:
+                print(f"removed {files} leftover game helper files, {freed / 1e9:.1f} GB")
             free = shutil.disk_usage(self.out).free
             if free < float(self.plan.get("min_free_gb", MIN_FREE_GB)) * 1e9:
                 raise ValueError(f"Only {free / 1e9:.1f} GB free on disk; free space first")
@@ -2923,6 +3488,7 @@ class Trainer:
                         raise ValueError("The earlier run's state and progress disagree")
                 if saved["round"] != origin["round"] or len(earlier["rounds"]) < origin["round"]:
                     raise ValueError("The earlier run is not at the declared round")
+                saved = grow_facts(saved, self.config.fact_rows)
                 model.load_state_dict(saved["model"])
                 ema.load_state_dict(saved["ema"])
                 if self.settings.separate_critic and "critic" not in saved:
@@ -3044,15 +3610,29 @@ class Trainer:
                 progress["interrupted_rounds"].append(progress.pop(key))
         self.tidy_round_games(progress)
         atomic_json(progress_path, progress)
+        if self.plan.get("deck_lessons"):
+            # main-v37: older critics whose forecasts are averaged with this run's own.
+            entity_decks.keep_judges(
+                self.out / entity_decks.JUDGES, [self.root / x for x in self.plan["deck_judges"]]
+            )
         overlap = bool(self.plan.get("overlap"))
         if overlap and not self.settings.decoupled:
             raise ValueError("Overlapped rounds need decoupled PPO")
         pool = self.pool()
+        # The loaded copies of every network and optimizer (0.6 GB) have done their work.
+        saved = None
         watch = MemoryWatch().start()
         last_end: float | None = None
         ahead: Launched | None = None
         stopped_after: int | None = None
         try:
+            if (cut_off := self.missing_test(progress)) is not None:
+                # The saved state's averaged weights are that round's.
+                print(f"The test of round {cut_off} was cut off; playing it again", flush=True)
+                label = f"dev-ema-r{cut_off:04d}"
+                for folder in sorted((self.out / "probes").glob(f"{label}-*")):
+                    move_cut_off_probe(self.out, label, folder.name)
+                self.run_test(pool, progress, progress_path, ema, cut_off, watch)
             while len(progress["rounds"]) < self.plan["rounds"]:
                 r = len(progress["rounds"]) + 1
                 launched = ahead or self.launch(pool, progress, progress_path, model, pools, r)
@@ -3135,11 +3715,14 @@ class Trainer:
                 # prepared rather than being held through the update.
                 runs = [x for x, k in zip(results, kinds, strict=True) if k == "run"]
                 fights = [(x, k) for x, k in zip(results, kinds, strict=True) if k != "run"]
+                # main-v35: the headline is the ordinary games'; themed games have their own.
                 summaries: dict[str, Any] = {
-                    "runs": run_summary(runs),
+                    "runs": run_summary([x for x in runs if not x.get("theme")]),
                     "fights": fight_summary([x for x, _ in fights], [k for _, k in fights]),
                     "timing": timing(results),
                 }
+                if self.plan.get("themes"):
+                    summaries["themes"] = entity_themes.theme_report(runs, self.plan["themes"])
                 if self.plan.get("choice_log"):
                     write_choice_log(self.out / "choice-log" / f"{launched.label}.json.gz", runs)
                 if self.plan.get("practice_log"):
@@ -3171,6 +3754,12 @@ class Trainer:
                 credits: dict[str, Any] = {}
                 credit_report: dict[str, Any] = {}
                 pair_results: list[dict[str, Any]] = []
+                # main-v36: every card's text as decks show it, kept from round to round.
+                library = (
+                    entity_scores.load_library(self.out / CARD_TEXTS)
+                    if self.plan.get("card_scores")
+                    else None
+                )
                 steps = prepare(
                     clean,
                     value_function(model if critic is None else critic, device),
@@ -3189,8 +3778,18 @@ class Trainer:
                     policy_scores=scores(model, device)
                     if shadow is not None and settings.pair_head_mix > 0.0
                     else None,
+                    library=library,
                 )
+                lessons, held_menus, lesson_work = self.deck_lessons(
+                    clean, critic, settings, library, device, r
+                )
+                if lesson_work is not None:
+                    credit_report["decks"] = lesson_work
+                if library:
+                    atomic_json(self.out / CARD_TEXTS, library)
                 holdout: set[int] = set()
+                if own_phase and self.plan.get("themes"):
+                    save_themes(self.out / HISTORY_DIR, r, clean)
                 if own_phase:
                     runs_here = [i for i, e in enumerate(clean) if e.get("kind") == "run"]
                     held = max(1, round(settings.critic_holdout * len(runs_here)))
@@ -3218,6 +3817,8 @@ class Trainer:
                 prepared_seconds = time.monotonic() - t
                 # The round's raw episodes are gone; give their memory back to the Mac
                 # before learning needs the room.
+                if device.type == "mps":
+                    torch.mps.empty_cache()  # the forecasts' buffers fit no update
                 watch.mark("prepared", release_free_memory())
                 watch.phase = "learning"
                 t = time.monotonic()
@@ -3233,9 +3834,24 @@ class Trainer:
                     critic_optimizer=critic_optimizer,
                     train_critic=not own_phase,
                 )
+                if lessons:
+                    # main-v37: card offers behind several decks, in a step of their own.
+                    draw = random.Random(f"entity-{self.name}-anchors-{r}")
+                    if not settings.deck_steady:
+                        held_menus = entity_decks.anchors_of(steps, entity_decks.ANCHORS, draw)
+                    work["decks"] = entity_decks.fit_lessons(
+                        model, ema, lessons, held_menus, settings, device, seed=r
+                    )
+                    if device.type == "mps":
+                        # The lessons' cached GPU buffers fit no later step: kept, they
+                        # sat under the critic's own and raised main-v38's peak by 1-4 GB.
+                        torch.mps.empty_cache()
+                del lessons, held_menus
                 critic_work = None
                 if own_phase and critic is not None and critic_optimizer is not None:
                     policy_seconds = time.monotonic() - t
+                    if device.type == "mps":
+                        torch.mps.empty_cache()
                     train_steps, held_steps = self.critic_data(steps, holdout, r, settings)
                     del steps
                     watch.phase = "critic"
@@ -3290,6 +3906,7 @@ class Trainer:
                     "label": launched.label,
                     "worlds": [first, first + count - 1],
                     "runs": summaries["runs"],
+                    **({"themes": summaries["themes"]} if "themes" in summaries else {}),
                     "fights": summaries["fights"],
                     "fit": work,
                     "timing": summaries["timing"],
@@ -3353,8 +3970,9 @@ class Trainer:
                     first_rates = next(
                         (x["behaviour"] for x in progress["rounds"] if "behaviour" in x), None
                     )
-                    entry["behaviour"] = behaviour_report(
-                        (entry.get("runs") or {}).get("deck") or {}, first_rates
+                    entry["behaviour"] = odds_alarm(
+                        behaviour_report((entry.get("runs") or {}).get("deck") or {}, first_rates),
+                        entry.get("fit") or {},
                     )
                 progress["rounds"].append(entry)
                 progress.pop("round_in_progress", None)
@@ -3377,6 +3995,9 @@ class Trainer:
                     head_optimizer,
                 )
                 self.prune(r)
+                if self.out.parent.name == "entity-learning":
+                    # The game processes' leftover /tmp helper copies (entity_retire).
+                    sweep_monomod_helpers()
                 if self.plan.get("tidy_save_failures"):
                     # main-v26: earlier rounds' save-start failure game logs (the reasons stay).
                     tidy_failures(self.out, r)
@@ -3389,6 +4010,8 @@ class Trainer:
                     launched.games.remove()  # the update that used them is saved
                 if self.plan.get("console") == "short":
                     print(short_round(entry), flush=True)
+                    if any(row["games"] for row in (entry.get("themes") or {}).values()):
+                        print(entity_themes.theme_line(entry["themes"]), flush=True)
                     for alarm in shown_alarms(progress["rounds"]):
                         print(f"  ALERT r{r}: {alarm}", flush=True)
                     if tuned is not None and (tuned["changed"] or tuned["problems"]):
@@ -3401,45 +4024,11 @@ class Trainer:
                 else:
                     print(json.dumps(round_line(entry)), flush=True)
                 if r % self.plan["development_every"] == 0:
-                    path = self.out / "weights" / f"ema-r{r:04d}.pt"
-                    save_weights(path, ema)
-                    watch.phase = "development_panel"
-                    development = self.panel(pool, path, self.plan["development_worlds"], "dev")
-                    development["round"] = r
-                    development["finished_at"] = round(time.time(), 1)
-                    if len(self.plan["development_worlds"]) > FIRST_TEST_GAMES:
-                        development["first_128"] = first_games(development)
-                    development["memory_detail"] = watch.report()
-                    development["last_3_tests"] = recent_tests(
-                        [*progress["development"], development]
-                    )
-                    if self.plan.get("console") == "short":
-                        earlier, label = self.previous_test(progress)
-                        development["paired_vs_previous"] = (
-                            None
-                            if earlier is None
-                            else paired_difference(earlier, development, label)
-                        )
-                        if self.plan.get("boss_report") and earlier is not None:
-                            development["paired_bosses"] = paired_bosses(earlier, development)
-                    if self.plan.get("behaviour_alarms"):
-                        # main-v28 (reports only): the test's behaviour against the first test.
-                        first_test = next(
-                            (d["behaviour"] for d in progress["development"] if "behaviour" in d),
-                            None,
-                        )
-                        development["behaviour"] = behaviour_report(development["deck"], first_test)
-                    progress["development"].append(development)
-                    self.prune_ema(progress)
-                    atomic_json(progress_path, progress)
-                    print(f"\n{test_banner(development)}", flush=True)
-                    if self.plan.get("console") == "short":
-                        print(f"{short_test(development)}\n", flush=True)
-                        for alarm in (development.get("behaviour") or {}).get("alarms") or ():
-                            print(f"  ALERT test r{r}: {alarm}\n", flush=True)
-                    else:
-                        print(f"{json.dumps(test_line(development))}\n", flush=True)
+                    self.run_test(pool, progress, progress_path, ema, r, watch)
                 request = self.stop_requested(r)
+                if request is None and (drift := self.drifting(progress)) is not None:
+                    print(f"  ALERT r{r}: {drift}; stopping after this round", flush=True)
+                    request = DRIFT
                 if request is not None and len(progress["rounds"]) < self.plan["rounds"]:
                     stopped_after = r
                     progress.setdefault("stops", []).append(
@@ -3460,11 +4049,10 @@ class Trainer:
                 if ahead is None or ahead.writer is None
                 else (f"; {ahead.writer.saved} games of round {ahead.round} saved for the restart")
             )
-            why = (
-                "because the disk is nearly full (free space, then rerun)"
-                if progress["stops"][-1]["request"] == LOW_DISK
-                else "as asked (tuning.json stop_after_round)"
-            )
+            why = {
+                LOW_DISK: "because the disk is nearly full (free space, then rerun)",
+                DRIFT: "because it backs out of more and more campfire upgrades",
+            }.get(progress["stops"][-1]["request"], "as asked (tuning.json stop_after_round)")
             print(
                 f"Stopped after round {stopped_after} {why}"
                 f"{left}. Rerun the same command to continue.",
@@ -3473,6 +4061,62 @@ class Trainer:
         self.check_guards(before, profile, tools)
         finished: dict[str, Any] = progress
         return finished
+
+    def run_test(
+        self,
+        pool: ProcessPoolExecutor,
+        progress: dict[str, Any],
+        progress_path: Path,
+        ema: EntityPolicy,
+        r: int,
+        watch: MemoryWatch,
+    ) -> None:
+        """Round r's test: the averaged weights play the fixed test games."""
+        path = self.out / "weights" / f"ema-r{r:04d}.pt"
+        save_weights(path, ema)
+        watch.phase = "development_panel"
+        development = self.panel(pool, path, self.plan["development_worlds"], "dev")
+        development["round"] = r
+        development["finished_at"] = round(time.time(), 1)
+        if len(self.plan["development_worlds"]) > FIRST_TEST_GAMES:
+            development["first_128"] = first_games(development)
+        development["memory_detail"] = watch.report()
+        development["last_3_tests"] = recent_tests([*progress["development"], development])
+        if self.plan.get("console") == "short":
+            earlier, label = self.previous_test(progress)
+            development["paired_vs_previous"] = (
+                None if earlier is None else paired_difference(earlier, development, label)
+            )
+            if self.plan.get("boss_report") and earlier is not None:
+                development["paired_bosses"] = paired_bosses(earlier, development)
+        if self.plan.get("behaviour_alarms"):
+            # main-v28 (reports only): the test's behaviour against the first test.
+            first_test = next(
+                (d["behaviour"] for d in progress["development"] if "behaviour" in d),
+                None,
+            )
+            development["behaviour"] = behaviour_report(development["deck"], first_test)
+        progress["development"].append(development)
+        self.prune_ema(progress)
+        atomic_json(progress_path, progress)
+        print(f"\n{test_banner(development)}", flush=True)
+        if self.plan.get("console") == "short":
+            print(f"{short_test(development)}\n", flush=True)
+            for alarm in (development.get("behaviour") or {}).get("alarms") or ():
+                print(f"  ALERT test r{r}: {alarm}\n", flush=True)
+        else:
+            print(f"{json.dumps(test_line(development))}\n", flush=True)
+
+    def missing_test(self, progress: dict[str, Any]) -> int | None:
+        """main-v30 (``rerun_missing_tests``): the saved round whose test was cut off, if
+        any. A test runs after its round is saved, so a stop during it left no trace of it
+        and the restart went on to the next round without it."""
+        r = len(progress["rounds"])
+        if not self.plan.get("rerun_missing_tests") or r == 0:
+            return None
+        if r % self.plan["development_every"] != 0:
+            return None
+        return None if any(d["round"] == r for d in progress["development"]) else r
 
     def retire_replaced(self, keep: list[Path]) -> None:
         """Retire the paused runs this plan says it ``replaces`` (entity_retire)."""
@@ -3515,6 +4159,7 @@ class Trainer:
         progress[key]["label"] = label
         atomic_json(progress_path, progress)
         rng = random.Random(f"entity-{self.name}-round-{label}")
+        themed = self.themed_games(progress, count, label)
         jobs: list[dict[str, Any]] = []
         kinds: list[str] = []
         for i, seed in enumerate(train_worlds):
@@ -3532,6 +4177,7 @@ class Trainer:
                     **self.fight_rule(),
                     "choice_log": bool(self.plan.get("choice_log")),
                     **self.exploration(progress),
+                    **themed[i],
                     # main-v12: the first few runs of a round keep their whole record.
                     "keep_record": i < self.plan.get("kept_records", 0),
                 }
@@ -3570,7 +4216,7 @@ class Trainer:
         futures = [submitted[i] for i in range(len(jobs))]
         writer = None
         if games is not None:
-            writer = GameWriter(games, {f: i for i, f in enumerate(futures)})
+            writer = GameWriter(games, {f: i for i, f in enumerate(futures)}, futures)
             writer.start()
         return Launched(
             r, label, play_id, first, count, kinds, futures, began, played, games, writer
@@ -3656,7 +4302,7 @@ class Trainer:
         record.setdefault("resumes", []).append(resumed)
         progress[key] = record
         atomic_json(progress_path, progress)
-        writer = GameWriter(games, fresh)
+        writer = GameWriter(games, fresh, futures)
         writer.start()
         first, last = record["worlds"]
         print(
@@ -3764,6 +4410,14 @@ class Trainer:
             return request
         return None
 
+    def drifting(self, progress: dict[str, Any]) -> str | None:
+        """main-v31: why the run should stop itself (``drift_stop``), if it should."""
+        if "stop_smith_cancel" not in self.plan:
+            return None
+        applied = (progress.get("live_tuning") or {}).get("applied") or {}
+        limit = float(applied.get("stop_smith_cancel", self.plan["stop_smith_cancel"]))
+        return drift_stop(progress, limit)
+
     def clear_stop_request(self, r: int) -> None:
         """A ``true`` request is used once: set back to false, so the restart goes on."""
         path = self.out / TUNING_FILE
@@ -3775,6 +4429,24 @@ class Trainer:
             raw[entity_tuning.STOP_FIELD] = False
             atomic_json(path, raw)
 
+    def themed_games(
+        self, progress: dict[str, Any], count: int, label: str
+    ) -> list[dict[str, Any]]:
+        """main-v35: what each of a round's training games plays by (entity_themes): most
+        play as always, ``theme_share`` of them have a card theme."""
+        if not self.plan.get("themes"):
+            return [{} for _ in range(count)]
+        live = (progress.get("live_tuning") or {}).get("applied") or {}
+        share = float(live.get("theme_share", self.plan["theme_share"]))
+        rate = float(live.get("theme_rate", self.plan["theme_rate"]))
+        given = entity_themes.assign(
+            self.plan["themes"], share if rate else 0.0, count, f"{self.name}-{label}"
+        )
+        return [
+            {"final_deck": True, **({"theme": name, "theme_rate": rate} if name else {})}
+            for name in given
+        ]
+
     def exploration(self, progress: dict[str, Any]) -> dict[str, Any]:
         """main-v19: a training run's removal exploration (Chooser.explore_removal), the
         live value last applied (the declared one before round 1); none for older plans."""
@@ -3783,7 +4455,20 @@ class Trainer:
         live = (progress.get("live_tuning") or {}).get("applied") or {}
         value = float(live.get("explore_removal", self.plan["explore_removal"]))
         # main-v25: a removal a training run takes is finished (Chooser.finish_removal).
-        finish = {"finish_removal": True} if self.plan.get("finish_removals") else {}
+        finish: dict[str, Any] = (
+            {"finish_removal": True} if self.plan.get("finish_removals") else {}
+        )
+        if self.plan.get("finish_rate"):
+            # main-v31: finished at least this often, not always (Chooser.finish_rate).
+            finish = {"finish_rate": float(self.plan["finish_rate"])}
+        if self.plan.get("explore_any") is not None:
+            # main-v32: every answer outside fights now and then (Chooser.explore_any).
+            tried = float(live.get("explore_any", self.plan["explore_any"]))
+            finish = {**finish, **({"explore_any": tried} if tried else {})}
+        if self.plan.get("explore_menus") is not None:
+            # main-v33: more often at some menus (Chooser.explore_menus).
+            menus = dict(live.get("explore_menus", self.plan["explore_menus"]))
+            finish = {**finish, **({"explore_menus": menus} if menus else {})}
         return {"explore_removal": value, **finish} if value else finish
 
     def speedups(self) -> dict[str, Any]:
@@ -3794,9 +4479,18 @@ class Trainer:
         return {} if not value else {"speedups": value}
 
     def fight_rule(self) -> dict[str, Any]:
-        """main-v29: which choices a job counts as inside a fight (entity_fight)."""
-        value = self.plan.get("fight_rule")
-        return {} if value is None else {"fight_rule": str(value)}
+        """main-v29: which choices a job counts as inside a fight; main-v30: how it counts
+        the enemies' HP (entity_fight); main-v31: whether every screen also says what
+        attacks do and what the enemies intend (entity_damage)."""
+        names = ("fight_rule", "enemy_hp_rule")
+        facts: dict[str, Any] = {"damage_facts": True} if self.plan.get("damage_facts") else {}
+        return {k: str(self.plan[k]) for k in names if self.plan.get(k) is not None} | facts
+
+    def lent_pool(self) -> dict[str, list[dict[str, Any]]]:
+        """main-v39: the human builds lent to practice fights, read once."""
+        if not hasattr(self, "lent_builds"):
+            self.lent_builds = entity_boss_decks.load_pool(self.root / self.plan["lent_pool"])
+        return self.lent_builds
 
     def own_jobs(
         self, jobs: list[dict[str, Any]], kinds: list[str], r: int, label: str, play_path: Path
@@ -3832,6 +4526,21 @@ class Trainer:
                     }
                 )
                 kinds.append(f"own-{s['type']}:{s['act']}")
+        if self.plan.get("lent_pool"):
+            starts = sources.get("lent_fights") or []
+            if self.plan.get("lent_from"):  # the control run's: main-v38's saved starts
+                saved = json.loads((self.root / self.plan["lent_from"]).read_text())
+                starts = saved["starts"][: self.plan["lent_starts"]]
+            lent = entity_boss_decks.lent_jobs(
+                starts,
+                self.lent_pool(),
+                int(self.plan["lent_decks"]),
+                int(self.plan["lent_tries"]),
+                f"{self.name}-{label}",
+                label,
+            )
+            jobs.extend({**common, **job} for job in lent)
+            kinds.extend("own-lent:3" for _ in lent)
         horizon = self.plan.get("branch_horizon", "boss")
         # main-v13: potion pairs are scored at the end of the next elite or boss fight plus
         # the critic's value there ("potion_score": "elite_boss"), with "potion_replays"
@@ -3940,9 +4649,11 @@ class Trainer:
                                 ),
                                 **(
                                     {"no_reclaim": True}
-                                    if self.plan.get("no_reclaim") and s.get("group") == "skip"
+                                    if self.plan.get("no_reclaim")
+                                    and (s.get("group") == "skip" or s.get("no_reclaim"))
                                     else {}
                                 ),
+                                **({"no_potions": True} if s.get("no_potions") else {}),
                                 **(
                                     {"commit_removal": True}
                                     if self.plan.get("finish_removals")
@@ -4023,6 +4734,7 @@ class Trainer:
                 **self.fight_rule(),
                 "choice_log": bool(self.plan.get("choice_log")),
                 "keep_record": i <= self.plan.get("kept_test_records", 0),
+                **({"final_deck": True} if self.plan.get("themes") else {}),
             }
             for i, seed in enumerate(seeds, 1)
         ]
@@ -4034,6 +4746,16 @@ class Trainer:
             "model_id": weights["model_id"],
             "panel": label,
             **run_summary(results),
+            # main-v35: how far the test's decks match each theme (tests never have one).
+            **(
+                {
+                    "theme_matching": {
+                        name: entity_themes.matching(results, name) for name in self.plan["themes"]
+                    }
+                }
+                if self.plan.get("themes")
+                else {}
+            ),
             "games_detail": [
                 {
                     **{
@@ -4149,7 +4871,7 @@ class Trainer:
         earlier: list[Prepared] = []
         for k in self.history_rounds(r, settings.critic_rounds):
             with (folder / f"r{k:04d}.pkl").open("rb") as handle:
-                earlier.extend(pickle.load(handle))
+                earlier.extend(tidy_steps(pickle.load(handle)))
         human = self.human_steps(len(kept) + len(earlier), r, settings)
         return [*fights, *kept, *earlier, *human], held
 
@@ -4195,6 +4917,7 @@ class Trainer:
         old = self.out / HISTORY_DIR / f"r{r - HISTORY_KEEP:04d}.pkl"
         if old.exists():
             old.unlink()
+        old.with_suffix(".themes.json").unlink(missing_ok=True)
 
     def check_credit(
         self,
@@ -4286,6 +5009,9 @@ class Trainer:
         progress["schedule"]["learning_rate"] = rates["learning_rate"]
         progress["schedule"]["critic_learning_rate"] = rates["critic_learning_rate"]
         live["applied"] = values
+        if "runs_per_round" in values:
+            # main-v31: from the next round launched.
+            progress["schedule"]["runs_per_round"] = values["runs_per_round"]
         settings, plan = entity_tuning.apply(self.settings, self.plan, values)
         record = {
             "file_sha256": digest,
@@ -4332,6 +5058,41 @@ class Trainer:
             group["lr"] = progress["schedule"]["learning_rate"]
         progress.setdefault("critic", {"start_id": model_identity(critic)})
         return critic, critic_optimizer
+
+    def deck_lessons(
+        self,
+        games: list[dict[str, Any]],
+        critic: EntityPolicy | None,
+        settings: Settings,
+        library: dict[str, Any] | None,
+        device: torch.device,
+        r: int,
+    ) -> tuple[list[entity_decks.Lesson], list[entity_decks.Anchor], dict[str, Any] | None]:
+        """main-v37: this round's card offers behind several decks, and a report on them.
+        main-v38 (``deck_steady``): with them, choices of every kind to hold."""
+        if not self.plan.get("deck_lessons") or not settings.deck_rate or critic is None:
+            return [], [], None
+        began = time.monotonic()
+        judges = entity_decks.load_judges(self.out / entity_decks.JUDGES, critic.config, device)
+        lessons, report = entity_decks.make_lessons(
+            games,
+            [value_function(x, device) for x in (critic, *judges)],
+            encoder_for(self.config.encoder),
+            {} if library is None else library,
+            settings,
+            f"entity-{self.name}-decks-{r}",
+        )
+        anchors: list[entity_decks.Anchor] = []
+        if settings.deck_steady and lessons:
+            anchors = entity_decks.anchors_by_kind(
+                games,
+                encoder_for(self.config.encoder),
+                settings.deck_last_act,
+                entity_decks.ANCHORS_PER_KIND,
+                random.Random(f"entity-{self.name}-anchors-{r}"),
+            )
+        report["seconds"] = round(time.monotonic() - began, 1)
+        return lessons, anchors, report
 
     def shadow_critic(
         self,
@@ -5133,6 +5894,229 @@ def v29_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v30_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v30's control checks: pairs taught directly with a bounded push, the certainty
+    and movement limits were measured, and no ordinary map, campfire, event or card-menu
+    pair compared a potion answer."""
+    problems: list[str] = []
+    taught = [((entry.get("fit") or {}).get("direct") or {}).get("pairs") or {} for entry in rounds]
+    teach = plan["ppo"].get("pairs_teach", True)
+    if teach and not any(row.get("pairs") for row in taught):
+        problems.append("no pair taught by direct comparison")
+    if not teach and any(row.get("pairs") for row in taught):
+        problems.append("a pair taught in a run that only measures them")
+    cap = float(plan["ppo"]["pair_gap_clip"])
+    if any(row.get("largest_push", 0.0) > cap + 1e-6 for row in taught):
+        problems.append("a pair pushed harder than its limit")
+    for entry in rounds:
+        direct = (entry.get("fit") or {}).get("direct") or {}
+        if not (direct.get("certainty_before") or {}).get("menus"):
+            problems.append(f"round {entry.get('round')}: certainty outside fights not measured")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if not all(name in values for name in entity_tuning.V30_FIELDS):
+            problems.append(f"round {entry.get('round')}: the v30 settings are not live")
+    kinds = {"map_navigation", "rest_site", "event_option", "ancient_event"}
+    kinds |= {"card_selection", "pick_remove", "pick_upgrade"}
+    potions = [
+        p
+        for entry in rounds
+        for p in (entry.get("branches") or {}).get("compared_pairs") or []
+        if plan.get("no_potion_pairs")
+        and str(p.get("menu")) in kinds
+        and any(
+            str(label or "").split(" ")[0] in ("Discard", "Use")
+            for label in [p.get("better"), p.get("worse"), *(p.get("answers") or [])]
+        )
+    ]
+    if potions:
+        problems.append(f"{len(potions)} pairs compared a potion answer at another menu")
+    return problems
+
+
+def v31_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v31's control checks: the near-term credit was mixed in and measured, single
+    answers were left out of the update, the new settings were live, and every game used
+    the declared speedups."""
+    problems: list[str] = []
+    for entry in rounds:
+        r = entry.get("round")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if not all(name in values for name in entity_tuning.V31_FIELDS):
+            problems.append(f"round {r}: the v31 settings are not live")
+        if (entry.get("credit") or {}).get("near_share") != plan["ppo"]["near_share"]:
+            problems.append(f"round {r}: the near-term credit was not mixed in")
+        if not (entry.get("fit") or {}).get("forced_steps_left_out"):
+            problems.append(f"round {r}: single answers were not left out of the update")
+        if entry.get("speedups") != plan["speedups"]:
+            problems.append(f"round {r}: the games did not use the declared speedups")
+    return problems
+
+
+def v32_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v32's control checks: its settings were live, very sure fight choices were left
+    out of the update, and the choices were read once."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, fitted = entry.get("round"), entry.get("fit") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if not all(name in values for name in entity_tuning.V32_FIELDS):
+            problems.append(f"round {r}: the v32 settings are not live")
+        if not fitted.get("sure_steps_left_out"):
+            problems.append(f"round {r}: no sure fight choice was left out of the update")
+        if len(fitted.get("level_kls_by_pass") or ()) != plan["ppo"]["epochs"]:
+            problems.append(f"round {r}: the choices were not read {plan['ppo']['epochs']} time")
+    return problems
+
+
+def v33_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v33's control checks: every round used the declared shares of tried answers."""
+    problems: list[str] = []
+    for entry in rounds:
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if values.get("explore_menus") != plan["explore_menus"]:
+            problems.append(f"round {entry.get('round')}: the v33 setting is not live")
+    return problems
+
+
+def v34_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v34's control checks: the odds floor was live, and answers under it were lifted."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, direct = entry.get("round"), (entry.get("fit") or {}).get("direct") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(values.get(name) != plan["ppo"][name] for name in entity_tuning.V34_SETTINGS):
+            problems.append(f"round {r}: the odds floor is not live")
+        if "mean_lift_loss" not in direct or not (direct.get("odds_before") or {}).get("menus"):
+            problems.append(f"round {r}: no menu was read for the odds floor")
+    return problems
+
+
+def v35_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v35's control checks: the theme settings were live, themed games were played and
+    took cards of their theme, and their rewards were judged by the whole run."""
+    problems: list[str] = []
+    for entry in rounds:
+        r = entry.get("round")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(name not in values for name in entity_tuning.V35_FIELDS):
+            problems.append(f"round {r}: the theme settings are not live")
+        themes = entry.get("themes") or {}
+        if set(themes) != set(plan["themes"]) or not all(x["games"] for x in themes.values()):
+            problems.append(f"round {r}: not every theme was played")
+        if not any(x.get("decks") for x in themes.values()):
+            problems.append(f"round {r}: no themed game recorded its deck")
+        credit = (entry.get("credit") or {}).get("themes") or {}
+        if credit.get("near_share") != plan["ppo"]["theme_near_share"]:
+            problems.append(f"round {r}: the theme rewards had no credit of their own")
+    rows = [x for entry in rounds for x in (entry.get("themes") or {}).values()]
+    forced, own = (sum(x[k] for x in rows) for k in ("forced_picks", "own_answers"))
+    if not forced or not own:
+        problems.append(f"theme rewards: {forced} forced picks and {own} answers of its own")
+    return problems
+
+
+def v36_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v36's control checks: the settings were live, most card rewards of the first acts
+    were scored, and the update read them."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, direct = entry.get("round"), (entry.get("fit") or {}).get("direct") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(values.get(name) != plan["ppo"][name] for name in entity_tuning.V36_FIELDS):
+            problems.append(f"round {r}: the card scores are not live")
+        made = (entry.get("credit") or {}).get("scores") or {}
+        if not made.get("scored") or not made.get("mean_spread"):
+            problems.append(f"round {r}: no card reward was scored")
+        if "mean_score_loss" not in direct or not (direct.get("scores_before") or {}).get(
+            "rewards"
+        ):
+            problems.append(f"round {r}: the update read no scored card reward")
+    return problems
+
+
+def v37_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v37's control checks: the settings were live, card offers were taught behind
+    several decks by every judge and learned from, and the other choices stayed put."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, work = entry.get("round"), (entry.get("fit") or {}).get("decks") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(values.get(name) != plan["ppo"][name] for name in entity_tuning.V37_FIELDS):
+            problems.append(f"round {r}: the deck lessons are not live")
+        made = (entry.get("credit") or {}).get("decks") or {}
+        if not made.get("lessons") or made.get("decks", 0) <= made.get("lessons", 0):
+            problems.append(f"round {r}: no card offer was shown behind another deck")
+        if made.get("judges") != 1 + len(plan["deck_judges"]):
+            problems.append(f"round {r}: not every forecaster was asked")
+        if not work.get("updates") or "favourite_changes" not in (work.get("before") or {}):
+            problems.append(f"round {r}: no deck lesson was learned from")
+        elif not work.get("anchors") or work["other_choices_moved"] > 0.05:
+            problems.append(f"round {r}: the deck lessons moved the other choices too far")
+    return problems
+
+
+def v38_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v38's control checks: choices of every kind were held, the step closed by
+    putting them back, and none became much surer or less sure."""
+    problems: list[str] = []
+    for entry in rounds:
+        r, work = entry.get("round"), (entry.get("fit") or {}).get("decks") or {}
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if any(values.get(name) != plan["ppo"][name] for name in entity_tuning.V38_FIELDS):
+            problems.append(f"round {r}: the steadying settings are not live")
+        if work.get("closing_updates") != plan["ppo"]["deck_closing"]:
+            problems.append(f"round {r}: the deck lessons did not close as declared")
+        looser = work.get("other_choices_looser") or {}
+        if len(looser) < 5:
+            problems.append(f"round {r}: not every kind of choice was held")
+        if any(abs(x) > 0.05 for x in looser.values()):
+            problems.append(f"round {r}: the deck lessons made other choices surer or less sure")
+    return problems
+
+
+def v39_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v39's control checks: the declared fights with human decks were played, none
+    failed, and some were neither all won nor all lost by failing to fight."""
+    wanted = plan["lent_starts"] * plan["lent_decks"] * plan["lent_tries"]
+    played = [
+        row
+        for entry in rounds
+        if (row := ((entry.get("own_fights") or {}).get("lent") or {}).get("act3"))
+    ]
+    if not played:
+        return ["no practice fight was played with a human deck"]
+    problems = []
+    if played[-1]["fights"] != wanted:
+        problems.append(f"{played[-1]['fights']} fights with human decks, not {wanted}")
+    if any(row["failed"] for row in played):
+        problems.append("a practice fight with a human deck failed")
+    if any((entry.get("fit") or {}).get("decks") for entry in rounds):
+        problems.append("the deck lessons still ran")
+    return problems
+
+
+def v40_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v40's control checks: pairs were played in the rounds due for them and in no
+    other, no fight with a human deck was played, and the critic stopped at its first check
+    without a new best."""
+    problems: list[str] = []
+    for entry in rounds:
+        r = int(entry["round"])
+        # The first round has no earlier games to start pairs from.
+        played = bool((entry.get("branches") or {}).get("compared"))
+        if r > 1 and played != pairs_due(plan, r):
+            problems.append(f"round {r}: pairs {'played' if played else 'missing'}")
+        if (entry.get("own_fights") or {}).get("lent"):
+            problems.append(f"round {r}: a fight with a human deck was played")
+        checks = [error for _, error in (entry.get("critic_phase") or {}).get("checks") or []]
+        if any(b >= min(checks[: i + 1]) for i, b in enumerate(checks[1:-1])):
+            problems.append(f"round {r}: the critic went on after a check without a new best")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if "pairs_every" not in values:
+            problems.append(f"round {r}: the pairs' rounds are not live")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -5419,6 +6403,28 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v28_problems(plan, progress, rounds))
     if plan.get("fight_rule"):
         problems.extend(v29_problems(plan, rounds))
+    if (plan.get("ppo") or {}).get("direct_pairs"):
+        problems.extend(v30_problems(plan, rounds))
+    if plan.get("live_near_credit"):
+        problems.extend(v31_problems(plan, rounds))
+    if plan.get("live_faster_learning"):
+        problems.extend(v32_problems(plan, rounds))
+    if "explore_menus" in plan:
+        problems.extend(v33_problems(plan, rounds))
+    if plan.get("live_odds_floor"):
+        problems.extend(v34_problems(plan, rounds))
+    if plan.get("themes"):
+        problems.extend(v35_problems(plan, rounds))
+    if plan.get("card_scores") and plan["ppo"]["score_weight"]:
+        problems.extend(v36_problems(plan, rounds))
+    if plan.get("deck_lessons"):
+        problems.extend(v37_problems(plan, rounds))
+    if plan.get("deck_steady"):
+        problems.extend(v38_problems(plan, rounds))
+    if "lent_starts" in plan:
+        problems.extend(v39_problems(plan, rounds))
+    if "pairs_every" in plan:
+        problems.extend(v40_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

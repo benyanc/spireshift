@@ -841,6 +841,28 @@ def test_only_main_v6_to_v9_declare_cycle_guard_v3() -> None:
         "control-v28",
         "main-v29",
         "control-v29",
+        "main-v30",
+        "control-v30",
+        "main-v31",
+        "control-v31",
+        "main-v32",
+        "control-v32",
+        "main-v33",
+        "main-v34",
+        "main-v35",
+        "control-v33",
+        "control-v34",
+        "control-v35",
+        "main-v36",
+        "control-v36",
+        "main-v37",
+        "control-v37",
+        "main-v38",
+        "control-v38",
+        "main-v39",
+        "control-v39",
+        "main-v40",
+        "control-v40",
     }
     assert all(PLANS[n]["cycle_guard"] == "v3" for n in later)
     assert all(p.get("cycle_guard", "v2") == "v2" for n, p in PLANS.items() if n not in later)
@@ -906,6 +928,28 @@ def test_main_v7_is_main_v6_with_projection_v4_host_v61_and_game_build_v62() -> 
                 "control-v28",
                 "main-v29",
                 "control-v29",
+                "main-v30",
+                "control-v30",
+                "main-v31",
+                "control-v31",
+                "main-v32",
+                "control-v32",
+                "main-v33",
+                "main-v34",
+                "main-v35",
+                "control-v33",
+                "control-v34",
+                "control-v35",
+                "main-v36",
+                "control-v36",
+                "main-v37",
+                "control-v37",
+                "main-v38",
+                "control-v38",
+                "main-v39",
+                "control-v39",
+                "main-v40",
+                "control-v40",
             )
         )
     assert v7["continue_from"] == {**v6["continue_from"], "area": v6["area"]}
@@ -1089,9 +1133,8 @@ def test_the_learner_waits_for_the_gpu_every_few_updates(monkeypatch: Any) -> No
     from spireshift import entity_ppo
 
     calls: list[int] = []
-    monkeypatch.setattr(entity_ppo, "DRAIN_EVERY", 2)
     monkeypatch.setattr(entity_ppo, "drain", lambda device, peak: calls.append(1))
-    _, work = fitted(Settings(minibatch_steps=8))
+    _, work = fitted(Settings(minibatch_steps=8, drain_every=2))
     assert work["updates"] >= 2 and len(calls) == work["updates"] // 2
     assert "gpu_memory_peak" not in work  # recorded only on the Mac GPU
     seen: dict[str, float] = {}
