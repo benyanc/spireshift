@@ -232,8 +232,8 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     "state": replay bookkeeping}}. Runs in a game process (entity_game.init_worker)."""
     from spireshift.entity_choice_fast import (
         CONVERTER_V2,
+        POOLED,
         SPEEDUPS_V2,
-        SPEEDUPS_V3,
         EntityConverterBridge,
         ScreenIds,
     )
@@ -262,7 +262,7 @@ def prefix_saves(job: dict[str, Any]) -> dict[int, dict[str, Any]]:
     target.mkdir(parents=True)
     saves: dict[int, dict[str, Any]] = {}
     out = Path(job["out"])
-    pooled = job.get("speedups") == SPEEDUPS_V3
+    pooled = job.get("speedups") in POOLED
     native: Any
     converter: Any
     held: PooledGame | None = None
@@ -420,9 +420,9 @@ def prefix_jobs(
             and start.get("map_row") is not None
         ):
             groups.setdefault(job["seed"], []).append(index)
-    from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3
+    from spireshift.entity_choice_fast import UNSCORED_SINGLES
 
-    newer = (SPEEDUPS_V2, SPEEDUPS_V3)
+    newer = UNSCORED_SINGLES
     prefixes: list[dict[str, Any]] = []
     owner: dict[int, int] = {}
     for seed, members in groups.items():

@@ -65,6 +65,7 @@ def test_the_pair_share_is_live_and_checked() -> None:
         *entity_tuning.V37_FIELDS,
         *entity_tuning.V38_FIELDS,
         *entity_tuning.V39_PLAN,
+        *entity_tuning.V40_PLAN,
     }
     assert values["branch_share"] == 0.3
     assert values["branch_weight_cap"] == values["group_weight_cap"] == 64.0

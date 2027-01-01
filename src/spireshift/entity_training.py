@@ -56,14 +56,16 @@ from spireshift import (
     entity_tuning,
 )
 from spireshift.entity_adapter import identity as adapter_identity
-from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3
+from spireshift.entity_choice_fast import SPEEDUPS_V2, SPEEDUPS_V3, SPEEDUPS_V4
 from spireshift.entity_encoder import (
     ENCODER_ID,
     ENCODER_V2,
     ENCODER_V3,
     FACT_ROWS,
     TABLE_ROWS,
+    Packed,
     encoder_for,
+    side_by_side,
 )
 from spireshift.entity_game import HP_BUCKETS, start_key
 from spireshift.entity_game_build import identity as game_build_identity
@@ -128,6 +130,7 @@ from spireshift.entity_shadow import (
 from spireshift.entity_sources import (
     BRANCH_KINDS,
     load_sources,
+    pairs_due,
     save_sources,
     select_sources,
     summarize_own,
@@ -1790,6 +1793,35 @@ PLANS["control-v39"] = {
     "train_prefix": "SP1RESH1FTA8GI",
     "continue_from": V39_START,
 }
+# main-v40 (docs/entity-learning-v40.md): main-v39 with the same lessons in less time. The
+# compared pairs, which only measure, are played in every fifth round (``pairs_every``,
+# live); the critic stops at its first check without a new best (``critic_patience``, live);
+# the practice with human decks is gone; each screen is read faster, to the same bytes
+# (speedups v4); and the learner gives unused GPU memory back more often.
+V40_FLAGS = {"speedups": SPEEDUPS_V4, "pairs_every": 5}
+V40_PPO = {"critic_patience": 1, "drain_every": 2}
+V40_START = {"area": "artifacts/entity-learning/main-v39", "round": "latest"}
+PLANS["main-v40"] = {
+    **{k: v for k, v in PLANS["main-v39"].items() if not k.startswith("lent_")},
+    **V40_FLAGS,
+    "area": "artifacts/entity-learning/main-v40",
+    "train_prefix": "SP1RESH1FTA8GJ",
+    "continue_from": V40_START,
+    "control_run": "control-v40",
+    "ppo": {**PLANS["main-v39"]["ppo"], **V40_PPO},
+}
+# Short live check of main-v40: the same start, three tiny rounds, of which the second plays
+# no pairs and the third does. Nothing is promoted.
+PLANS["control-v40"] = {
+    **{k: v for k, v in PLANS["control-v39"].items() if not k.startswith("lent_")},
+    **V40_FLAGS,
+    "pairs_every": 3,
+    "rounds": 3,
+    "area": "artifacts/entity-learning/control-v40",
+    "train_prefix": "SP1RESH1FTA8GK",
+    "continue_from": V40_START,
+    "ppo": {**PLANS["control-v39"]["ppo"], **V40_PPO},
+}
 # Like main-v2, with campfire-friendly credit: HP is paid only when a fight ends, and
 # credit reaches further back (GAE lambda 0.98), so later boss outcomes can reach
 # earlier deck choices. New training worlds; same dev and sealed final panels.
@@ -3199,6 +3231,24 @@ def filter_starts(
     return kept, record
 
 
+def tidy(game: dict[str, Any]) -> dict[str, Any]:
+    """The same game with its choices' encodings side by side in memory (main-v40)."""
+    steps = [s for s in game.get("steps") or [] if isinstance(s, dict) and s.get("encoded")]
+    if all(isinstance(e, Packed) for s in steps for e in s["encoded"]):
+        moved = iter(side_by_side([e for s in steps for e in s["encoded"]]))
+        for s in steps:
+            s["encoded"] = [next(moved) for _ in s["encoded"]]
+    return game
+
+
+def tidy_steps(steps: list[Prepared]) -> list[Prepared]:
+    """The same for a round's choices read back for the critic."""
+    moved = iter(side_by_side([e for s in steps for e, _ in s.factors]))
+    for s in steps:
+        s.factors = [(next(moved), action) for _, action in s.factors]
+    return steps
+
+
 @dataclass
 class Launched:
     """A round whose episodes are submitted to the game processes."""
@@ -3221,7 +3271,7 @@ class Launched:
         # Games return compressed (entity_game.packed_episode); saved games read back on
         # a restart are already whole.
         results = [
-            self.whole_game(i, r) if isinstance(r, bytes | SavedGame) else r
+            tidy(self.whole_game(i, r)) if isinstance(r, bytes | SavedGame) else r
             for i, r in enumerate(f.result() for f in self.futures)
         ]
         self.finish_writing()
@@ -3569,6 +3619,8 @@ class Trainer:
         if overlap and not self.settings.decoupled:
             raise ValueError("Overlapped rounds need decoupled PPO")
         pool = self.pool()
+        # The loaded copies of every network and optimizer (0.6 GB) have done their work.
+        saved = None
         watch = MemoryWatch().start()
         last_end: float | None = None
         ahead: Launched | None = None
@@ -3765,6 +3817,8 @@ class Trainer:
                 prepared_seconds = time.monotonic() - t
                 # The round's raw episodes are gone; give their memory back to the Mac
                 # before learning needs the room.
+                if device.type == "mps":
+                    torch.mps.empty_cache()  # the forecasts' buffers fit no update
                 watch.mark("prepared", release_free_memory())
                 watch.phase = "learning"
                 t = time.monotonic()
@@ -3796,6 +3850,8 @@ class Trainer:
                 critic_work = None
                 if own_phase and critic is not None and critic_optimizer is not None:
                     policy_seconds = time.monotonic() - t
+                    if device.type == "mps":
+                        torch.mps.empty_cache()
                     train_steps, held_steps = self.critic_data(steps, holdout, r, settings)
                     del steps
                     watch.phase = "critic"
@@ -4815,7 +4871,7 @@ class Trainer:
         earlier: list[Prepared] = []
         for k in self.history_rounds(r, settings.critic_rounds):
             with (folder / f"r{k:04d}.pkl").open("rb") as handle:
-                earlier.extend(pickle.load(handle))
+                earlier.extend(tidy_steps(pickle.load(handle)))
         human = self.human_steps(len(kept) + len(earlier), r, settings)
         return [*fights, *kept, *earlier, *human], held
 
@@ -6039,6 +6095,28 @@ def v39_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str
     return problems
 
 
+def v40_problems(plan: dict[str, Any], rounds: list[dict[str, Any]]) -> list[str]:
+    """main-v40's control checks: pairs were played in the rounds due for them and in no
+    other, no fight with a human deck was played, and the critic stopped at its first check
+    without a new best."""
+    problems: list[str] = []
+    for entry in rounds:
+        r = int(entry["round"])
+        # The first round has no earlier games to start pairs from.
+        played = bool((entry.get("branches") or {}).get("compared"))
+        if r > 1 and played != pairs_due(plan, r):
+            problems.append(f"round {r}: pairs {'played' if played else 'missing'}")
+        if (entry.get("own_fights") or {}).get("lent"):
+            problems.append(f"round {r}: a fight with a human deck was played")
+        checks = [error for _, error in (entry.get("critic_phase") or {}).get("checks") or []]
+        if any(b >= min(checks[: i + 1]) for i, b in enumerate(checks[1:-1])):
+            problems.append(f"round {r}: the critic went on after a check without a new best")
+        values = (entry.get("tuning") or {}).get("values") or {}
+        if "pairs_every" not in values:
+            problems.append(f"round {r}: the pairs' rounds are not live")
+    return problems
+
+
 def v26_problems(rounds: list[dict[str, Any]]) -> list[str]:
     """main-v26's control checks: pairs recorded the situations of their draws, and those
     draws shared more of each pair's luck than a running count would have."""
@@ -6345,6 +6423,8 @@ def control_verdict(plan: dict[str, Any], progress: dict[str, Any]) -> dict[str,
         problems.extend(v38_problems(plan, rounds))
     if "lent_starts" in plan:
         problems.extend(v39_problems(plan, rounds))
+    if "pairs_every" in plan:
+        problems.extend(v40_problems(plan, rounds))
     if not sum(a["fights"] for a in boss.values()):
         problems.append("no boss practice played")
     return {

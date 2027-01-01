@@ -55,6 +55,11 @@ CONVERTER_V2 = "engine-shared-input-v19.mjs"
 # main-v32 (docs/entity-learning-v32.md): v2, and each game process keeps one game program
 # for all its games, with one exchange per choice (entity_pooled_game).
 SPEEDUPS_V3 = "entity_game_speedups_v3"
+# main-v40 (docs/entity-learning-v40.md): v3, and each screen is read, checked and laid out for
+# the player with less bookkeeping, to the same bytes (entity_reading_fast).
+SPEEDUPS_V4 = "entity_game_speedups_v4"
+POOLED = (SPEEDUPS_V3, SPEEDUPS_V4)
+UNSCORED_SINGLES = (SPEEDUPS_V2, *POOLED)
 EVIDENCE_FIELDS = ("layout_evidence", "scalar_normalization_evidence")
 
 

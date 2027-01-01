@@ -33,9 +33,10 @@ import torch
 from spireshift.core.manifest import manifest_identifier
 from spireshift.entity_choice_fast import (
     CONVERTER_V2,
+    POOLED,
     SPEEDUPS,
-    SPEEDUPS_V2,
-    SPEEDUPS_V3,
+    SPEEDUPS_V4,
+    UNSCORED_SINGLES,
     EntityConverterBridge,
     FastGuardV3,
     ScreenIds,
@@ -148,6 +149,13 @@ def load_player(path: str, greedy: bool) -> Player:
         if players[key].model_id != saved["model_id"]:
             raise ValueError("Saved entity weights differ from their recorded identity")
     return players[key]
+
+
+def quick_player(player: Player) -> Player:
+    """The same weights behind the faster reading of each screen (game speedups v4)."""
+    from spireshift.entity_reading_fast import QuickPlayer
+
+    return QuickPlayer(player)
 
 
 def load_source(path: str) -> Any:
@@ -324,19 +332,19 @@ def episode(job: dict[str, Any]) -> dict[str, Any]:
         theme = str(job.get("theme") or "") if kind == "run" else ""
         theme_rate = float(job["theme_rate"]) if theme else 0.0
         speedups = job.get("speedups")
-        if speedups not in (None, SPEEDUPS, SPEEDUPS_V2, SPEEDUPS_V3):
+        if speedups not in (None, SPEEDUPS, *UNSCORED_SINGLES):
             raise ValueError("Declare known game speedups")
-        skip_single = speedups in (SPEEDUPS_V2, SPEEDUPS_V3)
+        skip_single = speedups in UNSCORED_SINGLES
         # Speedup v3 (entity_pooled_game): this process's game program is kept for its next
-        # game. Games that keep their whole record, or start over in a second program, play
-        # on the v2 path.
-        pooled = (
-            speedups == SPEEDUPS_V3 and not job.get("keep_record") and job.get("reroll") is None
-        )
+        # game; v4 reads screens faster besides. Games that keep their whole record, or
+        # start over in a second program, play on the v2 path.
+        pooled = speedups in POOLED and not job.get("keep_record") and job.get("reroll") is None
         if skip_single and not pooled:
             # One game is too short to repay .NET's profiling of its hot code: about 15%
             # less processor time in the game host, the same results.
             os.environ.setdefault("DOTNET_TieredPGO", "0")
+        if speedups == SPEEDUPS_V4:
+            player = quick_player(player)
         ids = ScreenIds(job.get("verify_screen_ids", False)) if speedups else None
 
         def entity_bridge(log: Path) -> EntityConverterBridge:

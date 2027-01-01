@@ -27,7 +27,9 @@ def stripped(value: Any) -> Any:
         out = None
         for key, item in value.items():
             if key == "stats" and isinstance(item, dict):
-                made: Any = {k: v for k, v in item.items() if not KEY.fullmatch(k)}
+                made: Any = {
+                    k: v for k, v in item.items() if k[:3] != "on_" or not KEY.fullmatch(k)
+                }
                 if len(made) == len(item):
                     continue
             elif isinstance(item, dict | list):

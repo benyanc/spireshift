@@ -28,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any
 
@@ -255,6 +255,41 @@ def pack_encoded(encoded: Encoded | Packed) -> Packed:
         if mine.tobytes() != theirs.tobytes():
             return whole
     return packed
+
+
+PACKED_ARRAYS = ("rows_per_token", "table_row", "weight_table", "weight_code")
+
+
+def side_by_side(items: list[Packed]) -> list[Packed]:
+    """The same encodings with their small arrays in one block of memory (main-v40).
+
+    A round keeps about 200,000 encodings of ten small arrays each, made between far more
+    memory that is soon let go of. Spread out, they kept about as much again from being
+    given back; together, the memory around them is free. Every value is the same."""
+    rows = [
+        [] if p.raw is not None else [getattr(p, k) for k in PACKED_ARRAYS] + [*p.small, p.high]
+        for p in items
+    ]
+    block = np.empty(sum(-(-a.nbytes // 8) * 8 for r in rows for a in r if a is not None), np.uint8)
+    at = 0
+    out: list[Packed] = []
+    for packed, row in zip(items, rows, strict=True):
+        if not row:
+            out.append(packed)
+            continue
+        moved: list[Any] = []
+        for a in row:
+            if a is None:
+                moved.append(None)
+                continue
+            here = block[at : at + a.nbytes].view(a.dtype)
+            here[:] = a
+            at += -(-a.nbytes // 8) * 8
+            moved.append(here)
+        small = tuple(moved[len(PACKED_ARRAYS) : -1])
+        named = dict(zip(PACKED_ARRAYS, moved, strict=False))
+        out.append(replace(packed, **named, small=small, high=moved[-1]))
+    return out
 
 
 def is_identity(value: dict[str, Any]) -> bool:

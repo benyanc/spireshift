@@ -50,6 +50,9 @@ class Player:
             logits, values = self.module(collate([encoded]))
         return logits[0].tolist(), values[0].tolist()
 
+    def validate(self, public: dict[str, Any]) -> None:
+        validate_public_input(public)
+
 
 @dataclass
 class Scored:
@@ -1222,7 +1225,7 @@ class Core:
         if self.failed or self.pending is not None:
             raise ValueError("An uncertain or unacknowledged choice cannot be retried")
         public = frame["public_input"]
-        validate_public_input(public)
+        self.model.validate(public)
         actions = frame["actions"]
         if (
             frame.get("schema_version") != "shared-public-decision-v1"

@@ -442,6 +442,28 @@ def usable(episode: dict[str, Any]) -> bool:
     return episode.get("kind") == "run" and episode["status"] in {"died", "victory", "capped"}
 
 
+# main-v40 (``pairs_every``): the plan's counts of compared pairs, set aside in most rounds.
+PAIR_COUNTS = frozenset(
+    {
+        "branch_points",
+        "pick_pairs",
+        "potion_pairs",
+        "shop_pairs",
+        "ancient_pairs",
+        "rest_pairs",
+        "skip_pairs",
+        "cancel_pairs",
+        "removal_pairs",
+    }
+)
+
+
+def pairs_due(plan: dict[str, Any], r: int) -> bool:
+    """Whether round ``r`` plays compared pairs: every round, or main-v40's every fifth
+    (they only measure, ``pairs_teach`` false, so the other rounds go without)."""
+    return r % int(plan.get("pairs_every") or 1) == 0
+
+
 def select_sources(
     runs: Sequence[dict[str, Any]],
     plan: dict[str, Any],
@@ -523,6 +545,8 @@ def select_sources(
             shortfall["lent:act3"] = lent_starts - len(lent)
         report["lent_fights"] = lent
     branches: list[dict[str, Any]] = []
+    if not pairs_due(plan, from_round + 1):
+        plan = {k: v for k, v in plan.items() if k not in PAIR_COUNTS}
     rest_hp = plan.get("rest_site_hp")
     plain = bool(plan.get("no_potion_pairs"))
     card_menu = plain_card_menu if plain else real_card_menu

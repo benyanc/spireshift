@@ -77,6 +77,9 @@ HP_POTENTIAL = 0.1
 MAX_FLOOR = 60.0
 
 
+DRAIN_EVERY = 8  # Settings.drain_every: how often the learner empties the GPU's cache
+
+
 @dataclass(frozen=True)
 class Settings:
     learning_rate: float = 3e-4
@@ -307,6 +310,9 @@ class Settings:
     # critic's own phase keeps). One pass in halves teaches each choice as much as two
     # passes in wholes, for half the work.
     policy_minibatch: int = 0
+    # main-v40: every this-many updates the learner waits for the Mac GPU and gives back the
+    # free buffers it holds (``drain``). No arithmetic changes; fewer free buffers pile up.
+    drain_every: int = DRAIN_EVERY
 
 
 def reward_id(settings: Settings) -> str:
@@ -361,7 +367,6 @@ ENCODING_CHECK_EVERY = 64
 # sizes: main-v6's GPU memory reached 10.3 GB during learning while tensors in use
 # stayed far smaller, and the learner peaked at 18-21 GB on a 24 GB Mac. Neither the
 # wait nor the release changes any arithmetic: the same operations run in the same order.
-DRAIN_EVERY = 8
 GPU_CACHE_LIMIT = 3.0
 
 # Each update learns from its minibatch in pieces of about one forward pass, running
@@ -2733,7 +2738,7 @@ def fit(
                     return x.sum() / n if piece_w is None else (x * piece_w).sum()
 
                 joint, entropy, values, discard_part, logs = evaluate_menus(model, planned, device)
-                if (updates + 1) % DRAIN_EVERY == 0:
+                if (updates + 1) % settings.drain_every == 0:
                     note_forward(device, device_seen)
                 old, adv = old_all[at], adv_all[at]
                 if proximal_all is None:
@@ -2913,7 +2918,7 @@ def fit(
                 critic_optimizer.step()
             ema_update(ema, model, settings.ema_decay)
             updates += 1
-            if updates % DRAIN_EVERY == 0:
+            if updates % settings.drain_every == 0:
                 drain(device, device_seen)
             with torch.no_grad():
                 moved = reference - joint
@@ -3153,7 +3158,7 @@ def fit_critic(
             updates += 1
             losses["value"].append(value_total)
             losses["auxiliary"].append(aux_value)
-            if updates % DRAIN_EVERY == 0:
+            if updates % settings.drain_every == 0:
                 drain(device, device_seen)
             if k % every == 0 or k == count:
                 error = check()

@@ -480,6 +480,7 @@ def test_the_v19_settings_are_live_and_checked() -> None:
         *entity_tuning.V37_FIELDS,
         *entity_tuning.V38_FIELDS,
         *entity_tuning.V39_PLAN,
+        *entity_tuning.V40_PLAN,
     }
     assert set(values) == {"schema", *entity_tuning.ALL_FIELDS} - later
     assert values["boss_attempts"] == {"1": 2, "2": 5, "3": 2}

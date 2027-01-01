@@ -365,6 +365,8 @@ def test_main_v8_is_main_v7_with_the_adapter_fixes() -> None:
             "control-v38",
             "main-v39",
             "control-v39",
+            "main-v40",
+            "control-v40",
         )
     )
     prefixes = [p["train_prefix"] for p in PLANS.values()]

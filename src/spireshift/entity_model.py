@@ -124,7 +124,9 @@ def padded_length(item: Encoded) -> int:
     return step_up(2 + item.state_tokens + item.action_tokens, LENGTH_STEP)
 
 
-def collate(items: Sequence[Encoded]) -> Batch:
+def collate(
+    items: Sequence[Encoded], row_step: int = ROW_STEP, reference_step: int = REFERENCE_STEP
+) -> Batch:
     """Pad decisions into one batch: [summary, state tokens..., action tokens...].
 
     Sizes are rounded up to fixed steps so the accelerator sees few distinct
@@ -159,12 +161,12 @@ def collate(items: Sequence[Encoded]) -> Batch:
     offsets = np.concatenate(([0], np.cumsum(counts.reshape(-1))[:-1]))
     rows = np.concatenate([e.table_row for e in items]).astype(np.int64)
     weights = np.concatenate([e.weight for e in items]).astype(np.float32)
-    extra = step_up(max(1, len(rows)), ROW_STEP) - len(rows)
+    extra = step_up(max(1, len(rows)), row_step) - len(rows)
     rows = np.concatenate((rows, np.zeros(extra, dtype=np.int64)))
     weights = np.concatenate((weights, np.zeros(extra, dtype=np.float32)))
     reference = np.concatenate(references)
     reference_slot = np.concatenate([e.reference_slot for e in items]).astype(np.int64)
-    extra = step_up(max(1, len(reference)), REFERENCE_STEP) - len(reference)
+    extra = step_up(max(1, len(reference)), reference_step) - len(reference)
     reference = np.concatenate((reference, np.full(extra, length - 1, dtype=np.int64)))
     reference_slot = np.concatenate((reference_slot, np.zeros(extra, dtype=np.int64)))
     return Batch(

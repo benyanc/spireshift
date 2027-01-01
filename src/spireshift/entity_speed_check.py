@@ -20,7 +20,8 @@ field of those steps is left out of the comparison.
 
 A plan with the third speedups (main-v32) is compared with the second in the same way: one
 game program per game process plays the new side's games one after another, whatever kind of
-game came before, and side games also start from saves on both sides, as in training.
+game came before, and side games also start from saves on both sides, as in training. A plan with
+the fourth (main-v40) is compared with the third, every field of every step included.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from spireshift.entity_choice_fast import SPEEDUPS, SPEEDUPS_V2, SPEEDUPS_V3
+from spireshift.entity_choice_fast import POOLED, SPEEDUPS, SPEEDUPS_V2, SPEEDUPS_V3, SPEEDUPS_V4
 from spireshift.entity_sources import save_sources, select_sources
 
 # Fields that differ between the two plays of one game by construction.
@@ -46,10 +47,11 @@ def worlds(first: int, count: int) -> list[str]:
 def paired(job: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The same game on the new path (speedups, verified ids) and the path before it: the
     original one, or the first speedups for a job that declares the second."""
-    if job.get("speedups") == SPEEDUPS_V3:
+    if job.get("speedups") in POOLED:
+        older = SPEEDUPS_V3 if job["speedups"] == SPEEDUPS_V4 else SPEEDUPS_V2
         return (
             {**job, "tag": f"{job['tag']}-new"},
-            {**job, "speedups": SPEEDUPS_V2, "tag": f"{job['tag']}-old"},
+            {**job, "speedups": older, "tag": f"{job['tag']}-old"},
         )
     if job.get("speedups") == SPEEDUPS_V2:
         return (
@@ -116,6 +118,8 @@ def compare(
     declared: tuple[str, str | None] = (SPEEDUPS_V2, SPEEDUPS) if v2 else (SPEEDUPS, None)
     if v3:
         declared = (SPEEDUPS_V3, SPEEDUPS_V2)
+        if fast.get("speedups") == SPEEDUPS_V4:
+            declared = (SPEEDUPS_V4, SPEEDUPS_V3)
     if (fast.get("speedups"), old.get("speedups")) != declared:
         row["identical"] = False
         row["difference"] = "a game did not use its declared path"
@@ -167,7 +171,7 @@ def run_pairs(pool: Any, jobs: list[dict[str, Any]], episode: Any) -> list[dict[
                     fast,
                     old,
                     job.get("speedups") == SPEEDUPS_V2,
-                    job.get("speedups") == SPEEDUPS_V3,
+                    job.get("speedups") in POOLED,
                 ),
             }
         )
@@ -210,11 +214,9 @@ def speed_check(trainer: Any, checkpoint: Path, runs: int) -> dict[str, Any]:
     from spireshift.entity_training import atomic_json
 
     speedups = trainer.plan.get("speedups")
-    if speedups not in (SPEEDUPS, SPEEDUPS_V2, SPEEDUPS_V3):
+    if speedups not in (SPEEDUPS, SPEEDUPS_V2, *POOLED):
         raise ValueError("This plan does not declare the game speedups")
-    area = {SPEEDUPS_V3: "speed-check-v3", SPEEDUPS_V2: "speed-check-v2"}.get(
-        speedups, "speed-check-v1"
-    )
+    area = f"speed-check-v{speedups[-1]}"
     target = trainer.root / "artifacts" / "entity-learning" / area / checkpoint.stem
     if target.exists():
         raise ValueError("These weights already have a speed check; preserved")
@@ -223,7 +225,8 @@ def speed_check(trainer: Any, checkpoint: Path, runs: int) -> dict[str, Any]:
     # worker and fresh profile, as in training. The frozen inputs and personal profile
     # are still checked before and after.
     before, profile, tools = trainer.guards(others_running=True)
-    plan = trainer.plan
+    # Every kind of side game is checked, also in a plan that plays pairs in some rounds.
+    plan = {**trainer.plan, "pairs_every": 1}
     common = {
         "model_path": str(checkpoint),
         "out": str(target),
@@ -285,7 +288,7 @@ def speed_check(trainer: Any, checkpoint: Path, runs: int) -> dict[str, Any]:
         }
         second = limited(jobs, limits)
         rows += run_pairs(pool, second, episode)
-        if speedups == SPEEDUPS_V3:
+        if speedups in POOLED:
             rows += run_saved_pairs(pool, second)
         for r in rows:
             r.pop("_fast", None)
